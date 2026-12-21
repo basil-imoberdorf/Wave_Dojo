@@ -7,8 +7,8 @@ solver can be reimplemented (CuPy, Warp) behind the same interface.
   cell size, position and Intensity time constant. It knows nothing of the Scene.
 - ``SolverState``: the complete solver state u^n, u^(n−1), I^n and the step number n. A
   Checkpoint stores exactly this.
-- ``Solver``: allocate and load a Medium, load Sources, get and set the state, step, and sample
-  along a line. ``render`` follows in WP1.10.
+- ``Solver``: allocate and load a Medium, load Sources, get and set the state, step, wait for
+  queued work, and sample along a line. ``render`` follows in WP1.10.
 """
 
 from abc import ABC, abstractmethod
@@ -257,6 +257,12 @@ class Solver(ABC):
     def step(self, count: int = 1) -> None:
         """Advance count time steps. The result depends only on the state (and the loaded
         Medium and Sources), bit for bit. The Sources act at absolute time t = nΔt."""
+
+    @abstractmethod
+    def synchronize(self) -> None:
+        """Wait until all queued work has finished. A GPU solver may return from ``step`` before
+        the steps have run. Timing and prompt cancellation need this. Results never do: every
+        read waits by itself."""
 
     @abstractmethod
     def sample_line(

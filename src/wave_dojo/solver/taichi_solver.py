@@ -32,6 +32,9 @@ float64 on the host (``GridSource.phase_fixed_point``), and the envelopes use th
 Source started, which is small wherever an envelope is not flat.
 
 Taichi must be initialized once per process before a solver is created: ``initialize_taichi()``.
+**Taichi is bound to the thread that initialized it.** It compiles only there (an assertion in
+Taichi's LLVM context), and only that thread has the CUDA context. Every solver call must
+therefore come from that thread (SPEC §4: one dedicated worker thread).
 """
 
 import math
@@ -68,6 +71,16 @@ def initialize_taichi(require_gpu: bool = True):
     if require_gpu and arch not in GPU_ARCHS:
         raise RuntimeError(f"Taichi is running on {arch}, expected a GPU backend")
     return arch
+
+
+def shutdown_taichi() -> None:
+    """Stop Taichi and free all its fields. Call it on the thread that initialized Taichi.
+
+    Taichi's own exit handler runs on the main thread. If Taichi was started on another thread,
+    that handler finds no CUDA context and prints an error. Shutting down first avoids this.
+    """
+    if impl.get_runtime().prog is not None:
+        ti.reset()
 
 
 # ============================================
@@ -567,6 +580,14 @@ class TaichiSolver(Solver):
             self._field, self._previous_field = self._previous_field, self._field
             step_number += 1
         self._step_number = step_number
+
+    def synchronize(self) -> None:
+        """Wait for the GPU. Taichi queues kernel launches, so ``step`` returns early.
+
+        Note: ``ti.sync`` holds the GIL while it waits, so long queues stall other Python
+        threads. Step in chunks of a few tens of ms and synchronize after each (WP1.8 notes)."""
+        self._check_open()
+        ti.sync()
 
     # --------------------------------------------
     # Probes

@@ -1,0 +1,388 @@
+"""Precompute and seek with the Simulation on the GPU (SPEC §4.1, WP1.8).
+
+The Simulation runs on the test's main thread, which initialized Taichi (``taichi_gpu``). The
+worker thread is tested in test_app_worker.py, in a fresh process.
+
+Acceptance criteria tested here:
+- seeking to step m gives the same state, bit for bit, as running straight to m,
+- cancelling stops within 0.2 s (2048², marker ``performance``),
+- the estimates are within 20% of measured values at 2048² (``performance``),
+- seeking takes under 0.5 s at 2048² with the default budget (``performance``).
+"""
+
+import math
+import random
+import shutil
+import statistics
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from wave_dojo.app import Simulation, estimate_precompute, gpu_memory_estimate, measure_machine
+from wave_dojo.model import (
+    BasicShape,
+    Circle,
+    ContinuousWave,
+    CurvedMirror,
+    CustomIndexMaterial,
+    EdgeKind,
+    Edges,
+    GaussianBeam,
+    Lens,
+    LibraryMaterial,
+    PointSource,
+    Pose,
+    Project,
+    Pulse,
+    Rectangle,
+    ReflectiveMaterial,
+    Scene,
+    SimulationSettings,
+    Source,
+)
+from wave_dojo.raster import grid_layout, rasterize
+from wave_dojo.solver import Medium, stable_time_step
+from wave_dojo.solver.taichi_solver import TaichiSolver
+
+WAVELENGTH = 1e-6  # [m]
+PERIOD = WAVELENGTH / 299_792_458.0  # [s]
+GIB = 2**30  # [byte]
+
+
+# ============================================
+# SMALL SCENE: SEEK, CANCEL, PROGRESS
+# ============================================
+
+
+def small_project(duration_steps: int = 600, checkpoints_in_budget: int = 5) -> Project:
+    """A 60 × 50 cell Scene with glass, a mirror, absorbing and reflective Edges, and three
+    Sources (one Pulse that ends early), with a budget for a few Checkpoints."""
+    cell_size = WAVELENGTH / 10  # [m]
+    scene = Scene(
+        width=60 * cell_size,
+        height=50 * cell_size,
+        cell_size=cell_size,
+        design_wavelength=WAVELENGTH,
+        edges=Edges(
+            left=EdgeKind.ABSORBING,
+            right=EdgeKind.REFLECTIVE,
+            bottom=EdgeKind.ABSORBING,
+            top=EdgeKind.ABSORBING,
+        ),
+        optical_elements=[
+            BasicShape(
+                pose=Pose(x=30 * cell_size, y=25 * cell_size),
+                geometry=Circle(radius=8 * cell_size),
+                material=CustomIndexMaterial(refractive_index=1.5),
+            ),
+            BasicShape(
+                pose=Pose(x=50 * cell_size, y=12 * cell_size, angle=0.4),
+                geometry=Rectangle(width=2 * cell_size, height=12 * cell_size),
+                material=ReflectiveMaterial(),
+            ),
+        ],
+        sources=[
+            Source(
+                pose=Pose(x=10.3 * cell_size, y=25 * cell_size),
+                amplitude=1.0,
+                shape=PointSource(),
+                time_signal=ContinuousWave.with_default_ramp(WAVELENGTH),
+            ),
+            Source(
+                pose=Pose(x=15 * cell_size, y=35 * cell_size, angle=-0.3),
+                amplitude=0.6,
+                shape=GaussianBeam(waist=4 * cell_size, focus_distance=20 * cell_size),
+                time_signal=Pulse(envelope_width=0.5 * PERIOD),
+                start_time=1.3e-15,
+            ),
+        ],
+    )
+    cells = grid_layout(scene).cell_count  # [-]
+    time_step = stable_time_step(cell_size)  # [s]
+    return Project(
+        scene=scene,
+        simulation=SimulationSettings(
+            duration=duration_steps * time_step,
+            checkpoint_budget=checkpoints_in_budget * 12 * cells,
+        ),
+    )
+
+
+def straight_run_states(project: Project, steps: list[int]):
+    """States at the given steps from a fresh solver run straight from rest."""
+    scene = project.scene
+    states = {}
+    with TaichiSolver(Medium.from_rasterized(rasterize(scene), WAVELENGTH)) as solver:
+        solver.load_sources(scene.sources, WAVELENGTH)
+        for step_number in sorted(set(steps)):
+            solver.step(step_number - solver.step_number)
+            states[step_number] = solver.get_state()
+    return states
+
+
+@pytest.fixture(scope="module")
+def small_simulation(taichi_gpu):
+    simulation = Simulation(total_memory=16 * GIB)  # no calibration: interval from the budget
+    yield simulation
+    simulation.close()
+
+
+def test_seeking_gives_the_same_bits_as_running_straight(small_simulation):
+    project = small_project()
+    result = small_simulation.precompute(project)
+    plan = result.estimate.checkpoint_plan
+    assert result.completed
+    assert result.last_step == result.total_steps == 600
+    assert plan.interval == 120 and result.checkpoint_count == 5
+    # forward and backward, on, before and after Checkpoints, from rest, to the end
+    targets = [600, 0, 359, 360, 361, 1, 119, 120, 599, 250, 251, 480, 480, 17]
+    reference = straight_run_states(project, targets)
+    assert np.abs(reference[600].field).max() > 0.1
+    for step_number in targets:
+        small_simulation.seek(step_number)
+        state = small_simulation.solver.get_state()
+        assert state.is_identical_to(reference[step_number]), f"seek to {step_number}"
+
+
+def test_the_precompute_follows_the_estimated_plan(small_simulation):
+    project = small_project(duration_steps=600, checkpoints_in_budget=3)
+    progress = []
+    result = small_simulation.precompute(
+        project, progress=lambda done, total: progress.append(done)
+    )
+    estimate = estimate_precompute(project, None, total_memory=16 * GIB)
+    assert result.estimate.checkpoint_plan == estimate.checkpoint_plan
+    assert result.checkpoint_count == estimate.checkpoint_plan.checkpoint_count == 3
+    assert result.checkpoint_memory == estimate.checkpoint_memory
+    assert progress == sorted(progress) and progress[-1] == 600
+    assert result.overlaps == ()
+
+
+def test_a_cancelled_precompute_keeps_what_it_computed(small_simulation):
+    project = small_project()
+    cancel = threading.Event()
+
+    def progress(done: int, total: int) -> None:
+        if done >= 250:
+            cancel.set()
+
+    result = small_simulation.precompute(project, cancel, progress)
+    assert not result.completed
+    assert 250 <= result.last_step < 600
+    assert result.checkpoint_count == result.last_step // 120
+    reference = straight_run_states(project, [result.last_step, 130])
+    small_simulation.seek(130)
+    assert small_simulation.solver.get_state().is_identical_to(reference[130])
+    small_simulation.seek(result.last_step)
+    assert small_simulation.solver.get_state().is_identical_to(reference[result.last_step])
+    with pytest.raises(ValueError):
+        small_simulation.seek(result.last_step + 1)
+
+
+def test_a_new_precompute_reuses_the_solver(small_simulation):
+    small_simulation.precompute(small_project(duration_steps=50))
+    solver = small_simulation.solver
+    small_simulation.precompute(small_project(duration_steps=60))
+    assert small_simulation.solver is solver
+    assert small_simulation.result.last_step == 60
+
+
+def test_seeking_needs_a_precompute(taichi_gpu):
+    with pytest.raises(RuntimeError):
+        Simulation(total_memory=16 * GIB).seek(0)
+
+
+# ============================================
+# 2048²: CANCEL, ESTIMATES, SEEK (ACCEPTANCE)
+# ============================================
+
+
+def scene_2048(cell_size: float = 25e-9) -> Scene:
+    """A 2048² visible Scene (2208² padded with the Sponge Layers), at 20 cells per vacuum
+    wavelength, different from the calibration Scene: two Lenses on a line, a mirror, a block,
+    a Continuous Wave Gaussian Beam and a Pulse Point Source."""
+    wavelength = 20 * cell_size  # [m]
+    size = 2048 * cell_size  # [m]
+    return Scene(
+        width=size,
+        height=size,
+        cell_size=cell_size,
+        design_wavelength=wavelength,
+        edges=Edges.uniform(EdgeKind.ABSORBING),
+        optical_elements=[
+            Lens(
+                pose=Pose(x=0.25 * size, y=0.5 * size),
+                radius_1=0.6 * size,
+                radius_2=math.inf,
+                centre_thickness=0.06 * size,
+                clear_aperture=0.5 * size,
+                material=LibraryMaterial(name="N-BK7"),
+            ),
+            Lens(
+                pose=Pose(x=0.55 * size, y=0.5 * size),
+                radius_1=-0.4 * size,
+                radius_2=0.4 * size,
+                centre_thickness=0.03 * size,
+                clear_aperture=0.3 * size,
+                material=LibraryMaterial(name="Fused silica"),
+            ),
+            CurvedMirror(
+                pose=Pose(x=0.92 * size, y=0.5 * size, angle=0.2),
+                radius=-0.7 * size,
+                clear_aperture=0.4 * size,
+                thickness=0.01 * size,
+            ),
+            BasicShape(
+                pose=Pose(x=0.7 * size, y=0.15 * size),
+                geometry=Rectangle(width=0.2 * size, height=0.1 * size),
+                material=CustomIndexMaterial(refractive_index=1.4),
+            ),
+        ],
+        sources=[
+            Source(
+                pose=Pose(x=0.03 * size, y=0.5 * size),
+                amplitude=1.0,
+                shape=GaussianBeam(waist=0.12 * size),
+                time_signal=ContinuousWave.with_default_ramp(wavelength),
+            ),
+            Source(
+                pose=Pose(x=0.4 * size, y=0.85 * size),
+                amplitude=0.5,
+                shape=PointSource(),
+                time_signal=Pulse.with_default_width(wavelength),
+            ),
+        ],
+    )
+
+
+def project_2048(periods: float, checkpoint_budget: int | None = None) -> Project:
+    scene = scene_2048()
+    period = scene.design_wavelength / 299_792_458.0  # [s]
+    return Project(
+        scene=scene,
+        simulation=SimulationSettings(
+            duration=periods * period, checkpoint_budget=checkpoint_budget
+        ),
+    )
+
+
+@pytest.fixture(scope="module")
+def simulation_2048(taichi_gpu):
+    """A calibrated Simulation (about 5 s to measure) with one 2048² Precompute done, so the
+    kernels for this grid are compiled. Default budget: 25% of this machine's RAM."""
+    simulation = Simulation(calibration=measure_machine(taichi_gpu.name))
+    simulation.precompute(project_2048(periods=5))
+    yield simulation
+    simulation.close()
+
+
+@pytest.mark.performance
+def test_cancelling_stops_within_0_2_s(simulation_2048):
+    """Cancel from another thread at a random moment while stepping (also during Checkpoint
+    saves), and time until the Precompute returns."""
+    latencies = []
+    for seed in range(5):
+        stepping = threading.Event()
+        cancel = threading.Event()
+        cancel_time = []
+
+        def canceller(seed=seed, stepping=stepping, cancel=cancel, cancel_time=cancel_time):
+            stepping.wait()
+            time.sleep(random.Random(seed).uniform(0.1, 0.6))
+            cancel_time.append(time.perf_counter())
+            cancel.set()
+
+        thread = threading.Thread(target=canceller)
+        thread.start()
+        result = simulation_2048.precompute(
+            project_2048(periods=2000),
+            cancel,
+            lambda done, total, stepping=stepping: stepping.set(),
+        )
+        stop_time = time.perf_counter()
+        thread.join()
+        assert not result.completed
+        latencies.append(stop_time - cancel_time[0])
+    print(f"cancel latencies [ms]: {', '.join(f'{latency * 1e3:.0f}' for latency in latencies)}")
+    assert max(latencies) < 0.2
+
+
+@pytest.mark.performance
+def test_the_precompute_time_and_checkpoint_memory_estimates_hold_at_2048(simulation_2048):
+    project = project_2048(periods=200)
+    estimate = simulation_2048.estimate(project)
+    measured = []
+    for _ in range(2):
+        result = simulation_2048.precompute(project)
+        measured.append(result.elapsed_time)
+    print(
+        f"2048² visible ({estimate.layout.padded_shape} padded), {estimate.total_steps} steps, "
+        f"interval {estimate.checkpoint_plan.interval}, {result.checkpoint_count} Checkpoints: "
+        f"Precompute estimated {estimate.precompute_time:.2f} s, measured "
+        f"{', '.join(f'{time_:.2f}' for time_ in measured)} s"
+    )
+    assert result.completed
+    assert result.checkpoint_memory == estimate.checkpoint_memory
+    assert estimate.precompute_time == pytest.approx(statistics.median(measured), rel=0.2)
+
+
+@pytest.mark.performance
+def test_seeking_takes_under_0_5_s_at_2048_with_the_default_budget(simulation_2048):
+    """Worst cases: each seek lands one step before a Checkpoint, coming from a later step, so
+    it loads the Checkpoint before and recomputes interval − 1 steps."""
+    project = project_2048(periods=200)
+    result = simulation_2048.precompute(project)
+    plan = result.estimate.checkpoint_plan
+    assert result.estimate.checkpoint_budget >= GIB  # the default: 25% of this machine's RAM
+    seek_times = []
+    for checkpoint_step in reversed(plan.checkpoint_steps[1:]):
+        start = time.perf_counter()
+        simulation_2048.seek(checkpoint_step - 1)
+        simulation_2048.solver.synchronize()
+        seek_times.append(time.perf_counter() - start)
+    print(
+        f"interval {plan.interval}: longest seek estimated {result.estimate.longest_seek_time:.3f}"
+        f" s, measured median {statistics.median(seek_times):.3f} s, max {max(seek_times):.3f} s"
+    )
+    assert max(seek_times) < 0.5
+    assert result.estimate.longest_seek_time == pytest.approx(
+        statistics.median(seek_times), rel=0.2
+    )
+
+
+NVIDIA_SMI = shutil.which("nvidia-smi") or (
+    "C:/Windows/System32/nvidia-smi.exe"
+    if Path("C:/Windows/System32/nvidia-smi.exe").exists()
+    else None
+)
+
+
+@pytest.mark.performance
+@pytest.mark.skipif(NVIDIA_SMI is None, reason="nvidia-smi is needed to measure GPU memory")
+def test_the_gpu_memory_estimate_holds_at_2048():
+    """Measured in a fresh process: Taichi keeps freed GPU memory for reuse, so only the first
+    allocation of a process shows in nvidia-smi."""
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(Path(__file__).with_name("app_scenarios.py")),
+            "gpu-memory",
+            NVIDIA_SMI,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert completed.returncode == 0, completed.stderr
+    measured = int(completed.stdout.strip().splitlines()[-1])  # [byte]
+    estimate = gpu_memory_estimate(grid_layout(scene_2048()))
+    print(
+        f"GPU memory at 2048²: estimated {estimate / 2**20:.0f} MiB, "
+        f"measured {measured / 2**20:.0f} MiB"
+    )
+    assert estimate == pytest.approx(measured, rel=0.2)

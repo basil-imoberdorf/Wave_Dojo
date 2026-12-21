@@ -337,7 +337,7 @@ Goal: a Project file can be loaded, Precomputed and played back in a minimal win
   - Tests: 2 new (246 in total). Each V4 case takes about 10 s (two solvers of 0.45 M and 0.65 M cells, about 860 steps, a full `get_state` every 2 steps). The suite takes about 80 s.
 
 ### WP1.8: Precompute, Checkpoints and estimates
-- [ ] **Status**
+- [x] **Status**: done 2026-12-21
 - **Depends on:** WP1.5, WP1.6
 - **Deliverables:**
   - a Precompute runner on a dedicated worker thread, which can be cancelled
@@ -349,6 +349,84 @@ Goal: a Project file can be loaded, Precomputed and played back in a minimal win
   - Cancelling stops within 0.2 s.
   - Estimates are within 20% of measured values at 2048².
   - Seeking takes under 0.5 s at 2048² with the default budget.
+- **Notes:**
+  - New package `src/wave_dojo/app/` (app services). Importing it loads no Taichi, which `test_model_imports.py` now checks.
+    - `checkpoints.py`: `CheckpointPlan`, `plan_checkpoints` and `CheckpointStore` (read-only arrays, `at_or_before(step)`, None for the state at rest).
+    - `estimates.py`: `estimate_precompute(project, calibration) -> PrecomputeEstimate` (GPU memory, Checkpoint plan and memory, Precompute time, longest seek, cells per wavelength, warnings), plus `system_memory()` via ctypes (no psutil).
+    - `calibration.py`: `MachineCalibration` and its time models, the JSON cache, and `measure_machine()`.
+    - `simulation.py`: `Simulation`, synchronous: `precompute(project, cancel, progress) -> PrecomputeResult` and `seek(step)`. It keeps one solver for the whole session.
+    - `worker.py`: `SimulationWorker` (the dedicated Taichi thread, jobs as `Future`s) and `PrecomputeJob` (`cancel()`, `result()`).
+  - **Taichi is bound to the thread that called `ti.init`.** On any other thread, compiling fails with the assertion `this_thread::get_id() == main_thread_id_`, and only the initializing thread holds the CUDA context. Therefore:
+    - The worker thread initializes Taichi itself.
+    - `Simulation` must run on whichever thread initialized Taichi: the main thread in tests, the worker thread in the app.
+    - The pytest session initializes Taichi on its main thread, so the worker can only be tested in a fresh process: `tests/app_scenarios.py` (a helper script, not collected), run by `test_app_worker.py`.
+    - New `shutdown_taichi()` (`ti.reset()`), which `SimulationWorker.close()` calls on the worker thread. Without it, Taichi's exit handler on the main thread prints `CUDA_ERROR_INVALID_CONTEXT`. `close` is registered with `atexit`. SPEC §4 updated.
+  - **The GIL.** Taichi holds the GIL during its calls. Longest main-thread stall while a worker thread worked at 2048² (scratch probe):
+
+    | Worker phase | Stall |
+    |---|---|
+    | `ti.init` (once per process) | about 420 ms |
+    | compiling | 25–60 ms per kernel |
+    | 3,000 steps queued, then one `ti.sync` | 155 ms |
+    | chunks of 100 steps, each followed by `ti.sync` | 20–35 ms |
+    | `get_state` or `set_state` | about 35 ms |
+
+    So the Precompute steps in chunks of about 25 ms (adapted from measured chunk times, at most doubling per chunk), each followed by the new `Solver.synchronize()`. The cancel flag is checked between chunks. The worker test measured a longest main-thread stall of 21 ms on a small grid.
+  - **Interface change:** `Solver.synchronize()` (abstract). `TaichiSolver` calls `ti.sync()`.
+  - **Spec refinements (SPEC §4.1, §4.2 updated):**
+    - **Minimum Checkpoint interval.** The pure spec rule (total steps ÷ Checkpoints that fit) would save a Checkpoint every 36 steps in a 3,000-step run at 2048². That means 82 copies at about 22 ms each, more than the stepping itself. The interval is therefore at least the number of steps that take 10 × the save time, capped at 0.25 s of stepping (`minimum_checkpoint_interval`). Without a calibration the minimum is 1, which is the pure spec rule.
+    - A cancelled Precompute keeps its Checkpoints, and seeking works up to `result.last_step`.
+    - A seek steps on from the current state when the solver already sits between the Checkpoint and the target (playback). It loads a Checkpoint only when it must.
+    - The Precompute time estimate also counts rasterization and Checkpoint saves. Without them it was 20–25% short at 2048².
+  - **Precompute follows the estimate's plan:** `Simulation.precompute` uses `estimate_precompute(...).checkpoint_plan`, so the estimate and the run cannot disagree (tested).
+  - **First `set_state` on new fields compiles Taichi's copy kernels** (about 0.3 s at 2048²). The first seek measured 0.58 s against 0.25 s for the others. `Simulation.precompute` now runs `set_state(get_state())` once whenever the solver is new or its grid shape changed.
+  - **GPU memory estimate:** Taichi keeps freed GPU memory for reuse (closing a solver frees nothing as far as `nvidia-smi` can see), so only fresh-process deltas mean anything. Measured deltas in fresh processes:
+
+    | Padded grid | 5 fields | Measured | Estimate (fields in 32 MiB blocks + 1 block) |
+    |---|---|---|---|
+    | 1024² | 20 MiB | 32 MiB | 64 MiB |
+    | 2048² | 80 MiB | 128 MiB | 128 MiB |
+    | 2208² (2048² visible) | 93 MiB | 128 MiB | 128 MiB |
+    | 2601² | 129 MiB | 160 MiB | 192 MiB |
+    | 4096² | 320 MiB | 320–352 MiB | 352 MiB |
+    | 6058² | 700 MiB | 704 MiB | 736 MiB |
+
+    The rule errs high (safe for a VRAM warning) and fits within 20% from about 2048² up. The CUDA context (about 135 MiB per process) is not included. Fitted to Taichi 1.7.4 on CUDA: re-check after any Taichi change.
+  - **Calibration:**
+    - Cached in `%LOCALAPPDATA%\WaveDojo\machine_calibration.json` (or `~/.cache/wave-dojo/`), keyed by Taichi backend, `platform.node()` and `CALIBRATION_VERSION`.
+    - The worker loads it at start. If there is none, the first Precompute measures it (about 4 s) and saves it.
+    - **Bump `CALIBRATION_VERSION` in WP1.11**, because the rasterization rate changes there.
+    - Measured on this machine: 13.3 G cell-updates/s, minimum step time 153 µs (launch-bound below about 1,400² cells), Checkpoint save 2.5 GB/s and load 3.1 GB/s, rasterization 9.9 M cells/s.
+  - **Measured acceptance** (`tests/test_app_simulation.py`, marker `performance`, 2048² visible = 2208² padded, default budget 4 GiB):
+
+    | Criterion | Limit | Measured |
+    |---|---|---|
+    | Seek bit for bit | identical | identical: 14 targets forward and backward, on, before and after Checkpoints, from rest, to the end; also after a cancel and through the worker |
+    | Cancel latency (5 random moments) | < 0.2 s | 3–17 ms (worker process: 13 ms) |
+    | Precompute time, 5,955 steps | ±20% | estimated 2.89 s, measured 2.95 s (−2%) |
+    | Checkpoint memory | ±20% | exact (9 × 56 MiB) |
+    | GPU memory | ±20% | 128 MiB estimated, 128 MiB measured |
+    | Longest seek | < 0.5 s | max 0.275 s, median 0.248 s (estimated 0.257 s) |
+
+  - **`benchmarks/bench_precompute.py`** (calibration Scene scaled, 200 Periods, 5,955 steps):
+
+    | Visible grid | Interval | Checkpoints | Precompute estimated / warm / cold | Longest seek estimated / measured | Seek < 0.5 s up to |
+    |---|---|---|---|---|---|
+    | 2048² | 634 | 9 × 56 MiB | 2.88 / 2.97 / 4.02 s | 0.250 / 0.249 s | 3,232 Periods |
+    | 4096² | 314 (budget-bound) | 18 × 207 MiB | 11.5 / 13.2 / 15.2 s | 0.495 / 0.554 s | 202 Periods |
+
+    **Warning: at 4096² the estimates are about 15% optimistic.** The GPU steps about 13% slower per cell there than at the 2048² calibration size. In the worst case the seek warning stays silent at 0.55 s. Calibrating a second grid size would fix this. It isn't worth it while 4096² is the stretch goal.
+  - **Cannot be cancelled:** rasterization (0.5–1.6 s at 2048² until WP1.11) and kernel compilation after a change of grid shape (about 1 s at 2048²). The cancel flag is checked before and after them.
+  - **For WP1.9:** use `Simulation(total_memory=...)` on the main thread (fixture `taichi_gpu`) for the example smoke checks. `seek` + `solver.get_state()` give any step's state.
+  - **For WP1.10:**
+    - Use `SimulationWorker`. Run rendering as `worker.submit(lambda simulation, ...: simulation.solver.render(...))`. Play back with `worker.seek(next_step)`: moving forward only steps and loads no Checkpoint.
+    - The `progress` callback runs on the worker thread: marshal it to Qt with a signal.
+    - `worker.ready` resolves after `ti.init` (about 0.4 s of GIL hold): start the worker before showing the window.
+    - Each Checkpoint load stalls the GUI thread for about 35 ms (GIL).
+    - Scrubbing costs up to 0.25 s per seek at 2048², plus the render.
+  - **For M2:** `start_precompute` cancels the running Precompute, so a new edit needs no extra code. `PrecomputeResult.overlaps` carries the overlap warnings. `estimate_precompute(project, load_calibration(path, backend))` works without the worker, for the Properties panel.
+  - **Possible optimization:** saving a Checkpoint runs at 2.5 GB/s (Taichi `to_numpy`), far below PCIe bandwidth. At 4096² the saves take 11% of the Precompute.
+  - Tests: 27 new (273 in total), about 41 s of them: the worker process 8.5 s, calibration 5 s, and the 2048² Precomputes. The suite takes about 165 s. Four of the new tests are marked `performance`: cancel, Precompute time, seek and GPU memory. The GPU memory test is skipped where `nvidia-smi` is missing.
 
 ### WP1.9: Lens validation and example Projects
 - [ ] **Status**

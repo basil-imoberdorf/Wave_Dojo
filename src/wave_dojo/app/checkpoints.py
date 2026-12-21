@@ -1,0 +1,129 @@
+"""Checkpoints: when a Precompute saves the solver state, and the store that keeps them
+(SPEC §4.1).
+
+Pure Python and NumPy, with no Taichi.
+
+A Precompute of N steps saves a Checkpoint every ``interval`` steps, at steps interval,
+2·interval, … ≤ N. The state at step 0 is the state at rest (u = 0, I = 0) and is never stored:
+a seek before the first Checkpoint starts from rest.
+
+The interval is the larger of two numbers:
+
+- **budget:** ceil(N / Checkpoints that fit the RAM budget), so the Checkpoints never exceed it
+  (SPEC §4.1).
+- **minimum interval:** set by the caller from the machine's measured speed
+  (``estimates.minimum_checkpoint_interval``). Saving a Checkpoint copies the whole state from
+  the GPU (about 26 ms at 2048²), as long as about 75 steps. Without a minimum, a short run
+  would fill the budget with a Checkpoint every few dozen steps and spend most of its time
+  copying.
+"""
+
+import math
+from dataclasses import dataclass
+
+from wave_dojo.solver import SolverState
+
+CHECKPOINT_BYTES_PER_CELL = 12  # [byte] u^n, u^(n−1) and I^n as float32 (SPEC §4.2)
+
+
+@dataclass(frozen=True, kw_only=True)
+class CheckpointPlan:
+    """When a Precompute saves Checkpoints, and how much RAM they take."""
+
+    total_steps: int  # [-] N, the length of the Precompute
+    interval: int | None  # [-] steps between Checkpoints. None: not even one fits the budget
+    cell_count: int  # [-] cells per state, Sponge Layer included
+
+    @property
+    def bytes_per_checkpoint(self) -> int:
+        """Host RAM [byte] of one Checkpoint: 12 bytes per cell."""
+        return CHECKPOINT_BYTES_PER_CELL * self.cell_count
+
+    @property
+    def checkpoint_steps(self) -> range:
+        """The steps [-] at which Checkpoints are saved (step 0 not included)."""
+        if self.interval is None:
+            return range(0)
+        return range(self.interval, self.total_steps + 1, self.interval)
+
+    @property
+    def checkpoint_count(self) -> int:
+        """Number of Checkpoints [-] the Precompute saves."""
+        return len(self.checkpoint_steps)
+
+    @property
+    def memory(self) -> int:
+        """Host RAM [byte] of all Checkpoints together (SPEC §4.2)."""
+        return self.checkpoint_count * self.bytes_per_checkpoint
+
+    @property
+    def longest_recompute(self) -> int:
+        """The most steps [-] a seek has to run from the Checkpoint before it (or from rest)."""
+        if self.interval is None:
+            return self.total_steps
+        return min(self.interval - 1, self.total_steps)
+
+
+def plan_checkpoints(
+    total_steps: int, cell_count: int, budget: int, minimum_interval: int = 1
+) -> CheckpointPlan:
+    """The Checkpoint plan for a Precompute.
+
+    Args:
+        total_steps: N [-], steps in the Precompute (≥ 0).
+        cell_count: cells per state [-], Sponge Layer included (≥ 1).
+        budget: host RAM [byte] the Checkpoints may use.
+        minimum_interval: the shortest interval [-] worth saving at (≥ 1).
+    """
+    if total_steps < 0 or cell_count < 1 or minimum_interval < 1 or budget < 0:
+        raise ValueError(
+            f"invalid Checkpoint plan: total_steps {total_steps}, cell_count {cell_count}, "
+            f"budget {budget} byte, minimum_interval {minimum_interval}"
+        )
+    fitting = budget // (CHECKPOINT_BYTES_PER_CELL * cell_count)  # [-] Checkpoints in the budget
+    if fitting == 0:
+        return CheckpointPlan(total_steps=total_steps, interval=None, cell_count=cell_count)
+    interval = max(minimum_interval, math.ceil(total_steps / fitting), 1)  # [-]
+    return CheckpointPlan(total_steps=total_steps, interval=interval, cell_count=cell_count)
+
+
+class CheckpointStore:
+    """The Checkpoints of one Precompute, in host RAM, filled in step order.
+
+    Stored arrays are made read-only, so no caller can change a Checkpoint by accident.
+    """
+
+    def __init__(self, plan: CheckpointPlan) -> None:
+        self.plan = plan
+        self._states: list[SolverState] = []
+
+    def add(self, state: SolverState) -> None:
+        """Keep a state. It must be the next step of the plan."""
+        expected = self.plan.checkpoint_steps
+        if len(self._states) >= len(expected) or state.step_number != expected[len(self._states)]:
+            raise ValueError(
+                f"Checkpoint at step {state.step_number} does not follow the plan "
+                f"(interval {self.plan.interval}, {len(self._states)} stored)"
+            )
+        for array in (state.field, state.previous_field, state.intensity):
+            array.setflags(write=False)
+        self._states.append(state)
+
+    def at_or_before(self, step_number: int) -> SolverState | None:
+        """The latest stored Checkpoint at or before a step [-], or None for the state at rest."""
+        if step_number < 0:
+            raise ValueError(f"step number must be ≥ 0, got {step_number}")
+        if self.plan.interval is None:
+            return None
+        index = min(step_number // self.plan.interval, len(self._states))  # Checkpoints ≤ step
+        return self._states[index - 1] if index > 0 else None
+
+    @property
+    def count(self) -> int:
+        """Number of stored Checkpoints [-]."""
+        return len(self._states)
+
+    @property
+    def nbytes(self) -> int:
+        """Host RAM [byte] of the stored arrays."""
+        return sum(state.nbytes for state in self._states)

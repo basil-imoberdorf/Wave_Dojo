@@ -16,4 +16,5 @@ uv sync                                   # create .venv and install dependencie
 uv run pytest                             # run the tests
 uv run ruff check                         # lint
 uv run python benchmarks/bench_stencil.py # solver throughput baseline
+uv run python benchmarks/bench_precompute.py # Precompute, seek and estimates
 ```

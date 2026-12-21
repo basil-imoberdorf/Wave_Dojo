@@ -144,22 +144,25 @@ app services                        Precompute, playback clock, estimates, comma
   - `sample_line(start, end, sample_count, field or intensity)` for Probes: points in Scene coordinates, interpolated bilinearly between cell centres. Between the outermost cell centres and the grid edge, the nearest centre's value is used. Points outside the grid are an error.
 
   It must stay small enough to reimplement with CuPy or Warp.
-- **Threading:** all Taichi calls happen on one dedicated worker thread. The GUI talks to it through a queue and never blocks on it.
+- **Threading:** all Taichi calls happen on one dedicated worker thread. The GUI talks to it through a queue and never blocks on it. The worker thread also initializes Taichi, because Taichi is bound to the thread that initialized it: it compiles kernels only there, and only that thread holds the CUDA context. Taichi holds the GIL during its calls (about 35 ms per Checkpoint copy at 2048², and while it waits for the GPU), so the worker steps in chunks of about 25 ms.
 - **Rendering:** crop, resample, colormap and scale on the GPU. Only the screen-sized image crosses to the host. Full-field copies are only for tests and export.
 
 ### 4.1 Precompute, Checkpoints and playback
 
 - **Precompute:** after a Scene change, the whole simulation runs once from t = 0, saving a Checkpoint at regular intervals. A Checkpoint holds u^n, u^(n−1), I^n (float32) and the step number n.
-- **Checkpoint budget:** host RAM, default 25% of system RAM and user-adjustable. The interval is the total number of steps divided by the number of Checkpoints that fit. If the time to recompute from the nearest Checkpoint would exceed 0.5 s, the Scene shows a warning suggesting a larger budget or a shorter run.
-- **Seek to step m:** load the nearest Checkpoint at or before m, then step forward.
+- **Checkpoint budget:** host RAM, default 25% of system RAM and user-adjustable. The interval is the total number of steps divided by the number of Checkpoints that fit, rounded up. It is never shorter than a machine-dependent minimum: the number of steps that take 10 times as long as saving one Checkpoint, capped at 0.25 s of stepping. Saving a Checkpoint copies the whole state from the GPU (about 22 ms at 2048², as long as about 75 steps). Without the minimum, a short run would save a Checkpoint every few dozen steps and spend most of its time copying. With it, saving costs at most about 10% of a Precompute, and short runs leave most of the budget unused. Checkpoints are saved at whole multiples of the interval. Step 0 is the state at rest and is not stored. If the time to recompute from the nearest Checkpoint would exceed 0.5 s, the Scene shows a warning suggesting a larger budget or a shorter run.
+- **Cancelling** takes effect after the current chunk of steps (well under 0.2 s). A cancelled Precompute keeps the Checkpoints it saved, and seeking works up to its last step. Rasterizing and compiling kernels cannot be interrupted.
+- **Seek to step m:** load the nearest Checkpoint at or before m, then step forward. If the solver already sits between that Checkpoint and m (as in playback), it steps on from there instead. The result is the same, bit for bit.
 - **Playback:** steps per Frame = round(speed × steps per Period / 60), where speed is in Periods per second of wall-clock time (0.25–20, default 5). The target is 60 Frames per second.
 - **Automatic Precompute** (M2): starts 0.5 s after the last edit, can be cancelled, and a new edit cancels a running one. While it runs, playback is disabled and the views show the last Frames greyed out. A toggle switches to a manual **Precompute** button.
 
 ### 4.2 Estimates shown before a Precompute
 
-- GPU memory ≈ 5 float32 fields per cell, including the Sponge Layer.
+- GPU memory ≈ 5 float32 fields per cell, including the Sponge Layer. Taichi 1.7.4 allocates in 32 MiB blocks and takes one extra block, so the estimate is the fields rounded up to whole blocks, plus one (measured: 128 MiB at 2048², where the bare fields take 80 MiB). The CUDA context (about 135 MiB per process) is not included.
 - Checkpoint memory = 12 bytes per cell per Checkpoint.
-- Precompute time = cells × steps / measured throughput. Throughput is measured once per machine and cached.
+- Precompute time = rasterization + steps × time per step + Checkpoints × time to save one. The time per step is the larger of cells / measured throughput and the measured launch cost of one step (which limits small grids). Kernel compilation after a change of grid shape (about 1 s at 2048²) is not included.
+- Longest seek = time to load a Checkpoint + the longest recompute × time per step.
+- The speeds are measured once per machine (a 2048² grid with Sources, a tiny grid, Checkpoint save and load, and rasterizing a typical Scene; about 4 s) and cached in the user's local cache folder. At 4096² the estimates are about 15% optimistic, because the GPU steps about 13% slower per cell there.
 
 ## 5. Data model and Project file
 

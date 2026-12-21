@@ -1,0 +1,220 @@
+"""Estimates shown before a Precompute, and the warnings that go with them (SPEC §3.3, §4.1, §4.2).
+
+Pure Python and NumPy, with no Taichi: everything here follows from the Project, without
+rasterizing or touching the GPU.
+
+- **GPU memory:** the solver's 5 float32 fields per cell (SPEC §4.2), rounded up to Taichi's
+  32 MiB allocation blocks, plus one block for Taichi's own buffers. Fitted to Taichi 1.7.4 on
+  CUDA (WP1.8 notes): at 2048² the bare fields are 80 MiB, but Taichi takes 128 MiB.
+  The CUDA context itself (about 135 MiB per process) is not included.
+- **Checkpoint memory:** 12 bytes per cell per Checkpoint (``checkpoints.CheckpointPlan``).
+- **Precompute time:** rasterization + steps × time per step + Checkpoints × time to save one,
+  from the ``MachineCalibration``. Kernel compilation (about 2 s when the grid shape changes)
+  is not included.
+- **Longest seek:** loading a Checkpoint plus the longest recompute from it. SPEC §4.1 warns
+  above 0.5 s.
+- **Cells per wavelength** in the densest Material, λ / (n_max dx). SPEC §3.3 warns below 12.
+"""
+
+import ctypes
+import math
+import os
+import sys
+from dataclasses import dataclass
+
+from wave_dojo.app.calibration import MachineCalibration
+from wave_dojo.app.checkpoints import CheckpointPlan, plan_checkpoints
+from wave_dojo.model import MaterialKind, Project, Scene, SimulationSettings
+from wave_dojo.raster import GridLayout, grid_layout
+from wave_dojo.raster.layout import BYTES_PER_FLOAT32, GPU_FIELDS_PER_CELL
+from wave_dojo.solver import stable_time_step
+
+DEFAULT_CHECKPOINT_BUDGET_SHARE = 0.25  # [-] share of system RAM (SPEC §4.1)
+SEEK_TIME_LIMIT = 0.5  # [s] longest acceptable seek (SPEC §4.1, §8)
+MINIMUM_CELLS_PER_WAVELENGTH = 12.0  # [-] below this the Scene warns (SPEC §3.3)
+TAICHI_ALLOCATION_BLOCK = 32 * 2**20  # [byte] Taichi 1.7.4 allocates GPU memory in these blocks
+# The shortest worthwhile Checkpoint interval: the recompute between two Checkpoints should take
+# CHECKPOINT_SAVE_SHARE⁻¹ = 10 times as long as saving one (so saving costs at most about 10% of
+# the Precompute), but never more than CHECKPOINT_RECOMPUTE_CAP, which keeps seeks quick.
+CHECKPOINT_SAVE_SHARE = 0.1  # [-]
+CHECKPOINT_RECOMPUTE_CAP = 0.25  # [s]
+RAM_WARNING_SHARE = 0.8  # [-] warn when the Checkpoints would take more of the system RAM
+_STEP_ROUNDING_TOLERANCE = 1e-9  # [-] relative, so a duration of exactly N Δt gives N steps
+
+
+def system_memory() -> int:
+    """Total physical memory [byte] of this machine."""
+    if sys.platform == "win32":
+
+        class MemoryStatus(ctypes.Structure):
+            _fields_ = [
+                ("length", ctypes.c_ulong),
+                ("memory_load", ctypes.c_ulong),
+                ("total_physical", ctypes.c_ulonglong),
+                ("available_physical", ctypes.c_ulonglong),
+                ("total_page_file", ctypes.c_ulonglong),
+                ("available_page_file", ctypes.c_ulonglong),
+                ("total_virtual", ctypes.c_ulonglong),
+                ("available_virtual", ctypes.c_ulonglong),
+                ("available_extended_virtual", ctypes.c_ulonglong),
+            ]
+
+        status = MemoryStatus()
+        status.length = ctypes.sizeof(MemoryStatus)
+        if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            raise OSError("GlobalMemoryStatusEx failed")
+        return int(status.total_physical)
+    return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+
+
+def checkpoint_budget(simulation: SimulationSettings, total_memory: int | None = None) -> int:
+    """The Checkpoint RAM budget [byte]: the Project's own, or 25% of the system RAM [byte]."""
+    if simulation.checkpoint_budget is not None:
+        return simulation.checkpoint_budget
+    if total_memory is None:
+        total_memory = system_memory()
+    return int(DEFAULT_CHECKPOINT_BUDGET_SHARE * total_memory)
+
+
+def total_steps(duration: float, time_step: float) -> int:
+    """Steps [-] of a Precompute that covers duration [s] at time step Δt [s]: ceil(duration/Δt)."""
+    return max(0, math.ceil(duration / time_step - _STEP_ROUNDING_TOLERANCE))
+
+
+def maximum_refractive_index(scene: Scene) -> float:
+    """The largest n [-] at the Design Wavelength over the placed transparent Optical Elements,
+    or 1 (vacuum). Elements hidden under others or outside the visible Scene count too."""
+    indices = [
+        element.material.refractive_index_at(scene.design_wavelength)
+        for element in scene.placed_optical_elements()
+        if element.material.kind is MaterialKind.TRANSPARENT
+    ]
+    return max([1.0, *indices])
+
+
+def cells_per_wavelength(scene: Scene) -> float:
+    """Cells per wavelength [-] in the densest Material, λ / (n_max dx) (SPEC §3.3)."""
+    return scene.design_wavelength / (maximum_refractive_index(scene) * scene.cell_size)
+
+
+def gpu_memory_estimate(layout: GridLayout) -> int:
+    """GPU memory [byte] of the solver: 5 float32 fields per cell (SPEC §4.2), in Taichi's 32 MiB
+    blocks, plus one block for Taichi's own buffers. Excludes the CUDA context."""
+    field_bytes = GPU_FIELDS_PER_CELL * BYTES_PER_FLOAT32 * layout.cell_count  # [byte]
+    blocks = math.ceil(field_bytes / TAICHI_ALLOCATION_BLOCK) + 1  # [-]
+    return blocks * TAICHI_ALLOCATION_BLOCK
+
+
+def minimum_checkpoint_interval(calibration: MachineCalibration | None, cell_count: int) -> int:
+    """The shortest worthwhile Checkpoint interval [-] on this machine (module docstring).
+    Without a calibration: 1, which leaves the interval to the budget alone (SPEC §4.1)."""
+    if calibration is None:
+        return 1
+    recompute_time = min(
+        calibration.checkpoint_save_time(cell_count) / CHECKPOINT_SAVE_SHARE,
+        CHECKPOINT_RECOMPUTE_CAP,
+    )  # [s]
+    return max(1, math.ceil(recompute_time / calibration.step_time(cell_count)))
+
+
+@dataclass(frozen=True, kw_only=True)
+class PrecomputeEstimate:
+    """What a Precompute of a Project will cost, and its warnings. A Precompute follows exactly
+    this ``checkpoint_plan``."""
+
+    layout: GridLayout
+    time_step: float  # [s] Δt
+    checkpoint_plan: CheckpointPlan
+    checkpoint_budget: int  # [byte]
+    gpu_memory: int  # [byte]
+    cells_per_wavelength: float  # [-] in the densest Material
+    precompute_time: float | None  # [s] None without a MachineCalibration
+    longest_seek_time: float | None  # [s] None without a MachineCalibration
+    warnings: tuple[str, ...]
+
+    @property
+    def total_steps(self) -> int:
+        """Steps [-] of the Precompute."""
+        return self.checkpoint_plan.total_steps
+
+    @property
+    def cell_count(self) -> int:
+        """Cells [-] of the padded grid."""
+        return self.layout.cell_count
+
+    @property
+    def checkpoint_memory(self) -> int:
+        """Host RAM [byte] of all Checkpoints."""
+        return self.checkpoint_plan.memory
+
+
+def estimate_precompute(
+    project: Project,
+    calibration: MachineCalibration | None = None,
+    total_memory: int | None = None,
+) -> PrecomputeEstimate:
+    """Estimate a Precompute of the Project.
+
+    Args:
+        project: the Project to Precompute.
+        calibration: this machine's measured speeds. Without one, the times are None and the
+            Checkpoint interval is set by the budget alone.
+        total_memory: system RAM [byte]; default: measured.
+    """
+    if total_memory is None:
+        total_memory = system_memory()
+    scene = project.scene
+    layout = grid_layout(scene)
+    cell_count = layout.cell_count  # [-]
+    time_step = stable_time_step(scene.cell_size)  # [s]
+    budget = checkpoint_budget(project.simulation, total_memory)  # [byte]
+    plan = plan_checkpoints(
+        total_steps(project.simulation.duration, time_step),
+        cell_count,
+        budget,
+        minimum_checkpoint_interval(calibration, cell_count),
+    )
+    resolution = cells_per_wavelength(scene)  # [-]
+
+    warnings = []
+    if resolution < MINIMUM_CELLS_PER_WAVELENGTH:
+        warnings.append(
+            f"Only {resolution:.1f} cells per wavelength in the densest Material (at least "
+            f"{MINIMUM_CELLS_PER_WAVELENGTH:.0f} recommended). Waves will travel too slowly and "
+            "Pulses will spread out. Use a smaller cell size."
+        )
+    if plan.memory > RAM_WARNING_SHARE * total_memory:
+        warnings.append(
+            f"The Checkpoints would take {plan.memory / 2**30:.1f} GiB of "
+            f"{total_memory / 2**30:.1f} GiB system RAM. Lower the Checkpoint budget."
+        )
+
+    precompute_time = None
+    longest_seek_time = None
+    if calibration is not None:
+        step_time = calibration.step_time(cell_count)  # [s]
+        precompute_time = (
+            calibration.rasterize_time(cell_count)
+            + plan.total_steps * step_time
+            + plan.checkpoint_count * calibration.checkpoint_save_time(cell_count)
+        )
+        longest_seek_time = (
+            calibration.checkpoint_load_time(cell_count) + plan.longest_recompute * step_time
+        )
+        if longest_seek_time > SEEK_TIME_LIMIT:
+            warnings.append(
+                f"Seeking may take up to {longest_seek_time:.1f} s. Increase the Checkpoint "
+                "budget or shorten the simulation for quicker seeking."
+            )
+
+    return PrecomputeEstimate(
+        layout=layout,
+        time_step=time_step,
+        checkpoint_plan=plan,
+        checkpoint_budget=budget,
+        gpu_memory=gpu_memory_estimate(layout),
+        cells_per_wavelength=resolution,
+        precompute_time=precompute_time,
+        longest_seek_time=longest_seek_time,
+        warnings=tuple(warnings),
+    )
