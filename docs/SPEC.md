@@ -103,7 +103,7 @@ A Line Source emits in **both** directions (±x). Emission in one direction only
 ### 3.6 Intensity
 
 The Intensity view shows the exponential moving average of u², updated every step:
-I ← I + (Δt / τ_I) (u² − I), with τ_I = 2 Periods. I is part of the solver state and of every Checkpoint.
+I ← I + (Δt / τ_I) (u² − I), with τ_I = 2 Periods. The step from n to n + 1 uses the new value u^(n+1), so I^n always includes u^n. I is part of the solver state and of every Checkpoint.
 
 ## 4. Architecture
 
@@ -121,10 +121,10 @@ app services                        Precompute, playback clock, estimates, comma
 - **CPU hot paths use Numba** where a profile shows they need it, and keep a NumPy reference implementation for tests. Taichi stays the only GPU runtime ([ADR 0004](adr/0004-numba-for-cpu-hot-paths.md)).
 - **The solver interface** ([ADR 0001](adr/0001-pyside6-pyqtgraph-gui-with-headless-taichi-solver.md)) takes rasterized fields plus Source descriptions and provides:
   - allocate and load the medium
-  - set and get state (Checkpoint)
+  - set and get state (Checkpoint). Setting a state with u ≠ 0 in a reflective cell is an error.
   - step n times
   - `render(view rectangle, output size, field or intensity, colormap, range)`, returning an RGBA uint8 image the size of the screen view
-  - `sample_line(...)` for Probes
+  - `sample_line(start, end, sample_count, field or intensity)` for Probes: points in Scene coordinates, interpolated bilinearly between cell centres. Between the outermost cell centres and the grid edge, the nearest centre's value is used. Points outside the grid are an error.
 
   It must stay small enough to reimplement with CuPy or Warp.
 - **Threading:** all Taichi calls happen on one dedicated worker thread. The GUI talks to it through a queue and never blocks on it.

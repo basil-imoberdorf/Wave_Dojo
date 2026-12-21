@@ -22,6 +22,9 @@ build-backend = "uv_build"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
+markers = [
+    "performance: GPU throughput tests against SPEC §8 (deselect with -m \"not performance\")",
+]
 filterwarnings = [
     # warnings raised inside Taichi 1.7.4 itself on Python 3.13, not by our code
     "ignore::SyntaxWarning",

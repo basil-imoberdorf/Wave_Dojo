@@ -5,11 +5,14 @@ started once for the whole test session.
 """
 
 import pytest
-import taichi as ti
+
+from wave_dojo.solver.taichi_solver import initialize_taichi
 
 
 @pytest.fixture(scope="session")
 def taichi_gpu():
-    """Start Taichi on the GPU, float32 by default (SPEC §3.3). Returns the active arch."""
-    ti.init(arch=ti.gpu, default_fp=ti.f32, log_level=ti.WARN)
-    return ti.lang.impl.current_cfg().arch
+    """Start Taichi on the GPU, float32 by default (SPEC §3.3). Returns the active arch.
+
+    ``initialize_taichi`` checks that Taichi did not silently fall back to the CPU.
+    """
+    return initialize_taichi(require_gpu=False)  # test_smoke reports a CPU fallback itself

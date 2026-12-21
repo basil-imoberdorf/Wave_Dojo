@@ -149,7 +149,7 @@ Goal: a Project file can be loaded, Precomputed and played back in a minimal win
   - Tests: 41 new (153 in total), run in about 1.7 s.
 
 ### WP1.5: Solver core
-- [ ] **Status**
+- [x] **Status**: done 2026-12-21
 - **Depends on:** WP1.1, WP1.4
 - **Deliverables:**
   - the solver interface (SPEC §4)
@@ -163,6 +163,61 @@ Goal: a Project file can be loaded, Precomputed and played back in a minimal win
   - V5 (energy) passes.
   - V6 (determinism) passes.
   - At least 12 G cell-updates/s at 2048² with the full medium (SPEC §8).
+- **Notes:**
+  - Package `src/wave_dojo/solver/`:
+    - `scheme.py`: Δt, the Courant factor (c₀Δt/dx)² = 0.45125, τ_I, the discrete dispersion relation (V1), the discrete energy (V5), and a float64 NumPy `reference_step` that tests compare the kernel against.
+    - `interface.py`: `Medium`, `SolverState`, `Quantity` (FIELD, INTENSITY) and the abstract `Solver`.
+    - `taichi_solver.py`: `TaichiSolver` and `initialize_taichi()`.
+    - The package's top level imports no Taichi (checked by `test_model_imports.py`), so app services can use the interface and `stable_time_step` without a GPU runtime.
+  - **`Medium`** is the solver's input: coefficient 1/n², damping σ [1/s], cell_size, intensity_time_constant τ_I and origin. The origin is the Scene position of the padded grid's lower-left corner, so `sample_line` takes Scene coordinates. `Medium.from_rasterized(rasterized, design_wavelength)` builds one. The name follows SPEC §4 ("load the medium"). It is not a Material.
+  - **On the GPU** the solver stores C = 0.45125/n² and d = σΔt/2, both dimensionless, instead of 1/n² and σ. It is still 5 float32 fields, as SPEC §4.2 estimates. `Medium.step_coefficient()` and `Medium.half_damping()` return exactly the float32 values the kernel uses. Pass `step_coefficient()` to `discrete_energy`.
+  - **The kernel:** one launch per step, with ping-pong buffers (u^(n+1) overwrites u^(n−1)), every neighbour index wrapped with `%`, and no branches. Reflective cells stay exactly 0. The Intensity uses u^(n+1) (SPEC §3.6 updated).
+  - **Design decision: Taichi fields, not ndarrays.** Scratch measurement at 2048², same kernel:
+
+    | Variant | G cell-updates/s |
+    |---|---|
+    | fields | 13.5 |
+    | ndarray | 12.2–12.4 |
+    | ndarray without the Intensity | 12.4 |
+
+    ndarrays are held back by index overhead, not by bandwidth. The price of fields:
+    - Each new set of fields compiles its kernels again. A first solver at 2048² takes about 2.2 s (allocation, compile and first steps), and about 0.5 s on small test grids.
+    - `load_medium` with the same shape reuses the fields and compiles nothing. **For WP1.8 and M2: keep one `TaichiSolver` alive and call `load_medium` after each rasterization. Don't create a new solver per Precompute.**
+    - Each solver's fields sit in a `FieldsBuilder` tree of their own, so `close()` (or `with`) really frees the GPU memory.
+  - **Determinism:** the step-number parity is not part of the state. `set_state` loads into whatever buffers are current, so the two compiled ping-pong instances alternate freely. V6 also checks four ways of reaching step 1000 for bit-identical results: a run split at step 377, a Checkpoint taken at odd step 377, a fresh solver, and the straight run. **This is the property WP1.8's seek relies on.** `SolverState.is_identical_to` compares bits, so −0.0 ≠ 0.0.
+  - `set_state` raises if u^n or u^(n−1) is nonzero in a reflective cell, rather than silently zeroing it. `step(count)` accepts count = 0.
+  - `initialize_taichi()` is idempotent, because a second `ti.init` would destroy all fields. `tests/conftest.py` now uses it. `TaichiSolver` raises if Taichi was never initialized, because Taichi would otherwise start silently on the CPU.
+  - **Measured validation:**
+    - V1: measured / discrete phase velocity − 1 lies between −1e-8 and −2e-7 in all four cases (along x and along y in vacuum, along x in n = 1.5, diagonal). The discrete speed differs from the continuous one by 0.3–1.3%, so the test can tell them apart.
+    - The V1 waves start with the *continuous* ω, so the test doesn't feed in the answer.
+    - The diagonal case uses 5 cells per wavelength: at Courant 0.95, propagation near the diagonal is almost dispersion-free (only 0.08% slow at 10 cells per wavelength), too close to the 0.1% tolerance to be a meaningful test.
+    - V5: maximum energy drift 2.6e-7 over 10,000 steps (limit 1e-3), in a 256² reflective box with a Lens, a mirror, a glass block and a reflective circle.
+    - V6: passes.
+  - **Measured throughput** (`benchmarks/bench_solver.py`, typical Scene with Sponge Layers, padded grid as given):
+
+    | Padded grid | Median G cell-updates/s | Steps/s | get_state | set_state |
+    |---|---|---|---|---|
+    | 2048² | 12.3 | 2,940 | 26 ms | 18 ms |
+    | 4096² | 11.5 | 680 | 115 ms | 83 ms |
+
+    **Warning: the margin over 12 G/s is thin and depends on the GPU clock.**
+    - The same kernel measured 13.5–13.7 G/s in some runs today and 12.1–12.3 in others.
+    - The bare stencil measured 26.4 G/s during a slow phase, against 28.7 in WP1.1. The full solver runs steadily at about 0.47 × the bare stencil: 28 bytes moved per cell against 12.
+    - `tests/test_solver_throughput.py` (marker `performance`, median of 3 runs) passed at 12.1–13.7. Skip it with `-m "not performance"`.
+  - **Ready optimization, not done (needs a SPEC §3.6 change):** update the Intensity only every second step, from both u^n and u^(n+1). That is exactly the per-step moving average, but I lags one step at odd steps.
+    - Measured at the same time as the other variants: 15.9 against 13.7 G/s (+16%). With no Intensity at all: 19.0 G/s.
+    - Worth doing if WP1.10 (60 Frames per second) or M2 needs headroom.
+  - **For WP1.6 (Sources):**
+    - Add a separate, sparse injection kernel launched after `_leapfrog_step`. In the grid units of `scheme.py` it adds Δt² f^n / (1 + d) to the new u^(n+1) at the Source cells, with f^n taken at t = nΔt.
+    - Launches run in order, so this stays deterministic, provided no two threads of one launch write the same cell: merge overlapping Sources on the host, or launch them one after another. No atomics.
+    - Extend `reference_step` with the same term for the tests.
+    - In float32, ωt loses precision over long runs. Pass the phase ωt mod 2π (float64 on the host) and keep only the small per-cell delays (the Gaussian Beam focus) on the GPU.
+    - Don't inject into reflective cells (WP1.4 note).
+  - **For WP1.8:** a Checkpoint is a `SolverState` with 12 bytes per cell (`nbytes`). Seeking costs `set_state` (18 ms at 2048²) plus the steps from the Checkpoint at about 2,900 steps/s, so the 0.5 s budget allows about 1,400 steps per Checkpoint interval at 2048².
+  - **For WP1.9:** `discrete_energy` is conserved only without damping. With Sponge Layers it must only decrease (in the absence of Sources), a cheap "energy bounded" check.
+  - **For WP1.10:** `render` is not in the interface yet. Add it to `Solver` and `TaichiSolver` there.
+  - Taichi's default `fast_math` is on. The results are still deterministic, and V1 and V5 pass with it.
+  - Tests: 35 new (188 in total). The suite now takes about 17–25 s, against 1.7 s before: each new solver compiles its kernels, V5 runs 10,000 steps, and the throughput test runs at 2048².
 
 ### WP1.6: Sources
 - [ ] **Status**

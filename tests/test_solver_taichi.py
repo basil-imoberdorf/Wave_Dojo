@@ -1,0 +1,226 @@
+"""TaichiSolver against the NumPy reference step, state handling and sample_line (WP1.5)."""
+
+import numpy as np
+import pytest
+
+from wave_dojo.solver import Medium, Quantity, SolverState, reference_step
+from wave_dojo.solver.taichi_solver import TaichiSolver
+
+CELL_SIZE = 100e-9  # [m]
+
+
+def random_medium(shape=(48, 40), seed=0) -> Medium:
+    """Random 1/n², a reflective block, a damped band and reflective outer rows along x."""
+    generator = np.random.default_rng(seed)
+    coefficient = generator.uniform(1 / 4.0, 1.0, shape)  # [-] n between 1 and 2
+    coefficient[[0, -1], :] = 0.0  # x is a closed axis, y wraps around
+    coefficient[20:24, 10:30] = 0.0  # a reflective block
+    damping = np.zeros(shape)  # [1/s]
+    damping[:, -8:] = np.linspace(0.0, 3e15, 8)  # a damping ramp, d up to about 0.34
+    damping[coefficient == 0] = 0.0
+    return Medium(
+        coefficient=coefficient,
+        damping=damping,
+        cell_size=CELL_SIZE,
+        intensity_time_constant=4e-15,  # [s] Δt/τ_I ≈ 0.056
+        origin=(-3 * CELL_SIZE, -2 * CELL_SIZE),
+    )
+
+
+def random_state(medium: Medium, step_number=0, seed=1) -> SolverState:
+    generator = np.random.default_rng(seed)
+    transparent = ~medium.reflective_mask
+    return SolverState(
+        step_number=step_number,
+        field=generator.normal(size=medium.shape) * transparent,
+        previous_field=generator.normal(size=medium.shape) * transparent,
+        intensity=generator.uniform(0.0, 1.0, medium.shape),
+    )
+
+
+@pytest.fixture(scope="module")
+def solver(taichi_gpu):
+    with TaichiSolver(random_medium()) as module_solver:
+        yield module_solver
+
+
+# ============================================
+# The time step against the reference
+# ============================================
+
+
+def test_steps_match_the_numpy_reference(solver):
+    medium = solver.medium
+    state = random_state(medium)
+    solver.set_state(state)
+    solver.step(7)  # odd, so the ping-pong buffers end swapped
+    result = solver.get_state()
+
+    field, previous_field, intensity = state.field, state.previous_field, state.intensity
+    for _ in range(7):
+        field, previous_field, intensity = reference_step(
+            field,
+            previous_field,
+            intensity,
+            medium.step_coefficient(),
+            medium.half_damping(),
+            medium.intensity_rate(),
+        )
+    scale = np.abs(field).max()  # [u]
+    assert result.step_number == 7
+    np.testing.assert_allclose(result.field, field, rtol=0, atol=1e-5 * scale)
+    np.testing.assert_allclose(result.previous_field, previous_field, rtol=0, atol=1e-5 * scale)
+    np.testing.assert_allclose(result.intensity, intensity, rtol=0, atol=1e-5 * intensity.max())
+
+
+def test_reflective_cells_stay_exactly_zero(solver):
+    solver.set_state(random_state(solver.medium))
+    solver.step(25)
+    state = solver.get_state()
+    reflective = solver.medium.reflective_mask
+    assert np.all(state.field[reflective] == 0.0)
+    assert np.all(state.previous_field[reflective] == 0.0)
+
+
+def test_set_state_rejects_a_field_in_reflective_cells(solver):
+    state = random_state(solver.medium)
+    field = state.field.copy()
+    field[21, 15] = 1.0  # inside the reflective block
+    bad = SolverState(
+        step_number=0,
+        field=field,
+        previous_field=state.previous_field,
+        intensity=state.intensity,
+    )
+    with pytest.raises(ValueError, match="reflective"):
+        solver.set_state(bad)
+
+
+def test_set_state_rejects_a_wrong_shape(solver):
+    with pytest.raises(ValueError, match="shape"):
+        solver.set_state(SolverState.zeros((10, 10)))
+
+
+# ============================================
+# State, step number and time
+# ============================================
+
+
+def test_get_state_returns_what_set_state_loaded(solver):
+    state = random_state(solver.medium, step_number=123)
+    solver.set_state(state)
+    assert solver.get_state().is_identical_to(state)
+    assert solver.step_number == 123
+
+
+def test_step_number_and_time_advance(solver):
+    solver.reset()
+    assert solver.step_number == 0
+    assert solver.get_state().is_identical_to(SolverState.zeros(solver.shape))
+    solver.step(5)
+    solver.step()
+    assert solver.step_number == 6
+    assert solver.time == pytest.approx(6 * solver.medium.time_step, rel=1e-15)
+
+
+def test_step_rejects_a_negative_count(solver):
+    with pytest.raises(ValueError, match="count"):
+        solver.step(-1)
+
+
+def test_load_medium_resets_the_state_and_uses_the_new_values(taichi_gpu):
+    first = random_medium(seed=3)
+    second = random_medium(seed=4)  # same shape: reuses the allocated fields
+    third = random_medium(shape=(30, 20), seed=5)  # new shape: reallocates
+    with TaichiSolver(first) as gpu_solver:
+        for medium in (second, third):
+            gpu_solver.set_state(SolverState.zeros(gpu_solver.shape))
+            gpu_solver.step(3)
+            gpu_solver.load_medium(medium)
+            assert gpu_solver.step_number == 0
+            assert gpu_solver.shape == medium.shape
+            state = random_state(medium)
+            gpu_solver.set_state(state)
+            gpu_solver.step(1)
+            expected, _, _ = reference_step(
+                state.field,
+                state.previous_field,
+                state.intensity,
+                medium.step_coefficient(),
+                medium.half_damping(),
+                medium.intensity_rate(),
+            )
+            np.testing.assert_allclose(gpu_solver.get_state().field, expected, atol=1e-5)
+
+
+def test_a_closed_solver_refuses_to_work(taichi_gpu):
+    gpu_solver = TaichiSolver(random_medium(shape=(8, 8)))
+    gpu_solver.close()
+    with pytest.raises(RuntimeError, match="closed"):
+        gpu_solver.step()
+
+
+# ============================================
+# sample_line
+# ============================================
+
+
+def linear_state(medium: Medium) -> SolverState:
+    """u = 1 + 2x + 3y and I = 5 − x + 4y with x, y in µm at cell centres (no reflective cells)."""
+    cells_x, cells_y = medium.shape
+    centre_x = medium.origin[0] + (np.arange(cells_x) + 0.5) * medium.cell_size  # [m]
+    centre_y = medium.origin[1] + (np.arange(cells_y) + 0.5) * medium.cell_size  # [m]
+    x, y = np.meshgrid(centre_x * 1e6, centre_y * 1e6, indexing="ij")  # [µm]
+    return SolverState(
+        step_number=0,
+        field=1 + 2 * x + 3 * y,
+        previous_field=np.zeros_like(x),
+        intensity=5 - x + 4 * y,
+    )
+
+
+@pytest.fixture(scope="module")
+def open_solver(taichi_gpu):
+    medium = Medium(
+        coefficient=np.ones((40, 30)),
+        damping=np.zeros((40, 30)),
+        cell_size=CELL_SIZE,
+        intensity_time_constant=1e-14,
+        origin=(-5 * CELL_SIZE, -3 * CELL_SIZE),
+    )
+    with TaichiSolver(medium) as module_solver:
+        module_solver.set_state(linear_state(medium))
+        yield module_solver
+
+
+def test_sample_line_interpolates_linear_fields_exactly(open_solver):
+    start = (-0.234e-6, 0.37e-6)  # [m] Scene coordinates, inside the cell-centre range
+    end = (2.9e-6, 2.31e-6)  # [m]
+    count = 17
+    x = np.linspace(start[0], end[0], count) * 1e6  # [µm]
+    y = np.linspace(start[1], end[1], count) * 1e6  # [µm]
+    field = open_solver.sample_line(start, end, count)
+    intensity = open_solver.sample_line(start, end, count, Quantity.INTENSITY)
+    assert field.dtype == np.float32
+    assert field.shape == (count,)
+    np.testing.assert_allclose(field, 1 + 2 * x + 3 * y, atol=1e-5)
+    np.testing.assert_allclose(intensity, 5 - x + 4 * y, atol=1e-5)
+
+
+def test_sample_line_uses_the_nearest_centre_beyond_the_outermost_centres(open_solver):
+    medium = open_solver.medium
+    left_edge = medium.origin[0]  # [m] Scene x of the grid's left edge
+    first_centre = left_edge + 0.5 * medium.cell_size  # [m]
+    y = 1e-6  # [m]
+    at_edge = open_solver.sample_line((left_edge, y), (left_edge, y), 1)
+    at_centre = open_solver.sample_line((first_centre, y), (first_centre, y), 1)
+    assert at_edge[0] == pytest.approx(at_centre[0], abs=1e-6)
+
+
+def test_sample_line_rejects_points_outside_the_grid(open_solver):
+    medium = open_solver.medium
+    outside_x = medium.origin[0] - 0.1 * medium.cell_size  # [m]
+    with pytest.raises(ValueError, match="outside"):
+        open_solver.sample_line((outside_x, 0.0), (0.0, 0.0), 5)
+    with pytest.raises(ValueError, match="sample_count"):
+        open_solver.sample_line((0.0, 0.0), (1e-7, 0.0), 0)
