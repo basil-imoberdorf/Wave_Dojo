@@ -19,14 +19,37 @@ Taichi fields rather than ndarrays: fields measured 13.5 G cell-updates/s at 204
 12.3 (WP1.5 notes). The price is that each new set of fields compiles its kernels again (about
 1 s). Loading a Medium of the same shape therefore reuses the fields.
 
+Sources (WP1.6) are injected by a second top-level loop in the same kernel launch,
+``_leapfrog_step_with_sources``, which runs after the stencil loop has finished: it adds
+Δt² f^n / (1 + d) to u^(n+1) in each Source cell and corrects that cell's Intensity. A separate
+launch per step would cost about 130 µs of Python overhead, a third of a step at 2048². Source
+cells are grouped per cell (``_SourceBuffer``), so a cell shared by two Sources is still written
+by one thread. Steps at which no Source can be active use the plain kernel.
+
+The time signal is evaluated on the GPU from the step number, without large float32 times: the
+oscillation phase is counted in exact unsigned 32-bit fixed point (2π / 2^32 units), set up in
+float64 on the host (``GridSource.phase_fixed_point``), and the envelopes use the time since the
+Source started, which is small wherever an envelope is not flat.
+
 Taichi must be initialized once per process before a solver is created: ``initialize_taichi()``.
 """
+
+import math
+from collections.abc import Sequence
 
 import numpy as np
 import taichi as ti
 from taichi.lang import impl
+from taichi.lang.util import to_numpy_type
 
+from wave_dojo.model import Source
 from wave_dojo.solver.interface import Medium, Quantity, Solver, SolverState
+from wave_dojo.solver.sources import (
+    PHASE_FIXED_POINT_STEPS,
+    PULSE_CUTOFF_IN_WIDTHS,
+    GridSource,
+    grid_source,
+)
 
 GPU_ARCHS = (ti.cuda, ti.vulkan, ti.opengl, ti.dx11, ti.metal)
 _EDGE_TOLERANCE_CELLS = 1e-6  # [-] sample points this close outside the grid still count as inside
@@ -54,6 +77,35 @@ def initialize_taichi(require_gpu: bool = True):
 # ============================================
 
 
+_PHASE_UNIT = 2.0 * math.pi / PHASE_FIXED_POINT_STEPS  # [rad] one fixed-point phase step
+_TWO_PI = 2.0 * math.pi  # [rad]
+
+
+@ti.func
+def _leapfrog_cell(
+    field, previous_field, intensity, step_coefficient, half_damping, intensity_rate, ix, iy
+):
+    """The time step of one cell: reads u^n from field and u^(n−1) from previous_field, writes
+    u^(n+1) into previous_field and updates the Intensity in place."""
+    cells_x, cells_y = field.shape
+    centre = field[ix, iy]  # [u] u^n
+    laplacian = (
+        field[(ix + 1) % cells_x, iy]
+        + field[(ix + cells_x - 1) % cells_x, iy]
+        + field[ix, (iy + 1) % cells_y]
+        + field[ix, (iy + cells_y - 1) % cells_y]
+        - 4.0 * centre
+    )  # [u] grid units, no 1/dx²
+    damping = half_damping[ix, iy]  # [-] σΔt/2
+    next_value = (
+        2.0 * centre
+        - (1.0 - damping) * previous_field[ix, iy]
+        + step_coefficient[ix, iy] * laplacian
+    ) / (1.0 + damping)  # [u] u^(n+1), SPEC §3.3 divided by (1 + σΔt/2)
+    previous_field[ix, iy] = next_value  # only this thread reads or writes this cell
+    intensity[ix, iy] += intensity_rate * (next_value * next_value - intensity[ix, iy])
+
+
 @ti.kernel
 def _leapfrog_step(
     field: ti.template(),
@@ -63,26 +115,91 @@ def _leapfrog_step(
     half_damping: ti.template(),
     intensity_rate: ti.f32,
 ):
-    """One time step: reads u^n from field and u^(n−1) from previous_field, writes u^(n+1) into
-    previous_field and updates the Intensity in place."""
-    cells_x, cells_y = field.shape
+    """One time step without Sources (see ``_leapfrog_cell``)."""
     for ix, iy in field:
-        centre = field[ix, iy]  # [u] u^n
-        laplacian = (
-            field[(ix + 1) % cells_x, iy]
-            + field[(ix + cells_x - 1) % cells_x, iy]
-            + field[ix, (iy + 1) % cells_y]
-            + field[ix, (iy + cells_y - 1) % cells_y]
-            - 4.0 * centre
-        )  # [u] grid units, no 1/dx²
-        damping = half_damping[ix, iy]  # [-] σΔt/2
-        next_value = (
-            2.0 * centre
-            - (1.0 - damping) * previous_field[ix, iy]
-            + step_coefficient[ix, iy] * laplacian
-        ) / (1.0 + damping)  # [u] u^(n+1), SPEC §3.3 divided by (1 + σΔt/2)
-        previous_field[ix, iy] = next_value  # only this thread reads or writes this cell
-        intensity[ix, iy] += intensity_rate * (next_value * next_value - intensity[ix, iy])
+        _leapfrog_cell(
+            field, previous_field, intensity, step_coefficient, half_damping, intensity_rate, ix, iy
+        )
+
+
+@ti.func
+def _signal_rate(kind, phase, theta, ramp_phase, envelope_width, envelope_centre):
+    """ds/dθ [-] in float32, as ``sources.signal_rate``. phase [rad] is the oscillation phase
+    (θ − θ₀ wrapped to [0, 2π), minus the delay), theta [rad] the unwrapped local phase."""
+    rate = 0.0
+    if theta >= 0.0:
+        if kind == 0:  # Continuous Wave
+            ramp = 1.0
+            ramp_rate = 0.0
+            if theta < ramp_phase:
+                ramp_angle = math.pi / (2.0 * ramp_phase)  # [1/rad]
+                ramp_sine = ti.sin(ramp_angle * theta)
+                ramp = ramp_sine * ramp_sine
+                ramp_rate = ramp_angle * ti.sin(2.0 * ramp_angle * theta)
+            rate = ti.cos(phase) * ramp + ti.sin(phase) * ramp_rate
+        elif kind == 1:  # Pulse
+            offset = theta - envelope_centre  # [rad]
+            if offset <= PULSE_CUTOFF_IN_WIDTHS * envelope_width:
+                width_squared = envelope_width * envelope_width
+                envelope = ti.exp(-offset * offset / (2.0 * width_squared))
+                rate = (ti.cos(phase) - offset / width_squared * ti.sin(phase)) * envelope
+        else:  # Wave Packet, active for one Period only, so theta is small
+            if theta <= _TWO_PI:
+                rate = 0.5 * (ti.cos(theta) - ti.cos(2.0 * theta))
+    return rate
+
+
+@ti.kernel
+def _leapfrog_step_with_sources(
+    field: ti.template(),
+    previous_field: ti.template(),
+    intensity: ti.template(),
+    step_coefficient: ti.template(),
+    half_damping: ti.template(),
+    intensity_rate: ti.f32,
+    sources: ti.template(),
+    step_number: ti.i32,
+):
+    """One time step from n = step_number, then the Source increments added to u^(n+1).
+
+    The second loop starts only after the first has finished (top-level loops of a kernel run
+    in order). Each of its threads owns one cell and sums that cell's entries in a fixed order.
+    """
+    for ix, iy in field:
+        _leapfrog_cell(
+            field, previous_field, intensity, step_coefficient, half_damping, intensity_rate, ix, iy
+        )
+    for segment in range(sources.segment_count[None]):
+        ix = sources.segment_x[segment]
+        iy = sources.segment_y[segment]
+        total = 0.0  # [u]
+        for entry in range(sources.segment_start[segment], sources.segment_end[segment]):
+            index = sources.entry_source[entry]
+            delay = sources.entry_delay[entry]  # [rad]
+            phase_count = (
+                ti.cast(step_number, ti.u32) * sources.phase_increment[index]
+                + sources.phase_offset[index]
+            )  # [2π / 2^32] wraps around exactly
+            phase = ti.cast(phase_count, ti.f32) * _PHASE_UNIT - delay  # [rad]
+            theta = (
+                ti.cast(step_number - sources.start_integer[index], ti.f32)
+                - sources.start_fraction[index]
+            ) * sources.phase_per_step[index] - delay  # [rad]
+            total += sources.entry_strength[entry] * _signal_rate(
+                sources.kind[index],
+                phase,
+                theta,
+                sources.ramp_phase[index],
+                sources.envelope_width[index],
+                sources.envelope_centre[index],
+            )
+        old_value = previous_field[ix, iy]  # [u] u^(n+1) without Sources
+        new_value = old_value + total  # [u]
+        previous_field[ix, iy] = new_value
+        # the stencil loop used old_value: redo the Intensity update with new_value
+        intensity[ix, iy] = intensity[ix, iy] + intensity_rate * (
+            new_value * new_value - old_value * old_value
+        )
 
 
 @ti.kernel
@@ -112,6 +229,161 @@ def _sample_bilinear(
 
 
 # ============================================
+# SOURCES ON THE GPU
+# ============================================
+
+
+@ti.data_oriented
+class _SourceBuffer:
+    """The loaded GridSources on the GPU, in fields of fixed capacity (so a new set of Sources
+    that fits compiles nothing).
+
+    Per Source: its time signal parameters. Per entry (one Source in one cell): strength and
+    delay. Per segment (one cell): the cell and its range of entries, sorted by cell.
+    """
+
+    def __init__(self, source_capacity: int, entry_capacity: int) -> None:
+        self.source_capacity = source_capacity
+        self.entry_capacity = entry_capacity
+        builder = ti.FieldsBuilder()
+        self.kind = ti.field(ti.i32)
+        self.phase_increment = ti.field(ti.u32)
+        self.phase_offset = ti.field(ti.u32)
+        self.start_integer = ti.field(ti.i32)
+        self.start_fraction = ti.field(ti.f32)
+        self.phase_per_step = ti.field(ti.f32)
+        self.ramp_phase = ti.field(ti.f32)
+        self.envelope_width = ti.field(ti.f32)
+        self.envelope_centre = ti.field(ti.f32)
+        for source_field in self._source_fields():
+            builder.dense(ti.i, source_capacity).place(source_field)
+        self.entry_source = ti.field(ti.i32)
+        self.entry_strength = ti.field(ti.f32)
+        self.entry_delay = ti.field(ti.f32)
+        self.segment_x = ti.field(ti.i32)
+        self.segment_y = ti.field(ti.i32)
+        self.segment_start = ti.field(ti.i32)
+        self.segment_end = ti.field(ti.i32)
+        for entry_field in self._entry_fields():
+            builder.dense(ti.i, entry_capacity).place(entry_field)
+        self.segment_count = ti.field(ti.i32)
+        builder.place(self.segment_count)
+        self._snode_tree = builder.finalize()
+
+    def _source_fields(self):
+        return (
+            self.kind,
+            self.phase_increment,
+            self.phase_offset,
+            self.start_integer,
+            self.start_fraction,
+            self.phase_per_step,
+            self.ramp_phase,
+            self.envelope_width,
+            self.envelope_centre,
+        )
+
+    def _entry_fields(self):
+        return (
+            self.entry_source,
+            self.entry_strength,
+            self.entry_delay,
+            self.segment_x,
+            self.segment_y,
+            self.segment_start,
+            self.segment_end,
+        )
+
+    def fits(self, source_count: int, entry_count: int) -> bool:
+        return source_count <= self.source_capacity and entry_count <= self.entry_capacity
+
+    def upload(self, grid_sources: Sequence[GridSource], cells_y: int) -> None:
+        """Copy GridSources in; they must fit. Entries are sorted by cell (stable, so a cell's
+        entries keep the Source order) and grouped into segments."""
+        source_values = {name: [] for name in _SOURCE_FIELD_NAMES}
+        for grid_source_ in grid_sources:
+            increment, offset = grid_source_.phase_fixed_point()
+            start_integer = math.floor(grid_source_.start_steps)
+            source_values["kind"].append(int(grid_source_.signal_kind))
+            source_values["phase_increment"].append(increment)
+            source_values["phase_offset"].append(offset)
+            source_values["start_integer"].append(start_integer)
+            source_values["start_fraction"].append(grid_source_.start_steps - start_integer)
+            source_values["phase_per_step"].append(grid_source_.phase_per_step)
+            source_values["ramp_phase"].append(grid_source_.ramp_phase)
+            source_values["envelope_width"].append(grid_source_.envelope_width)
+            source_values["envelope_centre"].append(grid_source_.envelope_centre)
+        for name, source_field in zip(_SOURCE_FIELD_NAMES, self._source_fields(), strict=True):
+            padded = np.zeros(self.source_capacity, dtype=to_numpy_type(source_field.dtype))
+            padded[: len(grid_sources)] = source_values[name]
+            source_field.from_numpy(padded)
+
+        def concatenate(name: str, dtype) -> np.ndarray:
+            parts = [getattr(source, name) for source in grid_sources]
+            return np.concatenate(parts).astype(dtype) if parts else np.zeros(0, dtype=dtype)
+
+        cell_x = concatenate("cell_x", np.int64)
+        cell_y = concatenate("cell_y", np.int64)
+        source_index = np.concatenate(
+            [np.full(source.cell_count, index) for index, source in enumerate(grid_sources)]
+            or [np.zeros(0)]
+        ).astype(np.int32)
+        linear_index = cell_x * cells_y + cell_y
+        order = np.argsort(linear_index, kind="stable")
+        sorted_index = linear_index[order]
+        is_first = np.ones(sorted_index.size, dtype=bool)  # first entry of each cell
+        is_first[1:] = sorted_index[1:] != sorted_index[:-1]
+        segment_first = np.flatnonzero(is_first)
+        segment_last = np.append(segment_first[1:], sorted_index.size)[: segment_first.size]
+        entry_values = {
+            "entry_source": source_index[order],
+            "entry_strength": concatenate("strength", np.float64)[order],
+            "entry_delay": concatenate("delay", np.float64)[order],
+            "segment_x": cell_x[order][segment_first],
+            "segment_y": cell_y[order][segment_first],
+            "segment_start": segment_first,
+            "segment_end": segment_last,
+        }
+        for name, entry_field in zip(_ENTRY_FIELD_NAMES, self._entry_fields(), strict=True):
+            padded = np.zeros(self.entry_capacity, dtype=to_numpy_type(entry_field.dtype))
+            padded[: entry_values[name].size] = entry_values[name]
+            entry_field.from_numpy(padded)
+        self.segment_count[None] = int(segment_first.size)
+
+    def destroy(self) -> None:
+        self._snode_tree.destroy()
+
+
+_SOURCE_FIELD_NAMES = (
+    "kind",
+    "phase_increment",
+    "phase_offset",
+    "start_integer",
+    "start_fraction",
+    "phase_per_step",
+    "ramp_phase",
+    "envelope_width",
+    "envelope_centre",
+)
+_ENTRY_FIELD_NAMES = (
+    "entry_source",
+    "entry_strength",
+    "entry_delay",
+    "segment_x",
+    "segment_y",
+    "segment_start",
+    "segment_end",
+)
+_MINIMUM_SOURCE_CAPACITY = 8  # [-]
+_MINIMUM_ENTRY_CAPACITY = 16_384  # [-] a line across a 4096² grid needs about 8,200 cells
+
+
+def _capacity(needed: int, minimum: int) -> int:
+    """The smallest power of two ≥ needed and ≥ minimum."""
+    return max(minimum, 1 << max(needed - 1, 0).bit_length())
+
+
+# ============================================
 # SOLVER
 # ============================================
 
@@ -125,6 +397,9 @@ class TaichiSolver(Solver):
         self._snode_tree = None
         self._medium: Medium | None = None
         self._step_number = 0
+        self._source_buffer: _SourceBuffer | None = None
+        self._grid_sources: tuple[GridSource, ...] = ()
+        self._source_windows: tuple[tuple[int, int | None], ...] = ()
         self.load_medium(medium)
 
     # --------------------------------------------
@@ -162,10 +437,53 @@ class TaichiSolver(Solver):
         self._medium = medium
         self._reflective_mask = medium.reflective_mask
         self._intensity_rate = medium.intensity_rate()  # [-]
+        self._clear_sources()
         self.reset()
+
+    def _clear_sources(self) -> None:
+        self._grid_sources = ()
+        self._source_windows = ()
+
+    def load_sources(self, sources: Sequence[Source], design_wavelength: float) -> None:
+        self._check_open()
+        grid_sources = tuple(
+            grid_source(source, self._medium, design_wavelength) for source in sources
+        )
+        entry_count = sum(source.cell_count for source in grid_sources)
+        if self._source_buffer is None or not self._source_buffer.fits(
+            len(grid_sources), entry_count
+        ):
+            if self._source_buffer is not None:
+                self._source_buffer.destroy()
+            self._source_buffer = _SourceBuffer(
+                _capacity(len(grid_sources), _MINIMUM_SOURCE_CAPACITY),
+                _capacity(entry_count, _MINIMUM_ENTRY_CAPACITY),
+            )
+        self._source_buffer.upload(grid_sources, self.shape[1])
+        self._grid_sources = grid_sources
+        self._source_windows = tuple(
+            window for source in grid_sources if (window := source.active_steps()) is not None
+        )
+
+    @property
+    def sources(self) -> tuple[GridSource, ...]:
+        """The loaded Sources as rasterized onto the grid."""
+        return self._grid_sources
+
+    def _sources_active(self, step_number: int) -> bool:
+        """Whether any Source may inject at the step from step_number. A pure function of the
+        step number, so the kernel choice never breaks determinism."""
+        for first, last in self._source_windows:
+            if step_number >= first and (last is None or step_number <= last):
+                return True
+        return False
 
     def close(self) -> None:
         self._free()
+        if self._source_buffer is not None:
+            self._source_buffer.destroy()
+            self._source_buffer = None
+        self._clear_sources()
         self._medium = None
 
     def _check_open(self) -> None:
@@ -223,18 +541,32 @@ class TaichiSolver(Solver):
         self._check_open()
         if not isinstance(count, int) or count < 0:
             raise ValueError(f"step count must be an integer ≥ 0, got {count!r}")
+        step_number = self._step_number
         for _ in range(count):
-            _leapfrog_step(
-                self._field,
-                self._previous_field,
-                self._intensity,
-                self._step_coefficient,
-                self._half_damping,
-                self._intensity_rate,
-            )
+            if self._source_windows and self._sources_active(step_number):
+                _leapfrog_step_with_sources(
+                    self._field,
+                    self._previous_field,
+                    self._intensity,
+                    self._step_coefficient,
+                    self._half_damping,
+                    self._intensity_rate,
+                    self._source_buffer,
+                    step_number,
+                )
+            else:
+                _leapfrog_step(
+                    self._field,
+                    self._previous_field,
+                    self._intensity,
+                    self._step_coefficient,
+                    self._half_damping,
+                    self._intensity_rate,
+                )
             # u^(n+1) now sits in the previous-field buffer: swap the roles
             self._field, self._previous_field = self._previous_field, self._field
-        self._step_number += count
+            step_number += 1
+        self._step_number = step_number
 
     # --------------------------------------------
     # Probes

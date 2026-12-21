@@ -1,4 +1,5 @@
-"""Solver throughput with the full medium at 2048² (SPEC §8, WP1.5 acceptance).
+"""Solver throughput with the full medium at 2048² (SPEC §8, WP1.5 acceptance), also with
+Sources active at every step (WP1.6).
 
 Marked ``performance``: deselect with ``-m "not performance"`` when the GPU is busy with
 something else. ``benchmarks/bench_solver.py`` gives the detailed numbers.
@@ -11,6 +12,7 @@ import numpy as np
 import pytest
 import taichi as ti
 
+from wave_dojo.model import ContinuousWave, GaussianBeam, PointSource, Pose, Source
 from wave_dojo.solver import Medium, SolverState
 from wave_dojo.solver.taichi_solver import TaichiSolver
 
@@ -20,8 +22,34 @@ RUNS = 3  # [-] the median is compared, as WP1.1 recommends
 REQUIRED_CELL_UPDATES_PER_SECOND = 12e9  # [1/s] SPEC §8
 
 
+DESIGN_WAVELENGTH = 1e-6  # [m] 20 cells per wavelength
+CELL_SIZE = 50e-9  # [m]
+
+
+def always_active_sources() -> list[Source]:
+    """A focused Gaussian Beam across 60% of the grid's height and a Point Source, both
+    Continuous Waves, so the kernel with Sources runs at every step."""
+    size = GRID_CELLS * CELL_SIZE  # [m]
+    signal = ContinuousWave.with_default_ramp(DESIGN_WAVELENGTH)
+    return [
+        Source(
+            pose=Pose(x=0.05 * size, y=0.5 * size),
+            amplitude=1.0,
+            shape=GaussianBeam(waist=0.15 * size, focus_distance=0.5 * size),
+            time_signal=signal,
+        ),
+        Source(
+            pose=Pose(x=0.5 * size, y=0.9 * size),
+            amplitude=0.5,
+            shape=PointSource(),
+            time_signal=signal,
+        ),
+    ]
+
+
 @pytest.mark.performance
-def test_full_medium_reaches_12_g_cell_updates_per_second_at_2048(taichi_gpu):
+@pytest.mark.parametrize("with_sources", [False, True], ids=["no Sources", "with Sources"])
+def test_full_medium_reaches_12_g_cell_updates_per_second_at_2048(taichi_gpu, with_sources):
     shape = (GRID_CELLS, GRID_CELLS)
     generator = np.random.default_rng(0)
     coefficient = generator.uniform(0.3, 1.0, shape)  # [-] every cell reads its own 1/n²
@@ -31,7 +59,10 @@ def test_full_medium_reaches_12_g_cell_updates_per_second_at_2048(taichi_gpu):
     damping[:, -160:] = 1e14  # a damped band (the kernel has no branch, values don't matter)
     damping[coefficient == 0] = 0.0
     medium = Medium(
-        coefficient=coefficient, damping=damping, cell_size=50e-9, intensity_time_constant=6.7e-15
+        coefficient=coefficient,
+        damping=damping,
+        cell_size=CELL_SIZE,
+        intensity_time_constant=6.7e-15,
     )
     with TaichiSolver(medium) as solver:
         state = SolverState.zeros(shape)
@@ -40,6 +71,8 @@ def test_full_medium_reaches_12_g_cell_updates_per_second_at_2048(taichi_gpu):
         solver.set_state(
             SolverState(step_number=0, field=field, previous_field=field, intensity=state.intensity)
         )
+        if with_sources:
+            solver.load_sources(always_active_sources(), DESIGN_WAVELENGTH)
         solver.step(300)  # compile both ping-pong instances and let the GPU clocks ramp up
         ti.sync()
         rates = []
@@ -49,5 +82,8 @@ def test_full_medium_reaches_12_g_cell_updates_per_second_at_2048(taichi_gpu):
             ti.sync()
             rates.append(GRID_CELLS**2 * TIMED_STEPS / (time.perf_counter() - start))  # [1/s]
     median_rate = statistics.median(rates)  # [1/s]
-    print(f"full medium at 2048²: {[f'{rate / 1e9:.2f}' for rate in rates]} G cell-updates/s")
+    label = "with Sources" if with_sources else "no Sources"
+    print(
+        f"full medium at 2048², {label}: {[f'{rate / 1e9:.2f}' for rate in rates]} G cell-updates/s"
+    )
     assert median_rate >= REQUIRED_CELL_UPDATES_PER_SECOND

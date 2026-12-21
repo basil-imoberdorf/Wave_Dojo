@@ -1,4 +1,5 @@
-"""Validation tests V1 (plane-wave speed), V5 (energy) and V6 (determinism), SPEC §7 (WP1.5)."""
+"""Validation tests V1 (plane-wave speed), V2 (Snell's law), V5 (energy) and V6 (determinism),
+SPEC §7 (WP1.5, V2 in WP1.6)."""
 
 import math
 
@@ -10,15 +11,18 @@ from wave_dojo.model import (
     AbsorbingMaterial,
     BasicShape,
     Circle,
+    ContinuousWave,
     CurvedMirror,
     CustomIndexMaterial,
     EdgeKind,
     Edges,
+    GaussianBeam,
     Lens,
     Pose,
     Rectangle,
     ReflectiveMaterial,
     Scene,
+    Source,
 )
 from wave_dojo.raster import rasterize
 from wave_dojo.solver import (
@@ -156,6 +160,132 @@ def test_v1_plane_wave_travels_at_the_discrete_phase_velocity(
     # the test can tell the discrete speed from the continuous one
     assert abs(discrete_velocity / continuous_velocity - 1) > 2e-3
     assert measured_velocity == pytest.approx(discrete_velocity, rel=1e-3)
+
+
+# ============================================
+# V2: Snell's law
+# ============================================
+
+
+def beam_energy_angle(amplitude, centres_x, centres_y, columns) -> float:
+    """Direction [rad] of the beam's energy: the line through each column's centroid of |U|²."""
+    intensity = np.abs(amplitude) ** 2
+    centroids = []
+    for column in columns:
+        profile = intensity[column]
+        peak = np.argmax(profile)
+        window = slice(max(peak - 80, 0), peak + 81)  # ±5 vacuum wavelengths at 16 cells each
+        centroids.append(np.sum(profile[window] * centres_y[window]) / np.sum(profile[window]))
+    slope = np.polyfit(centres_x[columns], np.array(centroids), 1)[0]  # [-]
+    return math.atan(slope)
+
+
+def beam_wavevector_angle(amplitude, columns, rows, cell_size) -> float:
+    """Direction [rad] of the beam's wavevector: the peak of the windowed, zero-padded 2D
+    spectrum of U (time dependence e^(−iωt), so a wave e^(ik·x) peaks at +k)."""
+    padding = 8  # [-] interpolates the spectrum, so the peak is found to a fraction of a bin
+    window = np.outer(np.hanning(columns.size), np.hanning(rows.size))
+    spectrum = np.abs(
+        np.fft.fft2(
+            amplitude[np.ix_(columns, rows)] * window,
+            s=(padding * columns.size, padding * rows.size),
+        )
+    )
+    peak_x, peak_y = np.unravel_index(np.argmax(spectrum), spectrum.shape)
+    wavenumber_x = np.fft.fftfreq(padding * columns.size, cell_size)[peak_x]  # [1/m]
+    wavenumber_y = np.fft.fftfreq(padding * rows.size, cell_size)[peak_y]  # [1/m]
+    return math.atan2(wavenumber_y, wavenumber_x)
+
+
+def test_v2_gaussian_beam_refracts_at_snells_angle(taichi_gpu):
+    """A collimated Gaussian Beam at 30° onto a flat n = 1.5 half-space refracts at
+    asin(sin 30° / 1.5) = 19.47° within 1° (SPEC §7 V2).
+
+    16 cells per vacuum wavelength (10.7 in glass), w₀ = 4λ (Rayleigh range 50λ in vacuum, 75λ
+    in glass). U is the complex steady-state amplitude, fitted over two Periods.
+
+    The grid is slightly anisotropic, so its energy does not flow exactly along the wavevector.
+    Both directions are checked:
+    - wavevector, the quantity Snell's law constrains (k_y is conserved across the interface):
+      19.29° (incident 29.74°, set by the Source);
+    - energy, the beam a user sees: 20.1°. The grid's group velocity at the measured
+      wavevector predicts 20.13° (30.32° for the incident beam in vacuum, measured 30.3°).
+    """
+    wavelength = 1e-6  # [m]
+    cell_size = wavelength / 16  # [m]
+    width = 50 * wavelength  # [m]
+    height = 60 * wavelength  # [m]
+    interface_x = 25 * wavelength  # [m] the glass fills x > interface_x
+    hit_y = 22 * wavelength  # [m] where the beam's axis meets the interface
+    incidence = math.radians(30.0)  # [rad]
+    source_distance = 15 * wavelength  # [m] from the Source to the interface, along the axis
+    glass = BasicShape(
+        pose=Pose(x=interface_x + 20 * wavelength, y=height / 2),
+        geometry=Rectangle(width=40 * wavelength, height=2 * height),  # clipped at the Scene
+        material=CustomIndexMaterial(refractive_index=1.5),
+    )
+    beam = Source(
+        pose=Pose(
+            x=interface_x - source_distance * math.cos(incidence),
+            y=hit_y - source_distance * math.sin(incidence),
+            angle=incidence,
+        ),
+        amplitude=1.0,
+        shape=GaussianBeam(waist=4 * wavelength),
+        time_signal=ContinuousWave.with_default_ramp(wavelength),
+    )
+    scene = Scene(
+        width=width,
+        height=height,
+        cell_size=cell_size,
+        design_wavelength=wavelength,
+        edges=Edges.uniform(EdgeKind.ABSORBING),
+        optical_elements=[glass],
+        sources=[beam],
+    )
+    medium = Medium.from_rasterized(rasterize(scene), wavelength)
+    centres_x = medium.origin[0] + (np.arange(medium.shape[0]) + 0.5) * cell_size  # [m]
+    centres_y = medium.origin[1] + (np.arange(medium.shape[1]) + 0.5) * cell_size  # [m]
+    with TaichiSolver(medium) as solver:
+        solver.load_sources(scene.sources, wavelength)
+        phase_per_step = solver.sources[0].phase_per_step  # [rad]
+        steps_per_period = 2 * math.pi / phase_per_step  # [-]
+        # the far end of the glass is 15λ + 1.5 × 25λ of optical path away; then settle
+        solver.step(round(65 * steps_per_period))
+        sample_count = round(2 * steps_per_period)
+        phases = np.empty(sample_count)  # [rad]
+        samples = np.empty((sample_count, *medium.shape), dtype=np.float32)
+        for sample in range(sample_count):
+            phases[sample] = solver.step_number * phase_per_step
+            samples[sample] = solver.get_state().field
+            solver.step(1)
+    basis = np.stack([np.cos(phases), np.sin(phases), np.ones(sample_count)], axis=1)
+    coefficients, *_ = np.linalg.lstsq(basis, samples.reshape(sample_count, -1), rcond=None)
+    # u = a cos ωt + b sin ωt = Re[(a + ib) e^(−iωt)]
+    amplitude = (coefficients[0] + 1j * coefficients[1]).reshape(medium.shape)
+
+    def between(centres: np.ndarray, low: float, high: float) -> np.ndarray:
+        return np.flatnonzero((centres > low * wavelength) & (centres < high * wavelength))
+
+    # incident beam: between the Source and the interface, clear of the reflected beam's centre
+    incident_wavevector = beam_wavevector_angle(
+        amplitude, between(centres_x, 15, 22), between(centres_y, 9, 24), cell_size
+    )
+    # refracted beam: in the glass, away from the interface and from the far Sponge Layer
+    refracted_columns = between(centres_x, 29, 43)
+    refracted_energy = beam_energy_angle(amplitude, centres_x, centres_y, refracted_columns)
+    refracted_wavevector = beam_wavevector_angle(
+        amplitude, refracted_columns, between(centres_y, 17, 37), cell_size
+    )
+    expected = math.degrees(math.asin(math.sin(incidence) / 1.5))  # [°] 19.47
+    print(
+        f"V2: incident wavevector {math.degrees(incident_wavevector):.2f}°, refracted "
+        f"wavevector {math.degrees(refracted_wavevector):.2f}°, refracted energy "
+        f"{math.degrees(refracted_energy):.2f}° (Snell {expected:.2f}°)"
+    )
+    assert math.degrees(incident_wavevector) == pytest.approx(30.0, abs=0.5)
+    assert math.degrees(refracted_wavevector) == pytest.approx(expected, abs=1.0)
+    assert math.degrees(refracted_energy) == pytest.approx(expected, abs=1.0)
 
 
 # ============================================

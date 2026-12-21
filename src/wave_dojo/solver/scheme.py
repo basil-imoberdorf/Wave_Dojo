@@ -10,10 +10,11 @@ Pure Python and NumPy, with no Taichi. It defines:
 The time step, in grid units (C = c²Δt²/dx² per cell, d = σΔt/2 per cell, L the 5-point sum
 of the four neighbours minus 4 u, every index wrapped periodically):
 
-    u^(n+1) = (2 u^n − (1 − d) u^(n−1) + C L u^n) / (1 + d)
+    u^(n+1) = (2 u^n − (1 − d) u^(n−1) + C L u^n) / (1 + d)  +  s^n
     I^(n+1) = I^n + (Δt / τ_I) ((u^(n+1))² − I^n)
 
-which is SPEC §3.3's damped leapfrog divided by (1 + σΔt/2), and SPEC §3.6's Intensity.
+which is SPEC §3.3's damped leapfrog divided by (1 + σΔt/2), and SPEC §3.6's Intensity. The
+Source increment s^n = Δt² f^n / (1 + d) is computed by ``wave_dojo.solver.sources``.
 """
 
 import math
@@ -96,6 +97,7 @@ def reference_step(
     step_coefficient: np.ndarray,
     half_damping: np.ndarray,
     intensity_rate: float,
+    source_increment: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """One time step in float64 NumPy: the reference the GPU kernel is tested against.
 
@@ -106,6 +108,8 @@ def reference_step(
         step_coefficient: C = c²Δt²/dx² [-] per cell.
         half_damping: d = σΔt/2 [-] per cell.
         intensity_rate: Δt/τ_I [-].
+        source_increment: s^n = Δt² f^n / (1 + d) [u] per cell, added to u^(n+1) before the
+            Intensity update (``sources.source_increment``). None: no Sources.
 
     Returns (u^(n+1), u^n, I^(n+1)), all float64.
     """
@@ -124,5 +128,7 @@ def reference_step(
     next_field = (
         2.0 * field - (1.0 - half_damping) * previous_field + step_coefficient * laplacian
     ) / (1.0 + half_damping)  # [u]
+    if source_increment is not None:
+        next_field = next_field + np.asarray(source_increment, dtype=np.float64)  # [u]
     next_intensity = intensity + intensity_rate * (next_field**2 - intensity)  # [u²]
     return next_field, field, next_intensity

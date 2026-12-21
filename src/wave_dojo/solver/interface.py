@@ -7,17 +7,19 @@ solver can be reimplemented (CuPy, Warp) behind the same interface.
   cell size, position and Intensity time constant. It knows nothing of the Scene.
 - ``SolverState``: the complete solver state u^n, u^(n−1), I^n and the step number n. A
   Checkpoint stores exactly this.
-- ``Solver``: allocate and load a Medium, get and set the state, step, and sample along a line.
-  ``render`` follows in WP1.10 and Sources in WP1.6.
+- ``Solver``: allocate and load a Medium, load Sources, get and set the state, step, and sample
+  along a line. ``render`` follows in WP1.10.
 """
 
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Self
 
 import numpy as np
 
+from wave_dojo.model import Source
 from wave_dojo.raster import RasterizedScene
 from wave_dojo.solver.scheme import (
     COURANT_SQUARED,
@@ -61,6 +63,8 @@ class Medium:
     cell_size: float  # [m] dx
     intensity_time_constant: float  # [s] τ_I of the Intensity moving average
     origin: tuple[float, float] = (0.0, 0.0)  # [m] Scene coordinates of cell (0, 0)'s lower left
+    # [m] the visible Scene spans [0, width] × [0, height]. None: the whole grid is visible
+    visible_size: tuple[float, float] | None = None
 
     def __post_init__(self) -> None:
         coefficient = _read_only_float32("Medium.coefficient", self.coefficient, None)
@@ -80,6 +84,16 @@ class Medium:
         origin = tuple(float(value) for value in self.origin)
         if len(origin) != 2 or not all(np.isfinite(origin)):
             raise ValueError(f"Medium.origin must be two finite numbers [m], got {self.origin!r}")
+        if self.visible_size is not None:
+            visible_size = tuple(float(value) for value in self.visible_size)
+            if len(visible_size) != 2 or not all(
+                np.isfinite(value) and value > 0 for value in visible_size
+            ):
+                raise ValueError(
+                    "Medium.visible_size must be two positive numbers [m], got "
+                    f"{self.visible_size!r}"
+                )
+            object.__setattr__(self, "visible_size", visible_size)
         object.__setattr__(self, "coefficient", coefficient)
         object.__setattr__(self, "damping", damping)
         object.__setattr__(self, "origin", origin)
@@ -96,6 +110,10 @@ class Medium:
             origin=(
                 -layout.sponge_cells_left * layout.cell_size,
                 -layout.sponge_cells_bottom * layout.cell_size,
+            ),
+            visible_size=(
+                layout.visible_cells_x * layout.cell_size,
+                layout.visible_cells_y * layout.cell_size,
             ),
         )
 
@@ -218,6 +236,12 @@ class Solver(ABC):
         reuses the allocated memory."""
 
     @abstractmethod
+    def load_sources(self, sources: Sequence[Source], design_wavelength: float) -> None:
+        """Replace the Sources (SPEC §3.5) with these model Sources, for the loaded Medium and
+        a vacuum Design Wavelength [m]. The state is kept. ``load_medium`` removes all Sources,
+        because their normalization depends on the Medium: load them again afterwards."""
+
+    @abstractmethod
     def reset(self) -> None:
         """Set u = 0 and I = 0 everywhere, at step 0."""
 
@@ -231,7 +255,8 @@ class Solver(ABC):
 
     @abstractmethod
     def step(self, count: int = 1) -> None:
-        """Advance count time steps. The result depends only on the state, bit for bit."""
+        """Advance count time steps. The result depends only on the state (and the loaded
+        Medium and Sources), bit for bit. The Sources act at absolute time t = nΔt."""
 
     @abstractmethod
     def sample_line(

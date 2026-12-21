@@ -1,7 +1,8 @@
-"""The wave solver: interface, discretization and the Taichi implementation (SPEC §3.3, §4).
+"""The wave solver: interface, discretization, Sources and the Taichi implementation
+(SPEC §3.3, §3.5, §4).
 
-This package's top level imports no Taichi, so app services can use the interface and the
-scheme (time step, estimates) without a GPU runtime. The GPU solver lives in
+This package's top level imports no Taichi, so app services can use the interface, the scheme
+(time step, estimates) and the Source rasterization without a GPU runtime. The GPU solver lives in
 ``wave_dojo.solver.taichi_solver`` and needs Taichi initialized first
 (``initialize_taichi()``).
 """
@@ -17,18 +18,23 @@ from wave_dojo.solver.scheme import (
     reference_step,
     stable_time_step,
 )
+from wave_dojo.solver.sources import GridSource, SignalKind, grid_source, source_increment
 
 __all__ = [
     "COURANT_NUMBER",
     "COURANT_SQUARED",
     "INTENSITY_TIME_CONSTANT_IN_PERIODS",
+    "GridSource",
     "Medium",
     "Quantity",
+    "SignalKind",
     "Solver",
     "SolverState",
     "discrete_angular_frequency",
     "discrete_energy",
+    "grid_source",
     "intensity_time_constant",
     "reference_step",
+    "source_increment",
     "stable_time_step",
 ]

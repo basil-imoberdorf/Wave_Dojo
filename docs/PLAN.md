@@ -220,7 +220,7 @@ Goal: a Project file can be loaded, Precomputed and played back in a minimal win
   - Tests: 35 new (188 in total). The suite now takes about 17–25 s, against 1.7 s before: each new solver compiles its kernels, V5 runs 10,000 steps, and the throughput test runs at 2048².
 
 ### WP1.6: Sources
-- [ ] **Status**
+- [x] **Status**: done 2026-12-21
 - **Depends on:** WP1.5
 - **Deliverables:**
   - Point Source, Line Source and Gaussian Beam (including the focus delay)
@@ -232,6 +232,57 @@ Goal: a Project file can be loaded, Precomputed and played back in a minimal win
   - A Point Source gives amplitude A at one wavelength within 5%.
   - A focused Gaussian Beam's intensity peak is within 10% of the set focus distance.
   - V2 (Snell's law) passes.
+- **Notes:**
+  - Module `src/wave_dojo/solver/sources.py` (pure NumPy, exported from `wave_dojo.solver`):
+    - `grid_source(source, medium, design_wavelength) -> GridSource`: the cells, a strength and a delay per cell, and the time signal parameters.
+    - `GridSource.increment(n)` and `source_increment(sources, n, shape)`: the float64 reference.
+    - `signal_value` and `signal_rate` (s and ds/dθ), `grid_wavenumber` (inverse dispersion relation), `hankel_zero_magnitude`, `point_source_far_field_factor`.
+  - **Interface:** `Solver.load_sources(sources, design_wavelength)` takes model Sources. It keeps the state. **`load_medium` removes all Sources**: load them again after it. `TaichiSolver.sources` returns the rasterized `GridSource`s. `reference_step` takes an optional `source_increment`.
+  - `Medium` has a new optional `visible_size`, set by `from_rasterized`, so Sources can be clipped at the visible Scene. None means the whole grid is visible.
+  - **Spec decisions, now in SPEC §3.3 and §3.5:**
+    - **The source term is ds/dt, not s.** A soft line source emits (1/2c)∫f dt, so a Line Source now emits exactly A s(t − x/c). Measured: Pulse shape within 1.0% of A after 4λ. The Wave Packet is within 0.9% after 1λ at 32 cells per wavelength. No static offset is left behind.
+    - **The focus delay uses c = c₀/n at the Source, not c₀**, so a Gaussian Beam inside glass still focuses at d.
+    - **Time signals are evaluated on the GPU, not on the host.** The focus delay differs per cell, so one host scalar per step can't serve a Gaussian Beam. Precision is kept another way: the phase is counted in exact u32 fixed point set up in float64, and ωΔt is rounded to 2π/2³² units, so the GPU and the float64 reference agree. Measured: GPU against reference within 3.4e-6 relative, also starting at step 1,000,003.
+  - **The kernel:** `_leapfrog_step_with_sources` = the stencil loop, then a second top-level loop over Source cells in the same launch.
+    - **Why one launch:** a Taichi launch costs about 130 µs of Python time, plus 10–25 µs per scalar argument. A step at 2048² is about 330 µs of GPU time. A separate launch per Source would make stepping CPU-bound.
+    - **Why it is deterministic:** cells are grouped in CSR form (`_SourceBuffer`), one thread per cell, adding its Sources' contributions in a fixed order. Overlapping Sources are therefore safe without atomics. The Intensity of a Source cell is corrected with (new² − old²).
+    - **The plain kernel** runs at steps where no Source can be active (`GridSource.active_steps`, a function of n only), for example after a Pulse.
+  - **Normalization is exact on the grid, not just in the continuum:**
+    - **Line Source:** continuum g = 2cA·ds/dt, times two exact grid factors:
+      - the lattice factor k dx / S, from the residue of the discrete Green's function along the normal: 4.7% at 12 cells per wavelength;
+      - the array factor of the bilinear spread: cos(k dx/2) = 3.4% for a line between two columns.
+    - **Measured Line Source amplitude:** 1.0000 ± 0.0003 A at 12 and 20 cells per wavelength, at offsets of 0, ¼ and ½ cell, and at angles of 0°, 26.6°, 30°, 45° and 117°.
+    - **Point Source:** the lattice Green's function radiates anisotropically. Its far field relative to the continuum is √(k dx / sin(k_g dx)) along the axes (1.018 at 12 cells per wavelength) and 1.048 along the diagonals (closed form in `point_source_far_field_factor`). Dividing by their mean leaves ±1.3% at 12 cells per wavelength and ±0.5% at 20, the same at 1, 2 and 3λ.
+  - **Measured: focused Gaussian Beam** (w₀ = 8λ, 12 cells per wavelength):
+
+    | Focus d | Peak | Exact 2D diffraction | Paraxial waist d/(1+(d/z_R)²) | Peak amplitude |
+    |---|---|---|---|---|
+    | 20λ | 19.06λ (−4.7%) | 19.64λ | 19.80λ | 3.11 A |
+    | 30λ | 28.04λ (−6.5%) | 29.02λ | 29.35λ | 2.58 A |
+    | 40λ (not in the tests) | 36.6λ (−8.4%) | 37.94λ | 38.48λ | 2.25 A |
+
+    - The peak lies short of d mainly because of physics (Fresnel number 1.6–3.2). The rest is second-order grid dispersion: at d = 40λ the peak is at 36.6, 37.4 and 37.8λ for 12, 20 and 30 cells per wavelength.
+    - The "exact" column is angular-spectrum propagation of the same aperture field. Peak amplitudes agree to three digits.
+    - **Warning:** "within 10% of d" fails for weak focusing (d ≳ 40λ at w₀ = 8λ). M3 should show the expected peak, not d.
+  - **Measured V2:** the wavevector refracts at 19.29° (incident 29.74°), and the energy (centroid of |U|²) at 20.05°, against 19.47°. On the anisotropic grid the energy flows along the group velocity, which predicts 20.13° in glass at 10.7 cells per wavelength and 30.32° in vacuum (measured 30.3°). The test checks both directions within 1°.
+  - **Measured throughput** (`benchmarks/bench_solver.py`, two always-active Continuous Wave Sources):
+
+    | Padded grid | No Sources | With Sources |
+    |---|---|---|
+    | 2048² | 13.15 G/s | 12.92 G/s (−1.7%) |
+    | 4096² | 11.77 G/s | 11.69 G/s |
+
+    The throughput test now runs with and without Sources (13.3 and 13.05 G/s).
+  - **Warning for M2 and WP1.8:** the first `load_sources` on a solver takes about 0.5 s (field allocation, plus Taichi compiling `from_numpy` for the new fields). Later loads take 8 ms. The first step with Sources compiles the kernel in about 0.6 s. Keep one solver alive, as WP1.5 says.
+  - **For WP1.7:** the V2, focus and point-amplitude tests use absorbing Edges with the provisional σ_max, or walls far enough away. Re-run them after tuning. The amplitude tests read u at cell centres, because `sample_line` between centres lowers a plane wave by up to cos(k dx/2).
+  - **For WP1.8:**
+    - A Checkpoint does not hold the Sources: a seek needs the same Sources loaded.
+    - Injection depends only on n, so V6 holds with Sources: split runs, Checkpoints at odd steps and fresh solvers all give the same bits (tested).
+    - A Source's start time is a float in steps. Changing the Design Wavelength or dx changes the rasterization: reload the Sources.
+  - **For WP1.9:** with active Sources the energy grows, so the "energy bounded" smoke check must look after the Sources stop (Pulse, Wave Packet) or bound the growth.
+  - **For WP1.10:** the fixed scale ±A_max saturates near a Point Source (the near field exceeds A inside one wavelength) and in a focus (3.1 A above). That is acceptable, but expected.
+  - **For M3 and the in-app help:** a Wave Packet is broadband, so grid dispersion reshapes it as it travels: about 3% of A per wavelength at 16 cells per wavelength, four times less at 32. Pulses (2 Periods wide) are fine.
+  - Tests: 56 new (244 in total), in `test_sources.py` (host), `test_solver_sources.py` (GPU) and V2 in `test_solver_validation.py`. The suite takes about 70 s, up from 20 s: the amplitude, focus and V2 tests propagate waves over 10–65 Periods.
 
 ### WP1.7: Edges and Sponge Layer tuning
 - [ ] **Status**

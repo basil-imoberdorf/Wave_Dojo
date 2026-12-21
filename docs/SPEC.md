@@ -64,7 +64,7 @@ The **Material Library** holds named transparent Materials with Sellmeier coeffi
 - **Scheme:** second-order leapfrog in time with the 5-point Laplacian in space. With damping:
   $$u^{n+1}\left(1 + \tfrac{\sigma\Delta t}{2}\right) = 2u^n - \left(1 - \tfrac{\sigma\Delta t}{2}\right)u^{n-1} + \Delta t^2\left(c^2 L u^n + f^n\right)$$
 - **Time step:** set automatically and not user-editable: Δt = 0.95 · dx / (√2 · c₀), which is 95% of the stability limit for the fastest wave (vacuum).
-- **Precision:** fields are stored in float32 on the GPU. Source time signals are evaluated on the host in float64 each step and passed to the kernel as scalars, because float32 time would lose precision over long runs.
+- **Precision:** fields are stored in float32 on the GPU. Source time signals must not be computed from a large time in float32, which would lose precision over long runs. The kernel evaluates them from the step number: the oscillation phase is counted in exact unsigned 32-bit fixed point (units of 2π/2³², increment and offset set up in float64 on the host), and envelopes use the time since the Source started, which is small wherever an envelope is not flat. ωΔt is rounded to a whole number of phase units, which changes ω by less than 10⁻⁸ relative.
 - **Determinism:** the time step must give exactly the same result every time it runs from the same state ([ADR 0002](adr/0002-checkpoints-and-recompute-instead-of-stored-frames.md)). No atomics or unordered reductions in the step kernel.
 - **Resolution warning:** the Scene shows cells per wavelength in the densest Material, λ / (n_max · dx), and warns below 12.
 
@@ -80,15 +80,23 @@ The **Material Library** holds named transparent Materials with Sellmeier coeffi
 
 All Sources are **soft**: their term f is *added* to the field, so waves pass back through them. A Source has a Pose, an amplitude A, a shape and a time signal. Every Source in a Scene uses the Design Wavelength λ, with angular frequency ω = 2π c₀ / λ.
 
+**The source term is the derivative of the time signal**, f ∝ ds/dt. A soft line source with f = g(t) δ(x) emits u = (1/(2c)) ∫ g dt each way, so f ∝ ds/dt makes the emitted wave the time signal itself, A s(t − |x|/c): no 90° phase shift, and no static offset left behind (∫ ds/dt dt returns to 0). The time signals below are therefore the waves the Sources emit.
+
 **Shapes** (in the Source's local frame, which emits along local ±x):
 
 | Shape | Geometry | Amplitude normalization |
 |---|---|---|
-| Point Source | a single cell | field amplitude A at a distance of one wavelength (from the 2D Green's function, using the Hankel function H₀) |
+| Point Source | the single cell containing its position | field amplitude A at a distance of one (local) wavelength (from the 2D Green's function, using the Hankel function H₀) |
 | Line Source | segment of length ℓ along local y, uniform | plane wave of amplitude A in its centre region |
 | Gaussian Beam | Line Source with amplitude profile exp(−s²/w₀²), length 4w₀ | peak amplitude A on the beam axis |
 
-The Gaussian Beam has an optional focus distance d along local +x (∞ means collimated). The focus is produced by delaying the time signal along the line by τ(s) = (d − √(d² + s²)) / c₀ + constant, so it also works for Pulses.
+The Gaussian Beam has an optional focus distance d along local +x (∞ means collimated). The focus is produced by delaying the time signal along the line by τ(s) = (d − √(d² + s²)) / c + constant, with c = c₀/n the speed in the medium at the Source's position, so it also works for Pulses and inside glass. The constant makes the line's ends fire first. The intensity peak lies short of d when the Fresnel number w₀²/(λd) is small: a Gaussian beam's new waist sits at about d / (1 + (d/z_R)²) with z_R = π w₀²/λ, and exact 2D diffraction agrees (WP1.6 notes). The interface should show that estimate (M3).
+
+Rasterization and normalization (in the medium at the Source's position):
+
+- A line is sampled at 4 points per cell length, and each sample is spread bilinearly onto the four nearest cell centres. A cell's delay is the weighted mean of its samples' delays.
+- Sources are clipped at the visible Scene like Optical Elements, and never inject into reflective cells.
+- The amplitudes include the grid's own response, so they hold at any resolution: for a line, the lattice factor of the discrete Green's function along the line's normal and the array factor of the bilinear spread (exact at any angle and sub-cell position); for a Point Source, the grid's far-field factor averaged over directions. A single cell radiates slightly anisotropically on the grid, ±1.3% at 12 cells per wavelength.
 
 A Line Source emits in **both** directions (±x). Emission in one direction only is listed in §9.
 
@@ -121,6 +129,7 @@ app services                        Precompute, playback clock, estimates, comma
 - **CPU hot paths use Numba** where a profile shows they need it, and keep a NumPy reference implementation for tests. Taichi stays the only GPU runtime ([ADR 0004](adr/0004-numba-for-cpu-hot-paths.md)).
 - **The solver interface** ([ADR 0001](adr/0001-pyside6-pyqtgraph-gui-with-headless-taichi-solver.md)) takes rasterized fields plus Source descriptions and provides:
   - allocate and load the medium
+  - load the Sources (model Source descriptions plus the Design Wavelength), rasterized and normalized by the solver package
   - set and get state (Checkpoint). Setting a state with u ≠ 0 in a reflective cell is an error.
   - step n times
   - `render(view rectangle, output size, field or intensity, colormap, range)`, returning an RGBA uint8 image the size of the screen view
@@ -225,7 +234,7 @@ These automated tests must pass before M1 is complete. Scenes are built in code,
 | # | Test | Pass criterion |
 |---|---|---|
 | V1 | Plane-wave speed | Measured phase velocity matches the scheme's own predicted (discrete) speed within 0.1% |
-| V2 | Snell's law | Gaussian Beam at 30° onto a flat n = 1.5 half-space: refraction angle within 1° of 19.47° |
+| V2 | Snell's law | Gaussian Beam at 30° onto a flat n = 1.5 half-space: refraction angle within 1° of 19.47°, for both the wavevector and the direction the energy flows (they differ slightly on the anisotropic grid) |
 | V3 | Lens focus | Plano-convex lens, n = 1.5, Fresnel number ≥ 10: intensity peak within 10% of the thick-lens focal length |
 | V4 | Sponge Layer | Reflected amplitude of a Pulse < 2% at normal incidence and < 5% at 45° |
 | V5 | Energy | Closed reflective box, no damping: the scheme's discrete energy drifts < 10⁻³ (relative) over 10,000 steps |
