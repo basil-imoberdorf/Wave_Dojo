@@ -628,7 +628,7 @@ Goal: a Project file can be loaded, Precomputed and played back in a minimal win
   - Throughput at 2048² reported. Expected about 1.3× for Scenes without absorbing Materials: 20 bytes per update on average instead of 28.
 
 ### WP1.14: Study: fourth-order Laplacian
-- [x] **Status**: done 2026-12-21. **Go** ([ADR 0005](adr/0005-fourth-order-laplacian.md)), implemented in WP1.15
+- [x] **Status**: done 2026-12-21. **Go**, accepted by the user the same day ([ADR 0005](adr/0005-fourth-order-laplacian.md)), implemented in WP1.15
 - **Depends on:** nothing. NumPy only, so it can run any time. Better soon: if it says go, the default resolution changes, and WP1.12/WP1.13 carry over to the new stencil.
 - **Why:** `studies/fourth_order_dispersion.py` (bulk dispersion, leapfrog time in both cases; the fourth-order stencil's Courant limit is √(3/8) instead of 1/√2):
 
@@ -708,7 +708,7 @@ Goal: a Project file can be loaded, Precomputed and played back in a minimal win
   3. **Kernel** (`taichi_solver._leapfrog_cell`): the 9-point stencil. A reflective layer must not leak: drop the ±2 neighbour where the ±1 neighbour is reflective (WP1.14 notes), or an equivalent rule. Any rule must keep the operator symmetric.
   4. **Sources** (`solver/sources.py`): the Line Source and Gaussian Beam lattice factor and the Point Source far-field factor from the new symbol.
   5. **Sponge Layer:** extend `studies/sponge_layer_reflection.py` to the five-point-wide operator, re-tune σ_max (and check W = 4λ) at 10 cells/λ, then V4.
-  6. **Default resolution 10 cells/λ:** the resolution warning threshold, `examples/make_examples.py` (decide whether the examples keep their setups on 1024² or grow to stay 2048²; the M1 criterion asks for smooth playback at 2048²), the estimates' calibration (bump `CALIBRATION_VERSION`), and the benchmarks.
+  6. **Default resolution 10 cells/λ:** the resolution warning threshold, `examples/make_examples.py` (decided 2026-12-21: the examples keep their setups, now on 1024²), the estimates' calibration (bump `CALIBRATION_VERSION`), and the benchmarks.
 - **Acceptance:**
   - V1–V6 pass. V3 runs at the new warning threshold, and its regression guard is updated from the measured value.
   - A reflective layer one cell thick, along an axis and along the diagonal, lets through less than 10⁻⁶ of the amplitude (NumPy reference and GPU kernel).
@@ -716,14 +716,14 @@ Goal: a Project file can be loaded, Precomputed and played back in a minimal win
   - Line Source and Point Source amplitudes within the existing tolerances (SPEC §3.5).
   - Throughput at 2048² at least 0.9× the 5-point kernel's. Report the example Precompute times before and after.
 
-**M1 done when:** all of WP1.1–WP1.15 are ticked, V1–V6 pass, and the plano-convex example plays back smoothly at 2048².
+**M1 done when:** all of WP1.1–WP1.15 are ticked, V1–V6 pass, and the plano-convex example plays back smoothly, also with its cell size halved to 2048² (20 cells/λ).
 
 ---
 
 ## M2: Editor (outline)
 
 - Full window layout: menu bar, the three sections, closable views that hand their space to the remaining one, dark theme (SPEC §6).
-- Project tree and Properties panel, with derived values and warnings.
+- Project tree and Properties panel, with derived values and warnings. The Scene's resolution is set there in cells per wavelength (stored as the cell size, SPEC §5), defaulting to 10 (ADR 0005).
 - Builder palette with drag-and-drop onto the views.
 - Command layer and undo/redo, which fills the Edit menu.
 - File menu: New, Open, Save, Save As.
