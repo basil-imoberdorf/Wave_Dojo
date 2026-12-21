@@ -584,7 +584,71 @@ Goal: a Project file can be loaded, Precomputed and played back in a minimal win
   - Warm time is under 0.2 s at 2048² and under 1 s at 4096², worst case. The first call in a fresh process (cached compile) takes under 1 s extra.
   - All WP1.4 tests still pass.
 
-**M1 done when:** all of WP1.1–WP1.11 are ticked, V1–V6 pass, and the plano-convex example plays back smoothly at 2048².
+### WP1.12: Faster stepping I: skip the cells the wave hasn't reached, several steps per launch
+- [ ] **Status**
+- **Depends on:** WP1.8. Independent of WP1.11.
+- **Why:** where a Precompute's time goes (Lens example, 2048², 3,871 steps, measured 2026-12-21 after WP1.10):
+
+  | Phase | First run in a process | Later runs |
+  |---|---|---|
+  | Time stepping (`step` + `synchronize`) | 1.85 s | 1.58 s (76%) |
+  | Rasterization | 0.20 s | 0.21 s |
+  | Checkpoint saves (6) | 0.24 s | 0.15 s |
+  | Loading Medium and Sources (compiling, allocating) | 1.10 s | 0.09 s |
+  | **Total** | **3.17 s** | **2.07 s** |
+
+  The step kernel moves 28 bytes per cell-update (reads u^n, u^(n−1), I, C, d; writes u^(n+1), I). At 13.3 G cell-updates/s that is about 370 GB/s of the RTX 2070 SUPER's 448 GB/s, so the kernel itself is near the hardware's limit. What is left is computing less. In the examples the light needs about 3,000 of the 3,871 steps to cross the Scene, so for much of the run most cells are still exactly 0.
+- **Deliverables:**
+  1. **Active region.** The 5-point stencil carries a non-zero value at most one cell per step (faster than light's 0.67 cells per step, so this bound is exact). Track a box that contains every cell that can be non-zero:
+     - after `reset`, empty; after `set_state`, the bounding box of the non-zero cells of u^n, u^(n−1) and I (or carry the box in `SolverState`: decide by measuring, a seek must not get more than 10% slower);
+     - each step grows it by one cell on every side and adds the cells of every Source active at that step;
+     - on a periodic axis, a box that reaches an Edge covers the whole axis.
+
+     The step kernel loops only over the box (runtime bounds, so nothing recompiles). Outside it u and I stay exactly 0, so the results are **bit-identical** to stepping the full grid.
+  2. **Several steps per launch.** A Python call costs about 0.2 ms per step, which limits grids below about 1,400² (WP1.8: minimum step time 153 µs) and the early steps, when the box is small. A kernel that runs k steps (k top-level loops unrolled with `ti.static`, so each still ends with the global barrier a step needs) removes most of it. k is fixed at compile time: measure k = 4, 8, 16 against compile time, and keep the chunks of about 25 ms for cancelling. Check whether Taichi 1.7.4 launches such a kernel as one CUDA graph.
+  3. **Estimates** (SPEC §4.2): Precompute time and longest seek count the active cells per step, which are known in advance for a run from rest. Bump `CALIBRATION_VERSION` if the calibration changes.
+  4. Extend `benchmarks/bench_precompute.py`: the Lens and double-slit examples and the calibration Scene at 1024², 2048² and 4096², before and after.
+- **Acceptance:**
+  - Bit-for-bit the same states as full-grid stepping after Precomputes and seeks, on every example and on Scenes with late-starting Sources, periodic axes, and `set_state` with arbitrary data.
+  - All existing tests pass unchanged, V1–V6 included.
+  - The warm Precompute of the Lens example is at least 20% faster than 2.07 s. Report all benchmark numbers.
+  - Estimates still within 20%. Cancelling still within 0.2 s, and the GUI stalls no longer than before (WP1.10).
+
+### WP1.13: Faster stepping II: fewer bytes per cell-update
+- [ ] **Status**
+- **Depends on:** WP1.12 (the same kernel).
+- **Why:** the byte count predicts the stepping speed: the bare stencil (12 bytes) ran at 29 G/s, about 350 GB/s, and the full kernel (28 bytes) at 13.3 G/s, about 370 GB/s. The Intensity costs 8 bytes per update and the damping read 4. Both changes below shift the results slightly, unlike WP1.12, so they get a package of their own with SPEC updates.
+- **Deliverables:**
+  1. **Intensity every second step** (SPEC §3.6): on even steps I ← I + (2Δt/τ_I)((u^(n+1))² − I), on odd steps I is left alone. The display barely changes: τ_I = 2 Periods is about 60 steps. Update the NumPy reference step and SPEC §3.6, which currently says every step, and that I^n includes u^n.
+  2. **Damping only where needed.** Damping is not there for stability (the time step's Courant condition alone keeps the scheme stable). It exists for the Sponge Layer and absorbing Materials only, so it must stay. But the Sponge Layer's σ = σ_max (d/W)² (SPEC §3.4) can be computed in the kernel from the cell index instead of read. Use a kernel variant without the damping field when the Scene has no absorbing Material (most Scenes). Otherwise keep reading the field.
+  3. Update the reference implementation and tests, re-measure throughput, bump `CALIBRATION_VERSION`.
+- **Acceptance:**
+  - V1–V6 and the example smoke checks pass. V4 (Sponge Layer reflection) is unchanged within measurement.
+  - The Intensity of a steady Continuous Wave plane wave matches the every-step version within 1%.
+  - Throughput at 2048² reported. Expected about 1.3× for Scenes without absorbing Materials: 20 bytes per update on average instead of 28.
+
+### WP1.14: Study: fourth-order Laplacian
+- [ ] **Status**
+- **Depends on:** nothing. NumPy only, so it can run any time. Better soon: if it says go, the default resolution changes, and WP1.12/WP1.13 carry over to the new stencil.
+- **Why:** `studies/fourth_order_dispersion.py` (bulk dispersion, leapfrog time in both cases; the fourth-order stencil's Courant limit is √(3/8) instead of 1/√2):
+
+  | Worst phase-velocity error over directions, 20 cells/λ | Vacuum | Glass, n = 1.5 |
+  |---|---|---|
+  | Current (2nd-order Laplacian) | 2.3·10⁻³ | 7.4·10⁻³ |
+  | 4th-order Laplacian | 1.4·10⁻³ | 1.3·10⁻³ |
+
+  For the same worst error as the current scheme at 20 cells/λ, the fourth-order stencil needs 15.6 cells/λ for vacuum alone (1.8× fewer cell-updates), 7.0 for glass alone (21×), and 8.5 for both (11×). The gain in glass is large because there the current error comes mostly from space, which the stencil removes, while the time error of leapfrog stays. **This covers bulk propagation only.** What else may limit accuracy:
+  - Material interfaces: sub-cell smoothing of 1/n² is at best second order and doesn't improve with the stencil. At 8.5 cells per vacuum wavelength a Lens surface sees 5.7 cells per wavelength in glass.
+  - Reflective elements and Edges: the stencil reaches two cells, so a reflective layer one cell thick lets waves tunnel through. Thin Curved Mirrors and the outermost reflective rows need at least two cells.
+  - Sources (lattice factors, Point Source normalization), Sponge Layer tuning, and how coarse a Lens looks at 8.5 cells/λ.
+- **Deliverables:** `studies/fourth_order_laplacian.py` with a NumPy prototype of both stencils on small grids:
+  1. the dispersion table above, extended to anisotropy and group velocity;
+  2. V3's Lens focus against the exact-physics peak (`studies/lens_focus_reference.py`) versus resolution, for both stencils;
+  3. leakage through a reflective layer against its thickness;
+  4. the cost per cell-update (bytes moved; a Taichi prototype if cheap).
+- **Acceptance:** a go/no-go with numbers: for each stencil, the resolution that puts the V3 focus within a chosen distance of the exact-physics peak, and the resulting speed ratio. If go: an ADR, and an implementation package planned with the SPEC changes (§3.3, the Courant number, Sources, Sponge Layer, V1–V6).
+
+**M1 done when:** all of WP1.1–WP1.14 are ticked, V1–V6 pass, and the plano-convex example plays back smoothly at 2048².
 
 ---
 
