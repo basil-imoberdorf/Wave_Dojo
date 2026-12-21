@@ -134,7 +134,7 @@ class Medium:
         return self.coefficient == 0.0
 
     def step_coefficient(self) -> np.ndarray:
-        """C = c²Δt²/dx² = 0.45125 / n² [-] per cell, float32, exactly as the solver uses it."""
+        """C = c²Δt²/dx² = 0.33844 / n² [-] per cell, float32, exactly as the solver uses it."""
         return (COURANT_SQUARED * self.coefficient.astype(np.float64)).astype(np.float32)
 
     def half_damping(self) -> np.ndarray:

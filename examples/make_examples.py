@@ -9,8 +9,10 @@ changing an example, run the script again:
 
 No arguments. It overwrites the JSON files next to it.
 
-Every example uses a 2048² visible grid at 20 cells per vacuum wavelength (13.2 in N-BK7, above
-the resolution warning of 12), absorbing Edges, and a Design Wavelength of 550 nm (green).
+Every example uses a 1024² visible grid at the default 10 cells per vacuum wavelength (6.6 in
+N-BK7, above the resolution warning of 6; ADR 0005), absorbing Edges, and a Design Wavelength of
+550 nm (green). The Scenes are 102.4 wavelengths across, as they were on 2048² at 20 cells per
+wavelength with the 5-point Laplacian (decided 2026-12-21).
 """
 
 import math
@@ -44,9 +46,9 @@ from wave_dojo.model.project_json import save_project
 EXAMPLES_FOLDER = Path(__file__).resolve().parent
 
 DESIGN_WAVELENGTH = 550e-9  # [m] in vacuum
-CELLS_PER_WAVELENGTH = 20  # [-] in vacuum
-CELL_SIZE = DESIGN_WAVELENGTH / CELLS_PER_WAVELENGTH  # [m] 27.5 nm
-GRID_CELLS = 2048  # [-] visible cells each way
+CELLS_PER_WAVELENGTH = 10  # [-] in vacuum, the default (SPEC §3.3)
+CELL_SIZE = DESIGN_WAVELENGTH / CELLS_PER_WAVELENGTH  # [m] 55 nm
+GRID_CELLS = 1024  # [-] visible cells each way
 SCENE_SIZE = GRID_CELLS * CELL_SIZE  # [m] 56.32 µm = 102.4 wavelengths
 GLASS = LibraryMaterial(name="N-BK7")
 GLASS_INDEX = GLASS.refractive_index_at(DESIGN_WAVELENGTH)  # [-] 1.5185

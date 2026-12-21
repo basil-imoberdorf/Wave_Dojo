@@ -22,8 +22,8 @@ RUNS = 3  # [-] the median is compared, as WP1.1 recommends
 REQUIRED_CELL_UPDATES_PER_SECOND = 12e9  # [1/s] SPEC §8
 
 
-DESIGN_WAVELENGTH = 1e-6  # [m] 20 cells per wavelength
-CELL_SIZE = 50e-9  # [m]
+DESIGN_WAVELENGTH = 1e-6  # [m] 10 cells per wavelength, the default (SPEC §3.3)
+CELL_SIZE = 100e-9  # [m]
 
 
 def always_active_sources() -> list[Source]:
@@ -55,6 +55,7 @@ def test_full_medium_reaches_12_g_cell_updates_per_second_at_2048(taichi_gpu, wi
     coefficient = generator.uniform(0.3, 1.0, shape)  # [-] every cell reads its own 1/n²
     coefficient[[0, -1], :] = 0.0  # reflective outer rows, as the rasterizer makes them
     coefficient[:, [0, -1]] = 0.0
+    coefficient[1200, 200:1800] = 0.0  # a reflective plate one cell thick (the stencil's rule)
     damping = np.zeros(shape)  # [1/s]
     damping[:, -160:] = 1e14  # a damped band (the kernel has no branch, values don't matter)
     damping[coefficient == 0] = 0.0

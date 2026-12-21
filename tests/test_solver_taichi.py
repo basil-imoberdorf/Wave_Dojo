@@ -10,11 +10,18 @@ CELL_SIZE = 100e-9  # [m]
 
 
 def random_medium(shape=(48, 40), seed=0) -> Medium:
-    """Random 1/n², a reflective block, a damped band and reflective outer rows along x."""
+    """Random 1/n², a reflective block, reflective layers one cell thick (where the stencil
+    leaves out ±2 neighbours, SPEC §3.3), a damped band and reflective outer rows along x."""
     generator = np.random.default_rng(seed)
     coefficient = generator.uniform(1 / 4.0, 1.0, shape)  # [-] n between 1 and 2
     coefficient[[0, -1], :] = 0.0  # x is a closed axis, y wraps around
     coefficient[20:24, 10:30] = 0.0  # a reflective block
+    # slices clip at the grid's edge, so smaller shapes get what fits
+    coefficient[30:31, 4:20] = 0.0  # a column one cell thick
+    coefficient[8:20, 34:35] = 0.0  # a row one cell thick
+    for index in range(10):
+        coefficient[34 + index : 35 + index, 4 + index : 5 + index] = 0.0  # diagonal staircase
+    coefficient[12:13, 6:7] = 0.0  # a single cell
     damping = np.zeros(shape)  # [1/s]
     damping[:, -8:] = np.linspace(0.0, 3e15, 8)  # a damping ramp, d up to about 0.34
     damping[coefficient == 0] = 0.0
@@ -71,6 +78,41 @@ def test_steps_match_the_numpy_reference(solver):
     np.testing.assert_allclose(result.field, field, rtol=0, atol=1e-5 * scale)
     np.testing.assert_allclose(result.previous_field, previous_field, rtol=0, atol=1e-5 * scale)
     np.testing.assert_allclose(result.intensity, intensity, rtol=0, atol=1e-5 * intensity.max())
+
+
+@pytest.mark.parametrize("wall", ["column", "diagonal"])
+def test_a_reflective_layer_one_cell_thick_seals_exactly(taichi_gpu, wall):
+    """WP1.15 acceptance: nothing gets through a closed one-cell wall, along an axis or along
+    the diagonal (the GPU twin of the NumPy test in test_solver_interface.py)."""
+    cells = 48
+    ix, iy = np.meshgrid(np.arange(cells), np.arange(cells), indexing="ij")
+    if wall == "column":
+        reflective = (ix == 10) | (ix == 30)  # two walls: the periodic grid is a ring
+        inside = (ix > 10) & (ix < 30)
+        centre = (20, 24)
+    else:
+        offset = (ix - iy) % cells  # [-] constant along a diagonal
+        reflective = (offset == 0) | (offset == 24)
+        inside = (offset > 0) & (offset < 24)
+        centre = (30, 18)
+    medium = Medium(
+        coefficient=np.where(reflective, 0.0, 1.0),
+        damping=np.zeros((cells, cells)),
+        cell_size=CELL_SIZE,
+        intensity_time_constant=4e-15,
+    )
+    bump = np.exp(-((ix - centre[0]) ** 2 + (iy - centre[1]) ** 2) / 4.0) * inside  # [u]
+    with TaichiSolver(medium) as wall_solver:
+        wall_solver.set_state(
+            SolverState(
+                step_number=0, field=bump, previous_field=bump, intensity=np.zeros(bump.shape)
+            )
+        )
+        wall_solver.step(400)
+        state = wall_solver.get_state()
+    assert np.abs(state.field[inside]).max() > 0.01  # the wave is still there
+    assert np.all(state.field[~inside] == 0.0)
+    assert np.all(state.intensity[~inside] == 0.0)
 
 
 def test_reflective_cells_stay_exactly_zero(solver):

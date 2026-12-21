@@ -3,7 +3,7 @@
   "scene": {
     "width": 5.632e-05,
     "height": 5.632e-05,
-    "cell_size": 2.75e-08,
+    "cell_size": 5.5e-08,
     "design_wavelength": 5.5e-07,
     "edges": {
       "periodic_x": false,

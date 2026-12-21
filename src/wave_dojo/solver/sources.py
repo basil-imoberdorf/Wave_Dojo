@@ -16,19 +16,24 @@ is 2π. ds/dt = ω ds/dθ. A cell with delay δ [rad] sees the signal at θ − 
 
 **Amplitude normalization** (SPEC §3.5), per Source, in the medium at the Source's position:
 
+Both use the Laplacian's symbol Λ(k) = (4/dx²) Σ_axes g(s_i), s_i = sin²(k_i dx/2), with
+g(s) = s + s²/3 for the fourth-order stencil (``scheme.stencil_symbol``), and the grid
+wavevector k at which Λ(k) matches the frequency through the scheme's dispersion relation.
+
 - Line Source and Gaussian Beam: the far-field plane wave of a long line has amplitude A. The
   continuum value g = 2 c A ds/dt is corrected for the grid by two exact factors, so the amplitude
   is right at any resolution, angle and sub-cell position:
-  - the lattice factor k dx / S with S = sin(k_x dx) cos α + sin(k_y dx) sin α (residue of the
-    discrete Green's function at the grid wavevector k along the normal at angle α). It is
-    k dx / sin(k dx) along an axis, 4.7% at 12 cells per wavelength.
+  - the lattice factor k dx / S with S = (dx/2) ∂Λ/∂k along the normal at angle α
+    = g'(s_x) sin(k_x dx) cos α + g'(s_y) sin(k_y dx) sin α (residue of the discrete Green's
+    function at the grid wavevector k). Along an axis it is 1.0% at 10 cells per wavelength in
+    vacuum and 2.6% in glass (n = 1.5), mostly from leapfrog's time error, which shifts k.
   - the array factor AF = |Σ W e^(−i k·x)| / Σ W of the deposited cell weights W. It accounts
     for the bilinear spreading of a line that does not run through cell centres:
     cos(k dx / 2) for a line exactly between two columns, 3.4% at 12 cells per wavelength.
 - Point Source: amplitude A at one (local) wavelength, from the 2D Green's function
   (i/(4c²)) H₀⁽¹⁾(kr): g = 4 c² A / (ω |H₀⁽¹⁾(2π)|) ds/dt, divided by the grid's far-field
   factor (``point_source_far_field_factor``). A single-cell source radiates slightly
-  anisotropically on the grid, by ±1.3% at 12 cells per wavelength.
+  anisotropically on the grid (``point_source_far_field_factor``).
 
 **Geometry.** A Point Source injects into the single cell containing its position. A line is
 sampled at 4 points per cell length, and each sample is spread bilinearly onto the four nearest
@@ -57,7 +62,12 @@ from wave_dojo.model import (
     WavePacket,
 )
 from wave_dojo.solver.interface import Medium
-from wave_dojo.solver.scheme import COURANT_SQUARED, stable_time_step
+from wave_dojo.solver.scheme import (
+    COURANT_SQUARED,
+    stable_time_step,
+    stencil_symbol,
+    stencil_symbol_slope,
+)
 
 LINE_SAMPLES_PER_CELL = 4  # [-] samples per cell length along a line Source
 PULSE_CUTOFF_IN_WIDTHS = 8.0  # [-] a Pulse ends at t₀ + 8τ, where its envelope is below e^-32
@@ -280,7 +290,7 @@ def grid_wavenumber(
 ) -> float:
     """The wavenumber k [rad/m] of a grid plane wave of angular frequency ω travelling at
     direction_angle [rad], from the scheme's dispersion relation
-    sin²(ωΔt/2) = (cΔt/dx)² (sin²(k_x dx/2) + sin²(k_y dx/2)) (SPEC §3.3).
+    sin²(ωΔt/2) = (cΔt/dx)² (g(s_x) + g(s_y)), s_i = sin²(k_i dx/2) (SPEC §3.3).
 
     Raises ValueError if the grid is too coarse to carry the frequency in that direction.
     """
@@ -293,9 +303,14 @@ def grid_wavenumber(
     def residual(wavenumber: float) -> float:
         half_x = wavenumber * direction_x * cell_size / 2.0  # [rad]
         half_y = wavenumber * direction_y * cell_size / 2.0  # [rad]
-        return courant_squared * (math.sin(half_x) ** 2 + math.sin(half_y) ** 2) - target
+        return (
+            courant_squared
+            * (stencil_symbol(math.sin(half_x) ** 2) + stencil_symbol(math.sin(half_y) ** 2))
+            - target
+        )
 
-    upper = math.pi / (cell_size * max(direction_x, direction_y))  # [rad/m] residual rises to here
+    # g rises with s, so the residual rises until the larger component reaches π per cell
+    upper = math.pi / (cell_size * max(direction_x, direction_y))  # [rad/m]
     if residual(upper) < 0.0:
         raise ValueError(
             "the grid is too coarse to carry the Design Wavelength: no plane wave of "
@@ -322,25 +337,38 @@ def point_source_far_field_factor(
 
     In direction φ the far field of a 2D Green's function is 1 / (|∇Λ| √(2π r κ)) at the point
     of the dispersion contour Λ(k) = Ω²/c² whose normal points along φ, with Λ the Laplacian's
-    symbol and κ the contour's curvature. Against the continuum (|∇Λ| = 2k, κ = 1/k):
+    symbol and κ the contour's curvature. Against the continuum (|∇Λ| = 2k, κ = 1/k) the
+    amplitude ratio is √(4k / (|∇Λ|² κ)). In grid units (lengths in dx), with g the stencil's
+    symbol (``scheme.stencil_symbol``), Λ_i = ∂Λ/∂k_i = 2 g'(s_i) sin k_i and
+    Λ_ii = g''(s_i) sin² k_i + 2 g'(s_i) cos k_i:
 
-    - along an axis: √(k dx / sin(k_g dx)), k_g the grid wavenumber along the axis;
-    - along a diagonal: √(X / cos a), a = k_g dx / √2, X = k dx / (√2 sin a).
+    - along an axis (k_y = 0, so Λ_y = 0 and Λ_yy = 2): √(k dx / (g'(s) sin(k_g dx)));
+    - along a diagonal (k_x = k_y = a = k_g dx/√2): √(√2 k dx / (g'(s) sin a · Λ_aa)) with
+      Λ_aa = g''(s) sin² a + 2 g'(s) cos a and s = sin²(a/2).
 
-    The two bound the anisotropy (axis lowest): 1.018 and 1.048 at 12 cells per wavelength,
-    1.007 and 1.017 at 20. Their mean is returned, so the amplitude is right within about ±1.3%
-    in every direction at 12 cells per wavelength.
+    The two bound the anisotropy. Their mean is returned. At 10 cells per vacuum wavelength they
+    are 1.0048 and 1.0064 in vacuum (±0.08% about the mean) and 1.013 and 1.021 in glass with
+    n = 1.5 (±0.4%), against ±1.3% at 12 cells per wavelength with the 5-point stencil.
     """
     wavenumber_dx = refractive_index * angular_frequency / SPEED_OF_LIGHT * cell_size  # [-] k dx
     axis_dx = grid_wavenumber(angular_frequency, 0.0, cell_size, refractive_index) * cell_size
-    diagonal_half = (
+    axis_slope = stencil_symbol_slope(math.sin(axis_dx / 2.0) ** 2)  # [-] g'(s)
+    axis_factor = math.sqrt(wavenumber_dx / (axis_slope * math.sin(axis_dx)))  # [-]
+    diagonal_component = (
         grid_wavenumber(angular_frequency, math.pi / 4, cell_size, refractive_index)
         * cell_size
         / math.sqrt(2.0)
-    )  # [-] a
-    axis_factor = math.sqrt(wavenumber_dx / math.sin(axis_dx))  # [-]
-    diagonal_ratio = wavenumber_dx / (math.sqrt(2.0) * math.sin(diagonal_half))  # [-] X
-    diagonal_factor = math.sqrt(diagonal_ratio / math.cos(diagonal_half))  # [-]
+    )  # [-] a = k_x dx = k_y dx
+    diagonal_slope = stencil_symbol_slope(math.sin(diagonal_component / 2.0) ** 2)  # [-] g'(s)
+    diagonal_curvature_slope = 2.0 / 3.0  # [-] g''(s) of the fourth-order symbol s + s²/3
+    second_derivative = diagonal_curvature_slope * math.sin(
+        diagonal_component
+    ) ** 2 + 2.0 * diagonal_slope * math.cos(diagonal_component)  # [-] Λ_aa in grid units
+    diagonal_factor = math.sqrt(
+        math.sqrt(2.0)
+        * wavenumber_dx
+        / (diagonal_slope * math.sin(diagonal_component) * second_derivative)
+    )  # [-]
     return 0.5 * (axis_factor + diagonal_factor)
 
 
@@ -552,9 +580,13 @@ def _line_cells(
     grid_k = grid_wavenumber(angular_frequency, normal_angle, cell_size, refractive_index)
     grid_k_x = grid_k * math.cos(normal_angle)  # [rad/m]
     grid_k_y = grid_k * math.sin(normal_angle)  # [rad/m]
-    lattice_sum = math.sin(grid_k_x * cell_size) * math.cos(normal_angle) + math.sin(
-        grid_k_y * cell_size
-    ) * math.sin(normal_angle)  # [-] S = (dx/2) ∂Λ/∂k along the normal
+    slope_x = stencil_symbol_slope(math.sin(grid_k_x * cell_size / 2.0) ** 2)  # [-] g'(s_x)
+    slope_y = stencil_symbol_slope(math.sin(grid_k_y * cell_size / 2.0) ** 2)  # [-] g'(s_y)
+    lattice_sum = slope_x * math.sin(grid_k_x * cell_size) * math.cos(
+        normal_angle
+    ) + slope_y * math.sin(grid_k_y * cell_size) * math.sin(
+        normal_angle
+    )  # [-] S = (dx/2) ∂Λ/∂k along the normal
     centre_x = medium.origin[0] + (cell_x + 0.5) * cell_size  # [m] (wrapped cells: the phase
     centre_y = medium.origin[1] + (cell_y + 0.5) * cell_size  # [m]  only matters locally)
     phase = grid_k_x * (centre_x - pose.x) + grid_k_y * (centre_y - pose.y)  # [rad]

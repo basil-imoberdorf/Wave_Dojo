@@ -4,16 +4,19 @@ Five float32 fields per cell live on the GPU (SPEC §4.2): u^n, u^(n−1), I, th
 C = c²Δt²/dx² and the half damping d = σΔt/2. One kernel launch per time step computes, for
 every cell independently,
 
-    u^(n+1) = (2 u^n − (1 − d) u^(n−1) + C L u^n) / (1 + d),   L = 5-point stencil, wrapped
+    u^(n+1) = (2 u^n − (1 − d) u^(n−1) + C L u^n) / (1 + d),   L = 9-point stencil, wrapped
     I^(n+1) = I^n + (Δt/τ_I) ((u^(n+1))² − I^n)
 
 and writes u^(n+1) over u^(n−1), so the two field buffers swap roles each step (ping-pong).
 No atomics and no reductions: every cell is written by exactly one thread, from values no thread
 writes during the launch, so a run is bit-for-bit reproducible (SPEC §3.3, ADR 0002).
 
-Reflective cells have C = 0, d = 0 and u = 0, so the update keeps them at 0 without a branch.
-Every neighbour index wraps around: on a non-periodic axis the outermost rows are reflective
-(SPEC §3.4), so wrapping there only ever reads zeros.
+L is the fourth-order Laplacian (ADR 0005), which reaches two cells along each axis. A ±2
+neighbour is left out where the ±1 neighbour between them is reflective, so a reflective layer
+one cell thick doesn't leak (``scheme`` module docstring). Reflective cells have C = 0, d = 0 and
+u = 0, so the update keeps them at 0 without a branch. Every neighbour index wraps around: on a
+non-periodic axis the outermost row is reflective (SPEC §3.4), so wrapping there only ever reads
+zeros or is left out by the rule.
 
 Taichi fields rather than ndarrays: fields measured 13.5 G cell-updates/s at 2048², ndarrays
 12.3 (WP1.5 notes). The price is that each new set of fields compiles its kernels again (about
@@ -54,6 +57,11 @@ from wave_dojo.solver.rendering import (
     ViewRectangle,
     check_value_range,
     pack_colormap,
+)
+from wave_dojo.solver.scheme import (
+    LAPLACIAN_CENTRE_WEIGHT,
+    LAPLACIAN_FAR_WEIGHT,
+    LAPLACIAN_NEAR_WEIGHT,
 )
 from wave_dojo.solver.sources import (
     PHASE_FIXED_POINT_STEPS,
@@ -103,28 +111,45 @@ _TWO_PI = 2.0 * math.pi  # [rad]
 
 
 @ti.func
-def _leapfrog_cell(
-    field, previous_field, intensity, step_coefficient, half_damping, intensity_rate, ix, iy
-):
-    """The time step of one cell: reads u^n from field and u^(n−1) from previous_field, writes
-    u^(n+1) into previous_field and updates the Intensity in place."""
+def _laplacian(field, step_coefficient, ix, iy):
+    """L u^n [u] at one cell in grid units (no 1/dx²): the fourth-order stencil, with a ±2
+    neighbour left out where the ±1 neighbour between them is reflective (C = 0; SPEC §3.3,
+    ``scheme.reference_laplacian``). The C reads at the four ±1 neighbours mostly hit the cache:
+    the neighbouring threads read them as their own C."""
     cells_x, cells_y = field.shape
-    centre = field[ix, iy]  # [u] u^n
-    laplacian = (
-        field[(ix + 1) % cells_x, iy]
-        + field[(ix + cells_x - 1) % cells_x, iy]
-        + field[ix, (iy + 1) % cells_y]
-        + field[ix, (iy + cells_y - 1) % cells_y]
-        - 4.0 * centre
-    )  # [u] grid units, no 1/dx²
-    damping = half_damping[ix, iy]  # [-] σΔt/2
-    next_value = (
-        2.0 * centre
-        - (1.0 - damping) * previous_field[ix, iy]
-        + step_coefficient[ix, iy] * laplacian
-    ) / (1.0 + damping)  # [u] u^(n+1), SPEC §3.3 divided by (1 + σΔt/2)
-    previous_field[ix, iy] = next_value  # only this thread reads or writes this cell
-    intensity[ix, iy] += intensity_rate * (next_value * next_value - intensity[ix, iy])
+    east = (ix + 1) % cells_x
+    west = (ix + cells_x - 1) % cells_x
+    north = (iy + 1) % cells_y
+    south = (iy + cells_y - 1) % cells_y
+    near_sum = field[east, iy] + field[west, iy] + field[ix, north] + field[ix, south]  # [u]
+    far_sum = (
+        ti.select(step_coefficient[east, iy] > 0.0, field[(ix + 2) % cells_x, iy], 0.0)
+        + ti.select(
+            step_coefficient[west, iy] > 0.0, field[(ix + 2 * cells_x - 2) % cells_x, iy], 0.0
+        )
+        + ti.select(step_coefficient[ix, north] > 0.0, field[ix, (iy + 2) % cells_y], 0.0)
+        + ti.select(
+            step_coefficient[ix, south] > 0.0, field[ix, (iy + 2 * cells_y - 2) % cells_y], 0.0
+        )
+    )  # [u] the ±2 neighbours; 2 · cells keeps an index ≥ 0 on a 1-cell axis
+    return (
+        2.0 * LAPLACIAN_CENTRE_WEIGHT * field[ix, iy]
+        + LAPLACIAN_NEAR_WEIGHT * near_sum
+        + LAPLACIAN_FAR_WEIGHT * far_sum
+    )
+
+
+@ti.func
+def _next_value(centre, previous, step_coefficient, half_damping, laplacian):
+    """u^(n+1) [u] of one cell from its u^n, u^(n−1), C, d = σΔt/2 and L u^n: SPEC §3.3 divided
+    by (1 + σΔt/2).
+
+    The kernels load and store a cell's own values themselves, indexed by the loop indices.
+    The same loads and stores inside a ``ti.func`` that takes the indices as arguments
+    measured 7% slower at 2048² (WP1.15 notes)."""
+    return (2.0 * centre - (1.0 - half_damping) * previous + step_coefficient * laplacian) / (
+        1.0 + half_damping
+    )
 
 
 @ti.kernel
@@ -136,11 +161,18 @@ def _leapfrog_step(
     half_damping: ti.template(),
     intensity_rate: ti.f32,
 ):
-    """One time step without Sources (see ``_leapfrog_cell``)."""
+    """One time step without Sources: reads u^n from field and u^(n−1) from previous_field,
+    writes u^(n+1) into previous_field and updates the Intensity in place."""
     for ix, iy in field:
-        _leapfrog_cell(
-            field, previous_field, intensity, step_coefficient, half_damping, intensity_rate, ix, iy
-        )
+        next_value = _next_value(
+            field[ix, iy],
+            previous_field[ix, iy],
+            step_coefficient[ix, iy],
+            half_damping[ix, iy],
+            _laplacian(field, step_coefficient, ix, iy),
+        )  # [u] u^(n+1)
+        previous_field[ix, iy] = next_value  # only this thread reads or writes this cell
+        intensity[ix, iy] += intensity_rate * (next_value * next_value - intensity[ix, iy])
 
 
 @ti.func
@@ -181,15 +213,22 @@ def _leapfrog_step_with_sources(
     sources: ti.template(),
     step_number: ti.i32,
 ):
-    """One time step from n = step_number, then the Source increments added to u^(n+1).
+    """One time step from n = step_number as ``_leapfrog_step``, then the Source increments
+    added to u^(n+1).
 
     The second loop starts only after the first has finished (top-level loops of a kernel run
     in order). Each of its threads owns one cell and sums that cell's entries in a fixed order.
     """
     for ix, iy in field:
-        _leapfrog_cell(
-            field, previous_field, intensity, step_coefficient, half_damping, intensity_rate, ix, iy
-        )
+        next_value = _next_value(
+            field[ix, iy],
+            previous_field[ix, iy],
+            step_coefficient[ix, iy],
+            half_damping[ix, iy],
+            _laplacian(field, step_coefficient, ix, iy),
+        )  # [u] u^(n+1)
+        previous_field[ix, iy] = next_value  # only this thread reads or writes this cell
+        intensity[ix, iy] += intensity_rate * (next_value * next_value - intensity[ix, iy])
     for segment in range(sources.segment_count[None]):
         ix = sources.segment_x[segment]
         iy = sources.segment_y[segment]

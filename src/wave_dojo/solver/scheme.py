@@ -1,20 +1,34 @@
-"""The discretization shared by every solver implementation (SPEC §3.3, §3.6).
+"""The discretization shared by every solver implementation (SPEC §3.3, §3.6; ADR 0005).
 
 Pure Python and NumPy, with no Taichi. It defines:
 
-- the automatic time step Δt = 0.95 dx / (√2 c₀) and the Courant factor (c₀Δt/dx)²,
-- the scheme's discrete dispersion relation, used by validation test V1,
+- the fourth-order Laplacian: its weights, its symbol g(s) along one axis, and the rule at
+  reflective cells,
+- the automatic time step Δt = 0.95 √(3/8) dx / c₀ and the Courant number c₀Δt/dx,
+- the scheme's discrete dispersion relation, used by validation test V1 and the Sources,
 - the scheme's conserved discrete energy, used by validation test V5,
 - a plain NumPy reference implementation of one time step, used by tests to check the GPU kernel.
 
-The time step, in grid units (C = c²Δt²/dx² per cell, d = σΔt/2 per cell, L the 5-point sum
-of the four neighbours minus 4 u, every index wrapped periodically):
+The time step, in grid units (C = c²Δt²/dx² per cell, d = σΔt/2 per cell, L the Laplacian
+below without the 1/dx², every index wrapped periodically):
 
     u^(n+1) = (2 u^n − (1 − d) u^(n−1) + C L u^n) / (1 + d)  +  s^n
     I^(n+1) = I^n + (Δt / τ_I) ((u^(n+1))² − I^n)
 
 which is SPEC §3.3's damped leapfrog divided by (1 + σΔt/2), and SPEC §3.6's Intensity. The
 Source increment s^n = Δt² f^n / (1 + d) is computed by ``wave_dojo.solver.sources``.
+
+**The Laplacian** takes the weights (−1, 16, −30, 16, −1) / 12 over the cells at offsets −2 … +2
+along each axis. On a plane wave it multiplies by −4 (g(s_x) + g(s_y)) with s = sin²(k dx / 2)
+and g(s) = s + s²/3, so the dispersion relation is sin²(ωΔt/2) = C Σ_axes g(s).
+
+**Reflective cells** (C = 0) hold u = 0. A ±2 neighbour is left out wherever the ±1 neighbour
+between them is reflective, so a layer one cell thick does not leak. The coupling between two
+cells two apart is then present for both or for neither, so L stays symmetric and the discrete
+energy is still conserved. Every surviving ±2 link joins two cells that are already joined
+through the transparent cell between them, so the stencil seals exactly what the 5-point stencil
+would. Each left-out link has weight −1/12, so leaving it out cannot raise L's largest
+eigenvalue above the checkerboard's 32/3, and the Courant limit √(3/8) still holds.
 """
 
 import math
@@ -23,14 +37,30 @@ import numpy as np
 
 from wave_dojo.model import SPEED_OF_LIGHT
 
-COURANT_NUMBER = 0.95  # [-] fraction of the 2D stability limit c₀Δt/dx ≤ 1/√2 (SPEC §3.3)
-COURANT_SQUARED = COURANT_NUMBER**2 / 2  # [-] (c₀Δt/dx)² = 0.45125, multiplies 1/n² per cell
+LAPLACIAN_CENTRE_WEIGHT = -30.0 / 12.0  # [-] per axis, times u at the cell itself
+LAPLACIAN_NEAR_WEIGHT = 16.0 / 12.0  # [-] times u at offset ±1
+LAPLACIAN_FAR_WEIGHT = -1.0 / 12.0  # [-] times u at offset ±2, left out behind a reflective cell
+STABILITY_FRACTION = 0.95  # [-] of the 2D stability limit (SPEC §3.3)
+COURANT_LIMIT = math.sqrt(3.0 / 8.0)  # [-] c₀Δt/dx ≤ √(4 / (32/3)): checkerboard eigenvalue 32/3
+COURANT_NUMBER = STABILITY_FRACTION * COURANT_LIMIT  # [-] c₀Δt/dx = 0.5818
+COURANT_SQUARED = COURANT_NUMBER**2  # [-] (c₀Δt/dx)² = 0.33844, multiplies 1/n² per cell
 INTENSITY_TIME_CONSTANT_IN_PERIODS = 2.0  # [-] τ_I in Periods (SPEC §3.6)
+
+
+def stencil_symbol(half_angle_sine_squared):
+    """g(s) [-] = s + s²/3: the Laplacian along one axis multiplies a plane wave by −4 g(s)/dx²,
+    with s = sin²(k dx/2). Works on floats and arrays."""
+    return half_angle_sine_squared + half_angle_sine_squared**2 / 3.0
+
+
+def stencil_symbol_slope(half_angle_sine_squared):
+    """dg/ds [-] = 1 + 2s/3. Works on floats and arrays."""
+    return 1.0 + 2.0 * half_angle_sine_squared / 3.0
 
 
 def stable_time_step(cell_size: float) -> float:
     """The automatic time step Δt [s] for a cell size dx [m]: 95% of the vacuum stability limit."""
-    return COURANT_NUMBER * cell_size / (math.sqrt(2.0) * SPEED_OF_LIGHT)
+    return COURANT_NUMBER * cell_size / SPEED_OF_LIGHT
 
 
 def intensity_time_constant(design_wavelength: float) -> float:
@@ -42,21 +72,45 @@ def discrete_angular_frequency(
     wavevector_x: float, wavevector_y: float, cell_size: float, refractive_index: float = 1.0
 ) -> float:
     """Angular frequency ω [rad/s] of a plane wave on the grid, from the scheme's dispersion
-    relation sin²(ωΔt/2) = (cΔt/dx)² (sin²(k_x dx/2) + sin²(k_y dx/2)).
+    relation sin²(ωΔt/2) = (cΔt/dx)² (g(s_x) + g(s_y)), s_i = sin²(k_i dx/2).
 
     Args:
         wavevector_x, wavevector_y: wavevector components k_x, k_y [rad/m].
         cell_size: dx [m].
         refractive_index: n [-] of the uniform medium, c = c₀/n.
 
-    The phase velocity on the grid is ω/|k|, slightly below c (ADR 0003).
+    The phase velocity on the grid is ω/|k|. With the fourth-order Laplacian it is slightly
+    above c in vacuum (leapfrog's time error) and can be either side of c in glass.
     """
     time_step = stable_time_step(cell_size)  # [s]
     courant_squared = COURANT_SQUARED / refractive_index**2  # [-]
-    sine_sum = (
-        math.sin(wavevector_x * cell_size / 2) ** 2 + math.sin(wavevector_y * cell_size / 2) ** 2
+    symbol_sum = stencil_symbol(math.sin(wavevector_x * cell_size / 2) ** 2) + stencil_symbol(
+        math.sin(wavevector_y * cell_size / 2) ** 2
     )  # [-]
-    return 2.0 / time_step * math.asin(math.sqrt(courant_squared * sine_sum))
+    return 2.0 / time_step * math.asin(math.sqrt(courant_squared * symbol_sum))
+
+
+def reference_laplacian(field: np.ndarray, reflective: np.ndarray) -> np.ndarray:
+    """L u [u] in grid units (no 1/dx²) in float64, every index wrapped periodically, with the
+    ±2 neighbour left out wherever the ±1 neighbour is reflective (module docstring).
+
+    Args:
+        field: u [u].
+        reflective: bool mask of the reflective cells (C = 0).
+    """
+    field = np.asarray(field, dtype=np.float64)
+    reflective = np.asarray(reflective, dtype=bool)
+    result = 2.0 * LAPLACIAN_CENTRE_WEIGHT * field  # [u] x and y share the centre
+    for axis in (0, 1):
+        for direction in (1, -1):
+            # np.roll(a, −o)[i] = a[i + o]
+            near = np.roll(field, -direction, axis=axis)  # [u] at offset ±1
+            far = np.roll(field, -2 * direction, axis=axis)  # [u] at offset ±2
+            near_reflective = np.roll(reflective, -direction, axis=axis)
+            result += LAPLACIAN_NEAR_WEIGHT * near + LAPLACIAN_FAR_WEIGHT * np.where(
+                near_reflective, 0.0, far
+            )
+    return result
 
 
 def discrete_energy(
@@ -64,12 +118,13 @@ def discrete_energy(
 ) -> float:
     """The scheme's discrete energy [u²] at time step n − 1/2, in float64.
 
-        E = Σ_cells (u^n − u^(n−1))² / C  +  Σ_links (u^n_j − u^n_i)(u^(n−1)_j − u^(n−1)_i)
+        E = Σ_cells (u^n − u^(n−1))² / C  +  Σ_cells u^n (−L u^(n−1))
 
-    The first sum runs over non-reflective cells (C > 0), the second over every pair of
-    neighbouring cells, wrap-around included. Without damping and Sources the undamped leapfrog
-    keeps E exactly constant (up to rounding), for any c² field. E is the physical energy
-    ∫(u_t²/c² + |∇u|²) dA in grid units, positive below the stability limit.
+    The first sum runs over non-reflective cells (C > 0). L is the Laplacian exactly as the
+    solver applies it, the rule at reflective cells included. Without damping and Sources the
+    undamped leapfrog keeps E exactly constant (up to rounding), for any c² field, because L is
+    symmetric. E is the physical energy ∫(u_t²/c² + |∇u|²) dA in grid units, positive below the
+    stability limit.
 
     Args:
         field: u^n [u].
@@ -82,11 +137,7 @@ def discrete_energy(
     transparent = step_coefficient > 0.0
     change = (field - previous_field)[transparent]  # [u]
     kinetic = np.sum(change**2 / step_coefficient[transparent])  # [u²]
-    potential = 0.0  # [u²]
-    for axis in (0, 1):
-        field_difference = np.roll(field, -1, axis=axis) - field  # [u]
-        previous_difference = np.roll(previous_field, -1, axis=axis) - previous_field  # [u]
-        potential += np.sum(field_difference * previous_difference)
+    potential = -np.sum(field * reference_laplacian(previous_field, ~transparent))  # [u²]
     return float(kinetic + potential)
 
 
@@ -105,7 +156,7 @@ def reference_step(
         field: u^n [u].
         previous_field: u^(n−1) [u].
         intensity: I^n [u²].
-        step_coefficient: C = c²Δt²/dx² [-] per cell.
+        step_coefficient: C = c²Δt²/dx² [-] per cell. C = 0 marks a reflective cell.
         half_damping: d = σΔt/2 [-] per cell.
         intensity_rate: Δt/τ_I [-].
         source_increment: s^n = Δt² f^n / (1 + d) [u] per cell, added to u^(n+1) before the
@@ -118,13 +169,7 @@ def reference_step(
     intensity = np.asarray(intensity, dtype=np.float64)
     step_coefficient = np.asarray(step_coefficient, dtype=np.float64)
     half_damping = np.asarray(half_damping, dtype=np.float64)
-    laplacian = (
-        np.roll(field, 1, axis=0)
-        + np.roll(field, -1, axis=0)
-        + np.roll(field, 1, axis=1)
-        + np.roll(field, -1, axis=1)
-        - 4.0 * field
-    )  # [u] in grid units (no 1/dx²)
+    laplacian = reference_laplacian(field, step_coefficient == 0.0)  # [u] grid units
     next_field = (
         2.0 * field - (1.0 - half_damping) * previous_field + step_coefficient * laplacian
     ) / (1.0 + half_damping)  # [u]

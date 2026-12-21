@@ -15,8 +15,11 @@ from wave_dojo.solver.scheme import (
     discrete_angular_frequency,
     discrete_energy,
     intensity_time_constant,
+    reference_laplacian,
     reference_step,
     stable_time_step,
+    stencil_symbol,
+    stencil_symbol_slope,
 )
 from wave_dojo.solver.sources import GridSource, SignalKind, grid_source, source_increment
 
@@ -34,7 +37,10 @@ __all__ = [
     "discrete_energy",
     "grid_source",
     "intensity_time_constant",
+    "reference_laplacian",
     "reference_step",
     "source_increment",
     "stable_time_step",
+    "stencil_symbol",
+    "stencil_symbol_slope",
 ]

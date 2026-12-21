@@ -61,24 +61,26 @@ The **Material Library** holds named transparent Materials with Sellmeier coeffi
 
 ### 3.3 Discretization
 
-- **Scheme:** second-order leapfrog in time with the 5-point Laplacian in space. With damping:
+- **Scheme:** second-order leapfrog in time with the fourth-order 9-point Laplacian in space ([ADR 0005](adr/0005-fourth-order-laplacian.md)). With damping:
   $$u^{n+1}\left(1 + \tfrac{\sigma\Delta t}{2}\right) = 2u^n - \left(1 - \tfrac{\sigma\Delta t}{2}\right)u^{n-1} + \Delta t^2\left(c^2 L u^n + f^n\right)$$
-- **Time step:** set automatically and not user-editable: Δt = 0.95 · dx / (√2 · c₀), which is 95% of the stability limit for the fastest wave (vacuum).
+  Along each axis L takes the weights (−1, 16, −30, 16, −1) / (12 dx²) over the cells at offsets −2 … +2. Its symbol along one axis is −(4/dx²)(s + s²/3), s = sin²(k dx/2), so the dispersion relation is sin²(ωΔt/2) = (cΔt/dx)² Σ_axes (s + s²/3).
+- **Reflective cells and the stencil's reach:** a ±2 neighbour is left out wherever the ±1 neighbour between them is reflective. Otherwise a reflective layer one cell thick would let waves through (1.5–8% of the amplitude, WP1.14). The rule keeps L symmetric, so the discrete energy (V5) is still conserved, and it changes nothing behind reflective layers two or more cells thick. One reflective row at the grid edges still suffices.
+- **Time step:** set automatically and not user-editable: Δt = 0.95 · √(3/8) · dx / c₀, which is 95% of the stability limit for the fastest wave (vacuum). Left-out neighbours cannot lower the limit: each of them has weight −1/12.
 - **Precision:** fields are stored in float32 on the GPU. Source time signals must not be computed from a large time in float32, which would lose precision over long runs. The kernel evaluates them from the step number: the oscillation phase is counted in exact unsigned 32-bit fixed point (units of 2π/2³², increment and offset set up in float64 on the host), and envelopes use the time since the Source started, which is small wherever an envelope is not flat. ωΔt is rounded to a whole number of phase units, which changes ω by less than 10⁻⁸ relative.
 - **Determinism:** the time step must give exactly the same result every time it runs from the same state ([ADR 0002](adr/0002-checkpoints-and-recompute-instead-of-stored-frames.md)). No atomics or unordered reductions in the step kernel.
-- **Resolution warning:** the Scene shows cells per wavelength in the densest Material, λ / (n_max · dx), and warns below 12.
+- **Resolution:** the default is 10 cells per vacuum Design Wavelength (ADR 0005). The Scene shows cells per wavelength in the densest Material, λ / (n_max · dx), and warns below 6. At 6 cells per wavelength in glass, V3's focus lies about 2.3% of f from the exact-physics peak (WP1.14).
 
 ### 3.4 Edges and the Sponge Layer
 
 - **Periodic** is set per axis (x and/or y). Both Edges of a periodic axis connect to each other.
 - On a non-periodic axis, each Edge is **reflective** (u = 0 on the outermost row of cells) or **absorbing**.
 - An absorbing Edge gets a **Sponge Layer** outside the visible Scene: a damping profile σ(d) = σ_max (d / W)², where d is the distance from the cell centre to the visible Scene (in a corner, d² is the sum of the squared depths along x and y) and the width W is 4 vacuum Design Wavelengths, rounded up to whole cells. Material values at the Edge are copied outward into the layer, so an element touching the Edge doesn't end abruptly in vacuum.
-- **σ_max = ω** (the Design Wavelength's angular frequency), tuned in WP1.7 with `studies/sponge_layer_reflection.py`. Two reflections compete: the wave that crosses the layer and returns from its reflective outer row (weaker as σ_max rises), and the reflection from the damping gradient itself (stronger as σ_max rises). σ_max = ω minimizes the worst case over 0–45°. Reflected amplitude at the Design Wavelength, independent of the resolution:
+- **σ_max = ω** (the Design Wavelength's angular frequency), tuned in WP1.7 with `studies/sponge_layer_reflection.py` and confirmed for the fourth-order Laplacian in WP1.15 (its optimum moved to 0.95 ω, which reflects 1% less). Two reflections compete: the wave that crosses the layer and returns from its reflective outer row (weaker as σ_max rises), and the reflection from the damping gradient itself (stronger as σ_max rises). σ_max = ω minimizes the worst case over 0–45°. Reflected amplitude at the Design Wavelength, at the default 10 cells per wavelength (it barely changes from 6 to 20):
 
   | Angle of incidence | 0° | 45° | 60° | 70° | 80° |
   |---|---|---|---|---|---|
-  | Exact discrete reflection coefficient | 2.6·10⁻⁴ | 8·10⁻⁴ | 2.5·10⁻³ | 5% | 33% |
-  | Pulse Gaussian Beam, measured (V4) | 3.4·10⁻⁴ | 8.6·10⁻⁴ | 3.5·10⁻³ | 6% | – |
+  | Exact discrete reflection coefficient | 5.3·10⁻⁴ | 8.2·10⁻⁴ | 2.5·10⁻³ | 5% | 33% |
+  | Pulse Gaussian Beam, measured at 6 cells per wavelength (V4) | 5.9·10⁻⁴ | 8.7·10⁻⁴ | – | – | – |
 
   §7 V4 allows 2% and 5%. **Grazing incidence is the weak spot** of any sponge: a wave running nearly parallel to an absorbing Edge is partly reflected (the in-app help should say so). A broadband Wave Packet also carries other frequencies, which reflect more: up to 9·10⁻³ at half the design frequency (0–45°). Glass at the Edge reflects less than vacuum.
 - The Sponge Layer is hidden in the views and counts toward the memory estimate.
@@ -104,7 +106,7 @@ Rasterization and normalization (in the medium at the Source's position):
 
 - A line is sampled at 4 points per cell length, and each sample is spread bilinearly onto the four nearest cell centres. A cell's delay is the weighted mean of its samples' delays.
 - Sources are clipped at the visible Scene like Optical Elements, and never inject into reflective cells.
-- The amplitudes include the grid's own response, so they hold at any resolution: for a line, the lattice factor of the discrete Green's function along the line's normal and the array factor of the bilinear spread (exact at any angle and sub-cell position); for a Point Source, the grid's far-field factor averaged over directions. A single cell radiates slightly anisotropically on the grid, ±1.3% at 12 cells per wavelength.
+- The amplitudes include the grid's own response, so they hold at any resolution: for a line, the lattice factor of the discrete Green's function along the line's normal and the array factor of the bilinear spread (exact at any angle and sub-cell position); for a Point Source, the grid's far-field factor averaged over directions. Both come from the Laplacian's symbol (§3.3). A single cell radiates slightly anisotropically on the grid (WP1.15 notes give the spread).
 
 A Line Source emits in **both** directions (±x). Emission in one direction only is listed in §9.
 
@@ -154,7 +156,7 @@ app services                        Precompute, playback clock, estimates, comma
 - **Checkpoint budget:** host RAM, default 25% of system RAM and user-adjustable. The interval is the total number of steps divided by the number of Checkpoints that fit, rounded up. It is never shorter than a machine-dependent minimum: the number of steps that take 10 times as long as saving one Checkpoint, capped at 0.25 s of stepping. Saving a Checkpoint copies the whole state from the GPU (about 22 ms at 2048², as long as about 75 steps). Without the minimum, a short run would save a Checkpoint every few dozen steps and spend most of its time copying. With it, saving costs at most about 10% of a Precompute, and short runs leave most of the budget unused. Checkpoints are saved at whole multiples of the interval. Step 0 is the state at rest and is not stored. If the time to recompute from the nearest Checkpoint would exceed 0.5 s, the Scene shows a warning suggesting a larger budget or a shorter run.
 - **Cancelling** takes effect after the current chunk of steps (well under 0.2 s). A cancelled Precompute keeps the Checkpoints it saved, and seeking works up to its last step. Rasterizing and compiling kernels cannot be interrupted.
 - **Seek to step m:** load the nearest Checkpoint at or before m, then step forward. If the solver already sits between that Checkpoint and m (as in playback), it steps on from there instead. The result is the same, bit for bit.
-- **Playback:** the shown step follows wall-clock time: step = start step + speed × steps per Period × elapsed seconds, where speed is in Periods per second of wall-clock time (0.25–20, default 5). At the target of 60 Frames per second this is speed × steps per Period / 60 steps per Frame on average, and the speed holds exactly even when Frames are dropped. (A fixed, rounded number of steps per Frame would play 19% slow at the default speed with 29.8 steps per Period, and not at all at 0.25 Periods per second.) Playback stops at the last step. Play from there starts again at step 0.
+- **Playback:** the shown step follows wall-clock time: step = start step + speed × steps per Period × elapsed seconds, where speed is in Periods per second of wall-clock time (0.25–20, default 5). At the target of 60 Frames per second this is speed × steps per Period / 60 steps per Frame on average, and the speed holds exactly even when Frames are dropped. (A fixed, rounded number of steps per Frame would play 30% slow at the default speed with 17.2 steps per Period at 10 cells per wavelength, and not at all at 0.25 Periods per second.) Playback stops at the last step. Play from there starts again at step 0.
 - **Automatic Precompute** (M2): starts 0.5 s after the last edit, can be cancelled, and a new edit cancels a running one. While it runs, playback is disabled and the views show the last Frames greyed out. A toggle switches to a manual **Precompute** button.
 
 ### 4.2 Estimates shown before a Precompute
@@ -163,7 +165,7 @@ app services                        Precompute, playback clock, estimates, comma
 - Checkpoint memory = 12 bytes per cell per Checkpoint.
 - Precompute time = rasterization + steps × time per step + Checkpoints × time to save one. The time per step is the larger of cells / measured throughput and the measured launch cost of one step (which limits small grids). Kernel compilation after a change of grid shape (about 1 s at 2048²) is not included.
 - Longest seek = time to load a Checkpoint + the longest recompute × time per step.
-- The speeds are measured once per machine (a 2048² grid with Sources, a tiny grid, Checkpoint save and load, and rasterizing a typical Scene; about 4 s) and cached in the user's local cache folder. At 4096² the estimates are about 15% optimistic, because the GPU steps about 13% slower per cell there.
+- The speeds are measured once per machine (a 2048² grid with Sources, a tiny grid, Checkpoint save and load, and rasterizing a typical Scene; about 4 s) and cached in the user's local cache folder. At 4096² the Precompute estimate is about 25% optimistic (WP1.15), partly because the GPU steps about 12% slower per cell there. At 1024² it is about 35% optimistic: there a step is bound by the launch cost, which the model takes as the larger of the two times rather than their sum (WP1.12 should revisit it).
 
 ## 5. Data model and Project file
 
@@ -247,14 +249,14 @@ These automated tests must pass before M1 is complete. Scenes are built in code,
 |---|---|---|
 | V1 | Plane-wave speed | Measured phase velocity matches the scheme's own predicted (discrete) speed within 0.1% |
 | V2 | Snell's law | Gaussian Beam at 30° onto a flat n = 1.5 half-space: refraction angle within 1° of 19.47°, for both the wavevector and the direction the energy flows (they differ slightly on the anisotropic grid) |
-| V3 | Lens focus | Plano-convex lens, n = 1.5, curved side toward a plane wave, Fresnel number ≥ 10: the intensity peak on the axis lies within 10% of f from the thick-lens (paraxial) focus. Exact 2D physics already puts it 3.8% of f short at numerical aperture 0.25 (spherical aberration, diffraction focal shift; `studies/lens_focus_reference.py`) |
+| V3 | Lens focus | Plano-convex lens, n = 1.5, curved side toward a plane wave, Fresnel number ≥ 10, at the resolution warning threshold (§3.3): the intensity peak on the axis lies within 10% of f from the thick-lens (paraxial) focus. Exact 2D physics already puts it 3.8% of f short at numerical aperture 0.25 (spherical aberration, diffraction focal shift; `studies/lens_focus_reference.py`) |
 | V4 | Sponge Layer | Reflected amplitude of a Pulse < 2% at normal incidence and < 5% at 45° |
-| V5 | Energy | Closed reflective box, no damping: the scheme's discrete energy drifts < 10⁻³ (relative) over 10,000 steps |
+| V5 | Energy | Closed reflective box with reflective elements, some one cell thick, no damping: the scheme's discrete energy (with L as the kernel applies it, §3.3) drifts < 10⁻³ (relative) over 10,000 steps |
 | V6 | Determinism | Two runs from the same Checkpoint are bit-for-bit identical after 1,000 steps |
 
 ## 8. Performance targets (RTX 2070 SUPER, 8 GB VRAM, 16 GB RAM)
 
-- **Solver:** at least 12 G cell-updates/s at 2048² with the full medium. The bare stencil measured 29 G/s, and the extra coefficient and damping reads cost memory bandwidth.
+- **Solver:** at least 12 G cell-updates/s at 2048² with the full medium. The fourth-order kernel measured 12.6–13.3 G/s, 0.96–0.98× the 5-point kernel's (WP1.15): both move 28 bytes per cell-update, and the extra neighbour and reflectivity reads come from the cache. The bare 5-point stencil measured 29 G/s, and the extra coefficient and damping reads cost memory bandwidth.
 - **Playback:** 60 Frames per second at 2048² and default speed. 4096² is the stretch goal.
 - **Seeking:** under 0.5 s with the default Checkpoint budget.
 
@@ -263,7 +265,7 @@ These automated tests must pass before M1 is complete. Scenes are built in code,
 Decide these when they become relevant, not before:
 
 - **One-direction Line Sources.** A soft Line Source also emits backwards, toward the setup's rear. A total-field/scattered-field style injection would emit forward only. Revisit after M1 shows whether the backward wave is a nuisance.
-- **Sponge Layer at grazing incidence.** With W = 4λ the reflection is 5% at 70° and 33% at 80° (§3.4). A wider layer helps most: W = 6λ with σ_max = 0.7ω reflects 0.2% at 70° and 20% at 80°, for 50% more padding cells. A PML would remove the problem but is a deliberate omission (ADR 0003). Decided 2026-12-21: keep W = 4λ for now. Revisit if reflections from Edges are visible in practice.
+- **Sponge Layer at grazing incidence.** With W = 4λ the reflection is 5% at 70° and 33% at 80° (§3.4). A wider layer helps most: W = 6λ with σ_max = 0.75ω reflects 0.3% at 70° and 21% at 80° (WP1.15), for 50% more padding cells. A PML would remove the problem but is a deliberate omission (ADR 0003). Decided 2026-12-21: keep W = 4λ for now. Revisit if reflections from Edges are visible in practice.
 - **Absorbing Optical Elements.** A sharp jump in σ partly reflects waves. Consider an optional internal ramp if this looks wrong.
 - **Lateral offset (decenter) on an Optical Axis.** Currently not supported. Every attached element sits exactly on the axis.
 - **slanCM licence.** Check before publishing the code, and credit the source.

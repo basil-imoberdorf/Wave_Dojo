@@ -28,7 +28,7 @@ from pathlib import Path
 
 from wave_dojo.app.checkpoints import CHECKPOINT_BYTES_PER_CELL
 
-CALIBRATION_VERSION = 1  # [-] bump when the measurement or the solver changes in speed
+CALIBRATION_VERSION = 2  # [-] bump when the measurement or the solver changes in speed
 CALIBRATION_GRID_CELLS = 2048  # [-] padded edge of the calibration grid (SPEC §8 target size)
 LAUNCH_GRID_CELLS = 64  # [-] edge of the tiny grid that measures the launch cost
 _TIMED_RUN_DURATION = 0.3  # [s] wall-clock time of each timed stepping run
@@ -133,9 +133,9 @@ def calibration_project():
         Source,
     )
 
-    cell_size = 25e-9  # [m]
-    design_wavelength = 20 * cell_size  # [m] 20 cells per wavelength, Sponge Layer 80 cells
-    size = (CALIBRATION_GRID_CELLS - 2 * 80) * cell_size  # [m] visible width and height
+    cell_size = 50e-9  # [m] λ = 500 nm, inside N-BK7's range
+    design_wavelength = 10 * cell_size  # [m] 10 cells per wavelength, Sponge Layer 40 cells
+    size = (CALIBRATION_GRID_CELLS - 2 * 40) * cell_size  # [m] visible width and height
     centre_y = size / 2  # [m]
     scene = Scene(
         width=size,
@@ -167,7 +167,7 @@ def calibration_project():
                         (0, 0.08 * size),
                     ]
                 ),
-                material=CustomIndexMaterial(refractive_index=1.6),  # 12.5 cells per wavelength
+                material=CustomIndexMaterial(refractive_index=1.6),  # 6.25 cells per wavelength
             ),
             BasicShape(
                 pose=Pose(x=0.6 * size, y=0.8 * size),

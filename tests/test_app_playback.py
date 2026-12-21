@@ -115,8 +115,9 @@ def test_the_clock_rejects_invalid_settings():
 
 
 def test_steps_per_period_follows_from_the_cells_per_wavelength():
-    project = load_project(EXAMPLES / "plano_convex_lens.json")  # 20 cells per wavelength
-    assert steps_per_period(project) == pytest.approx(20 * math.sqrt(2) / COURANT_NUMBER)
+    project = load_project(EXAMPLES / "plano_convex_lens.json")  # 10 cells per wavelength
+    # one Period is λ / c₀ = 10 dx / c₀, one step COURANT_NUMBER · dx / c₀
+    assert steps_per_period(project) == pytest.approx(10 / COURANT_NUMBER)
 
 
 # ============================================

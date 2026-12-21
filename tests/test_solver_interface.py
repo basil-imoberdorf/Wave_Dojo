@@ -17,14 +17,18 @@ from wave_dojo.model import (
 )
 from wave_dojo.raster import rasterize
 from wave_dojo.solver import (
+    COURANT_NUMBER,
     COURANT_SQUARED,
     Medium,
     SolverState,
     discrete_angular_frequency,
     discrete_energy,
     intensity_time_constant,
+    reference_laplacian,
     reference_step,
     stable_time_step,
+    stencil_symbol,
+    stencil_symbol_slope,
 )
 
 CELL_SIZE = 100e-9  # [m]
@@ -48,10 +52,56 @@ def uniform_medium(shape=(8, 6), coefficient=1.0, damping=0.0, **overrides) -> M
 
 
 def test_time_step_is_95_percent_of_the_vacuum_stability_limit():
-    expected = 0.95 * CELL_SIZE / (math.sqrt(2.0) * SPEED_OF_LIGHT)  # [s]
+    expected = 0.95 * math.sqrt(3 / 8) * CELL_SIZE / SPEED_OF_LIGHT  # [s] SPEC §3.3
     assert stable_time_step(CELL_SIZE) == pytest.approx(expected, rel=1e-15)
+    assert COURANT_NUMBER == pytest.approx(SPEED_OF_LIGHT * expected / CELL_SIZE, rel=1e-15)
     assert COURANT_SQUARED == pytest.approx((SPEED_OF_LIGHT * expected / CELL_SIZE) ** 2)
     assert uniform_medium().time_step == pytest.approx(expected, rel=1e-15)
+
+
+def test_the_stability_limit_is_the_largest_eigenvalue_of_the_laplacian():
+    """Leapfrog is stable while C · max|symbol| ≤ 4. The checkerboard (s = 1 on both axes) is
+    the Laplacian's largest eigenvalue, 4 · 2 g(1) = 32/3, so C ≤ 3/8 in vacuum."""
+    shape = (8, 8)
+    ix, iy = np.meshgrid(np.arange(8), np.arange(8), indexing="ij")
+    checkerboard = (-1.0) ** (ix + iy)
+    no_reflective = np.zeros(shape, dtype=bool)
+    eigenvalue = reference_laplacian(checkerboard, no_reflective) / checkerboard
+    np.testing.assert_allclose(eigenvalue, -4 * 2 * stencil_symbol(1.0), rtol=1e-14)
+    assert COURANT_SQUARED * 32 / 3 == pytest.approx(0.95**2 * 4)
+
+
+@pytest.mark.parametrize(("modes_x", "modes_y"), [(1, 0), (3, 2), (5, 7), (8, 8)])
+def test_plane_waves_are_eigenvectors_with_the_fourth_order_symbol(modes_x, modes_y):
+    """L e^(ik·x) = −4 (g(s_x) + g(s_y)) e^(ik·x), g(s) = s + s²/3, s = sin²(k dx/2)."""
+    cells = 16
+    ix, iy = np.meshgrid(np.arange(cells), np.arange(cells), indexing="ij")
+    wavevector_x = 2 * math.pi * modes_x / cells  # [rad per cell]
+    wavevector_y = 2 * math.pi * modes_y / cells  # [rad per cell]
+    wave = np.exp(1j * (wavevector_x * ix + wavevector_y * iy))
+    no_reflective = np.zeros(wave.shape, dtype=bool)
+    applied = reference_laplacian(wave.real, no_reflective) + 1j * reference_laplacian(
+        wave.imag, no_reflective
+    )
+    expected_symbol = -4 * (
+        stencil_symbol(math.sin(wavevector_x / 2) ** 2)
+        + stencil_symbol(math.sin(wavevector_y / 2) ** 2)
+    )
+    np.testing.assert_allclose(applied, expected_symbol * wave, atol=1e-12)
+
+
+def test_the_laplacian_is_fourth_order_accurate():
+    """The symbol's relative error against −k² falls as k⁴: 16× per halving of k."""
+    errors = []
+    for wavenumber in (0.4, 0.2, 0.1):  # [rad per cell]
+        symbol = 4 * stencil_symbol(math.sin(wavenumber / 2) ** 2)
+        errors.append(abs(symbol / wavenumber**2 - 1))
+    assert errors[0] / errors[1] == pytest.approx(16, rel=0.02)
+    assert errors[1] / errors[2] == pytest.approx(16, rel=0.01)
+    # the slope g'(s) = 1 + 2s/3 is the derivative of g
+    for s in (0.0, 0.3, 1.0):
+        numerical = (stencil_symbol(s + 1e-6) - stencil_symbol(s - 1e-6)) / 2e-6
+        assert stencil_symbol_slope(s) == pytest.approx(numerical, rel=1e-8)
 
 
 def test_intensity_time_constant_is_two_periods():
@@ -66,13 +116,18 @@ def test_discrete_angular_frequency_tends_to_c_k_for_long_waves():
     assert omega == pytest.approx(SPEED_OF_LIGHT / 1.5 * wavenumber, rel=1e-5)
 
 
-def test_discrete_waves_are_slower_along_the_axes_than_along_the_diagonal():
+def test_discrete_waves_are_nearly_isotropic_and_fast_in_vacuum():
+    """The fourth-order Laplacian leaves mostly leapfrog's time error, which makes waves
+    slightly too fast and is the same in every direction (ADR 0005). At 10 cells per wavelength
+    the speed is 0.47% (along an axis) to 0.56% (diagonal) high."""
     wavenumber = 2 * math.pi / (10 * CELL_SIZE)  # [rad/m] 10 cells per wavelength
     along_axis = discrete_angular_frequency(wavenumber, 0.0, CELL_SIZE)  # [rad/s]
     diagonal_component = wavenumber / math.sqrt(2)  # [rad/m]
     diagonal = discrete_angular_frequency(diagonal_component, diagonal_component, CELL_SIZE)
     exact = SPEED_OF_LIGHT * wavenumber  # [rad/s]
-    assert along_axis < diagonal < exact
+    assert exact < along_axis < diagonal
+    assert diagonal / exact - 1 < 6e-3
+    assert (diagonal - along_axis) / exact < 1e-3
 
 
 # ============================================
@@ -185,6 +240,101 @@ def test_bit_identity_distinguishes_negative_zero():
 # ============================================
 # Reference step and discrete energy
 # ============================================
+
+
+def thin_reflective_layers(shape: tuple[int, int]) -> np.ndarray:
+    """A reflective mask with layers one cell thick: a column, a row with a gap, a diagonal
+    staircase (cells touching only at corners), a single cell and a 4-cell block."""
+    reflective = np.zeros(shape, dtype=bool)
+    reflective[10, 3:25] = True  # a column one cell thick
+    reflective[15:35, 20] = True  # a row one cell thick
+    reflective[22, 20] = False  # with a gap
+    for index in range(12):
+        reflective[20 + index, 2 + index] = True  # diagonal staircase
+    reflective[5, 27] = True  # a single cell
+    reflective[30:32, 25:27] = True  # a block
+    return reflective
+
+
+def operator_matrix(reflective: np.ndarray) -> np.ndarray:
+    """L as a matrix on the transparent cells, from reference_laplacian applied to unit
+    vectors."""
+    transparent = np.flatnonzero(~reflective.ravel())
+    matrix = np.empty((transparent.size, transparent.size))
+    for column, cell in enumerate(transparent):
+        unit = np.zeros(reflective.size)
+        unit[cell] = 1.0
+        matrix[:, column] = reference_laplacian(unit.reshape(reflective.shape), reflective).ravel()[
+            transparent
+        ]
+    return matrix
+
+
+def test_the_reflective_rule_keeps_the_laplacian_symmetric_and_stable():
+    """Left-out ±2 neighbours (SPEC §3.3) leave L symmetric and negative definite, and its
+    largest eigenvalue no larger than the checkerboard's 32/3, so the time step stays stable."""
+    reflective = thin_reflective_layers((38, 30))
+    matrix = operator_matrix(reflective)
+    np.testing.assert_array_equal(matrix, matrix.T)
+    eigenvalues = np.linalg.eigvalsh(matrix)
+    assert eigenvalues.max() < 0.0
+    assert eigenvalues.min() >= -32 / 3 - 1e-12
+    # the rule really leaves neighbours out: without it L would not stay inside the walls
+    assert not np.array_equal(
+        matrix, operator_matrix(np.zeros_like(reflective))[np.ix_(*[~reflective.ravel()] * 2)]
+    )
+
+
+def test_a_reflective_layer_one_cell_thick_seals_exactly():
+    """Waves on one side of a closed one-cell wall (a column and a diagonal staircase, both
+    wrapped around the periodic grid) never reach the other side: exactly 0 there."""
+    shape = (48, 48)
+    for wall in ("column", "diagonal"):
+        reflective = np.zeros(shape, dtype=bool)
+        if wall == "column":
+            reflective[[10, 30], :] = True  # two walls: the periodic grid is a ring
+        else:
+            for index in range(48):
+                reflective[index, index] = True  # wraps around: a closed diagonal wall
+                reflective[(index + 24) % 48, index] = True
+        step_coefficient = np.where(reflective, 0.0, COURANT_SQUARED)  # [-]
+        ix, iy = np.meshgrid(np.arange(48), np.arange(48), indexing="ij")
+        if wall == "column":
+            inside = (ix > 10) & (ix < 30)
+            centre = (20, 24)
+        else:
+            offset = (ix - iy) % 48  # [-] constant along a diagonal, 0 and 24 on the walls
+            inside = (offset > 0) & (offset < 24)
+            centre = (30, 18)
+        field = np.exp(-((ix - centre[0]) ** 2 + (iy - centre[1]) ** 2) / 4.0) * inside  # [u]
+        previous_field = field.copy()
+        intensity = np.zeros(shape)
+        for _ in range(400):
+            field, previous_field, intensity = reference_step(
+                field, previous_field, intensity, step_coefficient, np.zeros(shape), 0.05
+            )
+        assert np.abs(field[inside]).max() > 0.01  # the wave is still there
+        assert np.all(field[~inside] == 0.0), wall
+
+
+def test_reference_step_conserves_the_discrete_energy_with_thin_reflective_layers():
+    generator = np.random.default_rng(3)
+    shape = (38, 30)
+    reflective = thin_reflective_layers(shape)
+    step_coefficient = COURANT_SQUARED * generator.uniform(0.3, 1.0, shape) * ~reflective  # [-]
+    field = generator.normal(size=shape) * ~reflective  # [u]
+    previous_field = np.roll(field, 1, axis=0) * ~reflective
+    intensity = np.zeros(shape)
+    no_damping = np.zeros(shape)
+    initial_energy = discrete_energy(field, previous_field, step_coefficient)
+    for _ in range(500):
+        field, previous_field, intensity = reference_step(
+            field, previous_field, intensity, step_coefficient, no_damping, 0.05
+        )
+    assert initial_energy > 0
+    assert discrete_energy(field, previous_field, step_coefficient) == pytest.approx(
+        initial_energy, rel=1e-10
+    )
 
 
 def test_reference_step_conserves_the_discrete_energy_without_damping():

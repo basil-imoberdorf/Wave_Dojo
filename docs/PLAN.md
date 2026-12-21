@@ -699,7 +699,7 @@ Goal: a Project file can be loaded, Precomputed and played back in a minimal win
     - At 8 cells/λ vacuum (5.3 in glass) V3 is 3.4% off, about today's V3 test case at the warning threshold (3.8%). That suggests a warning threshold near 5–6 cells per wavelength in the densest Material.
 
 ### WP1.15: Fourth-order Laplacian
-- [ ] **Status**
+- [x] **Status**: done 2026-12-21
 - **Depends on:** WP1.14 ([ADR 0005](adr/0005-fourth-order-laplacian.md)). **Do it before WP1.12 and WP1.13**, which change the same kernel and measure against the example Projects, which this package changes.
 - **Why:** WP1.14 notes. The same V3 focus accuracy for about 12× less work, or twice the accuracy for about 6.7× less at the new default of 10 cells per vacuum wavelength.
 - **Deliverables:**
@@ -715,6 +715,36 @@ Goal: a Project file can be loaded, Precomputed and played back in a minimal win
   - The GPU kernel matches the NumPy reference step, as now.
   - Line Source and Point Source amplitudes within the existing tolerances (SPEC §3.5).
   - Throughput at 2048² at least 0.9× the 5-point kernel's. Report the example Precompute times before and after.
+- **Notes:**
+  - **Built:**
+    - `scheme.py`: the weights (`LAPLACIAN_*_WEIGHT`), the symbol g(s) = s + s²/3 and its slope (`stencil_symbol`, `stencil_symbol_slope`), `reference_laplacian(field, reflective)` with the rule at reflective cells, and `discrete_energy` = Σ(Δu)²/C + Σ uⁿ(−L uⁿ⁻¹) through that same function. **`COURANT_NUMBER` changed meaning:** it is now ν = c₀Δt/dx = 0.95 √(3/8) = 0.5818. The 0.95 is `STABILITY_FRACTION`. `COURANT_SQUARED` = 0.33844.
+    - Kernel: `_laplacian` (9-point, ±2 neighbour dropped via `ti.select` on C at the ±1 neighbour) and `_next_value`. `_leapfrog_cell` is gone (see the throughput note).
+    - Sources: the lattice sum S = Σ g'(sᵢ) sin(kᵢdx) nᵢ, `grid_wavenumber` from the new relation, and `point_source_far_field_factor` re-derived for a general symbol. The diagonal now has a curvature term g''(s) sin²a; the derivation is in its docstring.
+    - `studies/sponge_layer_reflection.py`: pentadiagonal system along the Edge normal, 8 vacuum cells in front so the evanescent root (decays ×14 per cell) dies out. Check: without damping |r| = 1 to 10⁻¹⁵.
+    - Resolution warning below **6** cells per wavelength in the densest Material (**decided by the user 2026-12-21**, against 5). The warning text no longer says "too slowly": the fourth-order scheme is slightly fast in vacuum.
+    - Examples on 1024² at 10 cells/λ (same setups and sizes). Calibration Scene at 10 cells/λ with 50 nm cells (25 nm put λ = 250 nm outside N-BK7's range and raised an error), `CALIBRATION_VERSION` = 2. `bench_solver.py` and the throughput test at 10 cells/λ.
+  - **The rule seals exactly, not just below 10⁻⁶:** a ±2 link that survives joins two cells already joined through the transparent cell between them, so the 9-point stencil seals exactly what the 5-point one does. Tested on closed one-cell walls (a column, a wrapped diagonal) in NumPy and on the GPU: exactly 0 behind them after 400 steps. Also tested: L symmetric and negative definite with one-cell layers, largest eigenvalue ≤ 32/3 (so the Courant limit holds), energy conserved to 10⁻¹⁰ in NumPy.
+  - **Deviations:**
+    - **Sponge Layer: no re-tune needed.** At W = 4λ the optimum moved from ω to 0.95 ω and reflects 1% less (8.1 against 8.2·10⁻⁴ over 0–45°). σ_max = ω and W = 4λ stay. Exact |r| at 10 cells/λ: 5.3·10⁻⁴ (0°), 8.2·10⁻⁴ (45°), 2.5·10⁻³ (60°), 5% (70°), 33% (80°). It barely changes from 6 to 20 cells/λ. A Wave Packet at 0.5 ω reflects up to 8.8·10⁻³.
+    - **SPEC §8 keeps 12 G cell-updates/s**: the new kernel meets it (see below).
+    - V1: the discrete speed in glass is only 0.16% off the continuum at 10 cells/λ, and at most 0.19% at any practical resolution (time and space errors cancel). The fixed "> 2·10⁻³" check became "> 10⁻³, and the measurement is 100× closer to the discrete speed than to the continuous one". The measurement agrees to 2·10⁻⁷. Diagonal case now at 10 cells/λ (was 5).
+    - V3 runs at 9 cells per vacuum wavelength (6 in glass), V4 at 6, and the focused Gaussian Beam test at 6 (was 12). The Source amplitude tests gained 6 and 10 cells/λ. V5 gained two one-cell reflective plates (straight, 45°).
+    - `test_a_small_budget_on_a_long_run_warns_about_slow_seeking` asserted 2 Checkpoints. The new Δt makes the step count odd, which puts the second multiple of the interval one step past the end. It now accepts 1 or 2 (the test is about the seek warning).
+  - **Measured:**
+    - V1 at 10 cells/λ: discrete/continuous − 1 = +0.48% (axis, vacuum), +0.54% (diagonal), +0.16% (glass); measured/discrete − 1 ≤ 2·10⁻⁷.
+    - **V3 at 6 cells/λ in glass: peak −6.00% of f from the paraxial focus, 2.23% of f short of the exact-physics peak** (WP1.14 interpolated about 2.3%). Peak amplitude 6.21 A, the same as the 5-point scheme's 6.2 A: the Source normalization holds. Regression guard tightened to −3% … 0.
+    - V4 at 6 cells/λ: 5.9·10⁻⁴ at 0°, 8.7·10⁻⁴ at 45°. V5: drift 6·10⁻⁷.
+    - Line Source amplitude / A: within 10⁻⁴ at 6, 10 and 20 cells/λ and at every sub-cell offset; rotated (0°, 30°, 45°, 117°, 10 cells/λ) within 10⁻⁴. Point Source at 1, 2 and 3λ: 0.9915–1.0086 at 6 cells/λ, 0.9988–1.0012 at 10, ±10⁻⁴ at 20 (5-point at 12: ±1.3%). Focused Gaussian Beam at 6 cells/λ: peaks at 18.89λ and 27.86λ (exact diffraction 19.64λ and 29.02λ).
+    - **Throughput at 2048²**, `bench_solver.py`, old and new code alternated over two rounds: 12.6 and 13.25 G/s without Sources (old 13.6 and 13.2), 13.0 with Sources (old 13.3). That's **0.96–0.98×**. The throughput test measured 13.3 and 12.95. At 4096²: 11.4 against 12.1 (0.94×).
+    - **Example Precompute, warm** (`Simulation` with a measured calibration, the same script on both versions): Lens 1.93 → 0.60 s, double slit 2.00 → 0.65, prism 2.12 → 0.65, concave mirror 2.50 → 0.66. That's **3.1–3.8× faster, not the 6.7× in cell-updates**: at 1024² a step is bound by its launch (see WP1.12 below). Steps: 3,871 → 2,235 for the Lens.
+    - `bench_precompute.py`, estimate against measured warm Precompute (before → after): 1024² +34% → +35%, 2048² +3% → +6%, 4096² +12% → +25%. SPEC §4.2 updated.
+  - **Throughput pitfall, important for WP1.12/WP1.13:** the first version ran at 0.89×. Bisected in a microbenchmark: a cell's own loads and stores (`field[ix, iy]`, `previous_field`, `C`, `d`, `I`) done inside a `ti.func` that receives the loop indices as arguments cost **7%** (also with `ti.template()` arguments). Done in the kernel body on the loop indices, the kernel runs at full speed. Neighbour reads inside `_laplacian` are fine. Keep own-cell accesses in the kernel body. The rule itself costs 1–3%. A precomputed 1-byte mask of the dropped neighbours was no faster than reading C. Loading C only where the near u is exactly 0 (a branch) was 9–15% slower.
+  - **Full test suite:** 337 passed. Once, `test_the_viewer_plays_at_60_frames_per_second…` failed in a full run and passed alone and in two reruns: it is a wall-clock test, sensitive to load (like the throughput test, WP1.10 notes). The assertion that failed wasn't captured.
+  - **For WP1.12:**
+    - **At 1024² the stepping is launch-bound.** A step's GPU work is about 0.1 ms (1.2 M cells at 12.7 G/s), its launch about 0.16–0.2 ms, and a Precompute measured about 230 µs per step. "Several steps per launch" is now worth more than the active region. Repeat the Lens table at 1024² first.
+    - The active region grows two cells per step (reach 2), and the rule doesn't change that.
+    - The Precompute estimate is 35% optimistic at 1024²: the model takes the larger of launch time and GPU time, but measured ≈ 230 µs lies closer to their sum (254 µs) than to the larger (158 µs). Multi-step launches change this anyway, so re-fit the model there.
+  - **For M1 done:** the plano-convex example "also with its cell size halved to 2048² (20 cells/λ)" has not been played back since this package.
 
 **M1 done when:** all of WP1.1–WP1.15 are ticked, V1–V6 pass, and the plano-convex example plays back smoothly, also with its cell size halved to 2048² (20 cells/λ).
 

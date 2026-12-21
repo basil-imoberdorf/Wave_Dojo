@@ -19,7 +19,13 @@ from wave_dojo.model import (
     Source,
     WavePacket,
 )
-from wave_dojo.solver import Medium, discrete_angular_frequency, stable_time_step
+from wave_dojo.solver import (
+    COURANT_SQUARED,
+    Medium,
+    discrete_angular_frequency,
+    stable_time_step,
+    stencil_symbol_slope,
+)
 from wave_dojo.solver.sources import (
     PHASE_FIXED_POINT_STEPS,
     POINT_SOURCE_HANKEL,
@@ -142,9 +148,10 @@ def test_grid_wavenumber_inverts_the_dispersion_relation(angle, refractive_index
         wavenumber * math.cos(angle), wavenumber * math.sin(angle), CELL_SIZE, refractive_index
     )
     assert recovered == pytest.approx(ANGULAR_FREQUENCY, rel=1e-12)
-    # the grid is slow, so its wavenumber exceeds the continuum one by a little
+    # the fourth-order grid is nearly exact: its wavenumber is within 0.4% of the continuum's
+    # (12 cells per wavelength in vacuum, 8 in glass)
     continuum = refractive_index * ANGULAR_FREQUENCY / 299_792_458.0
-    assert 1.0 < wavenumber / continuum < 1.03  # 2.2% at 8 cells per wavelength in glass
+    assert wavenumber / continuum == pytest.approx(1.0, abs=4e-3)
 
 
 def test_grid_wavenumber_rejects_a_grid_too_coarse_for_the_frequency():
@@ -174,23 +181,27 @@ def test_point_source_strength_and_its_dependence_on_the_medium():
         far_field_factor = point_source_far_field_factor(
             ANGULAR_FREQUENCY, CELL_SIZE, refractive_index
         )
-        expected = (4 * 0.45125 / refractive_index**2 * 2.0) / (
+        expected = (4 * COURANT_SQUARED / refractive_index**2 * 2.0) / (
             far_field_factor * POINT_SOURCE_HANKEL
         )
         assert result.strength[0] == pytest.approx(expected, rel=1e-6)
 
 
 def test_point_source_far_field_factor_tends_to_one_and_bounds_the_anisotropy():
-    """Between the axis value √(k dx / sin(k_g dx)) and the diagonal one, both → 1 as dx → 0."""
+    """Between the axis value √(k dx / (g'(s) sin(k_g dx))) and the diagonal one, both → 1 as
+    dx → 0. The spread between them (the anisotropy) is ±0.08% at 10 cells per wavelength."""
     previous = math.inf
-    for cells_per_wavelength in (8, 12, 20, 40, 100):
+    for cells_per_wavelength in (8, 10, 12, 20, 40, 100):
         cell_size = WAVELENGTH / cells_per_wavelength  # [m]
         factor = point_source_far_field_factor(ANGULAR_FREQUENCY, cell_size, 1.0)
         axis_dx = grid_wavenumber(ANGULAR_FREQUENCY, 0.0, cell_size, 1.0) * cell_size
-        axis_factor = math.sqrt(2 * math.pi / cells_per_wavelength / math.sin(axis_dx))
+        slope = stencil_symbol_slope(math.sin(axis_dx / 2) ** 2)  # [-] g'(s)
+        axis_factor = math.sqrt(2 * math.pi / cells_per_wavelength / (slope * math.sin(axis_dx)))
         assert 1.0 < axis_factor < factor < previous
+        if cells_per_wavelength == 10:
+            assert factor / axis_factor - 1 < 1e-3
         previous = factor
-    assert factor == pytest.approx(1.0, abs=1e-3)
+    assert factor == pytest.approx(1.0, abs=1e-4)
 
 
 def test_sources_outside_the_visible_scene_or_in_reflective_cells_are_dropped():
@@ -228,7 +239,8 @@ def test_sources_outside_the_visible_scene_or_in_reflective_cells_are_dropped():
 
 
 def test_axis_aligned_line_on_cell_centres_fills_one_column_with_the_lattice_strength():
-    """A line along y through cell centres: W = 1/dx per cell, strength 2 C sin(k_grid dx) A."""
+    """A line along y through cell centres: W = 1/dx per cell, strength 2 C g'(s) sin(k_grid dx)
+    A, s = sin²(k_grid dx / 2)."""
     medium = uniform_medium()
     source = continuous_source(
         LineSource(length=20 * CELL_SIZE),
@@ -240,7 +252,13 @@ def test_axis_aligned_line_on_cell_centres_fills_one_column_with_the_lattice_str
     grid_k_dx = grid_wavenumber(ANGULAR_FREQUENCY, 0.0, CELL_SIZE, 1.0) * CELL_SIZE  # [-]
     interior = (result.cell_y > 23) & (result.cell_y < 40)
     np.testing.assert_allclose(
-        result.strength[interior], 2 * 0.45125 * math.sin(grid_k_dx) * 1.5, rtol=1e-9
+        result.strength[interior],
+        2
+        * COURANT_SQUARED
+        * stencil_symbol_slope(math.sin(grid_k_dx / 2) ** 2)
+        * math.sin(grid_k_dx)
+        * 1.5,
+        rtol=1e-9,
     )
 
 

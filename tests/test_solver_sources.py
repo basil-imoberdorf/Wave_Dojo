@@ -284,7 +284,8 @@ def test_more_sources_than_the_initial_capacity(taichi_gpu):
 # ============================================
 
 
-@pytest.mark.parametrize("cells_per_wavelength", [12, 20])
+# 6: the resolution warning threshold, 10: the default (SPEC §3.3)
+@pytest.mark.parametrize("cells_per_wavelength", [6, 10, 20])
 @pytest.mark.parametrize("offset_cells", [0.0, 0.25, 0.5])
 def test_line_source_emits_a_plane_wave_of_amplitude_a(
     taichi_gpu, cells_per_wavelength, offset_cells
@@ -316,8 +317,8 @@ def test_line_source_emits_a_plane_wave_of_amplitude_a(
 @pytest.mark.parametrize("angle_degrees", [0.0, 30.0, 45.0, 117.0])
 def test_rotated_line_source_emits_amplitude_a_in_its_centre_region(taichi_gpu, angle_degrees):
     """A long finite Line Source at any rotation: plane wave of amplitude A within 2% near its
-    centre, 3 wavelengths in front of it, 12 cells per wavelength."""
-    cell_size = WAVELENGTH / 12  # [m]
+    centre, 3 wavelengths in front of it, 10 cells per wavelength (the default)."""
+    cell_size = WAVELENGTH / 10  # [m]
     size = 50 * WAVELENGTH  # [m]
     pose = Pose(
         x=size / 2 + 0.123 * cell_size,
@@ -340,7 +341,7 @@ def test_rotated_line_source_emits_amplitude_a_in_its_centre_region(taichi_gpu, 
     np.testing.assert_allclose(amplitude, 1.0, atol=0.02)
 
 
-@pytest.mark.parametrize("cells_per_wavelength", [12, 20])
+@pytest.mark.parametrize("cells_per_wavelength", [6, 10, 20])
 def test_point_source_gives_amplitude_a_at_one_wavelength(taichi_gpu, cells_per_wavelength):
     """Amplitude A at r = λ within 5% (SPEC §3.5), and the 2D Green's function's |H₀(kr)| decay
     further out, read at cells whose exact distance is used."""
@@ -443,16 +444,17 @@ EXACT_PEAK_WAVELENGTHS = {20.0: 19.64, 30.0: 29.02}
 def test_focused_gaussian_beam_peaks_within_10_percent_of_the_focus_distance(
     taichi_gpu, focus_wavelengths
 ):
-    """w₀ = 8λ and 12 cells per wavelength (the resolution warning threshold, the worst case).
+    """w₀ = 8λ and 6 cells per wavelength (the resolution warning threshold, the worst case).
 
     The intensity peak is not at d even in exact physics: with Fresnel number w₀²/(λd) of 2–3
     a beam peaks short of its geometric focus (paraxial estimate d / (1 + (d/z_R)²) with
     z_R = π w₀²/λ). Exact 2D diffraction of the same aperture field puts the peak at 19.64λ and
-    29.02λ. The grid adds a second-order dispersion error (about 0.5λ and 0.9λ more here, a
-    third of that at 20 cells per wavelength). At d = 40λ the peak is 8.6% short, too near the
-    10% limit for a regression test.
+    29.02λ. The grid's dispersion shortens it further: 0.75λ and 1.16λ here (WP1.15), 0.12λ and
+    0.17λ at 12 cells per wavelength. The 5-point Laplacian gave 0.5λ and 0.9λ at 12. With the
+    5-point Laplacian at d = 40λ the peak was 8.6% short, too near the 10% limit for a
+    regression test.
     """
-    cell_size = WAVELENGTH / 12  # [m]
+    cell_size = WAVELENGTH / 6  # [m]
     waist = 8 * WAVELENGTH  # [m]
     focus = focus_wavelengths * WAVELENGTH  # [m]
     width = focus + 25 * WAVELENGTH  # [m]

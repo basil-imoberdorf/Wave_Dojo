@@ -12,8 +12,8 @@ absorbing stop. It rasterizes the Scene, then reports:
   Beam across 60% of the Scene's height and a Continuous Wave Point Source), and the time to
   load them (rasterize, upload, and the first call that compiles the kernel with Sources).
 
-SPEC §8 targets at least 12 G cell-updates/s at 2048². The bare stencil (bench_stencil.py)
-measured about 29.
+SPEC §8 targets at least 12 G cell-updates/s at 2048². The bare 5-point stencil
+(bench_stencil.py) measured about 29.
 
 Usage:
     uv run python benchmarks/bench_solver.py [--sizes 2048 4096] [--steps 1000] [--runs 5]
@@ -53,8 +53,8 @@ from wave_dojo.raster import grid_layout, rasterize
 from wave_dojo.solver import Medium, SolverState
 from wave_dojo.solver.taichi_solver import TaichiSolver, initialize_taichi
 
-CELLS_PER_WAVELENGTH = 20  # [-] vacuum, gives a Sponge Layer of 80 cells
-CELL_SIZE = 25e-9  # [m]
+CELLS_PER_WAVELENGTH = 10  # [-] vacuum, the default (SPEC §3.3), Sponge Layer of 40 cells
+CELL_SIZE = 50e-9  # [m]
 DESIGN_WAVELENGTH = CELLS_PER_WAVELENGTH * CELL_SIZE  # [m] 500 nm
 
 

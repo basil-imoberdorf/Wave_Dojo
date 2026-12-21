@@ -31,7 +31,7 @@ from wave_dojo.solver import stable_time_step
 
 DEFAULT_CHECKPOINT_BUDGET_SHARE = 0.25  # [-] share of system RAM (SPEC §4.1)
 SEEK_TIME_LIMIT = 0.5  # [s] longest acceptable seek (SPEC §4.1, §8)
-MINIMUM_CELLS_PER_WAVELENGTH = 12.0  # [-] below this the Scene warns (SPEC §3.3)
+MINIMUM_CELLS_PER_WAVELENGTH = 6.0  # [-] below this the Scene warns (SPEC §3.3, ADR 0005)
 TAICHI_ALLOCATION_BLOCK = 32 * 2**20  # [byte] Taichi 1.7.4 allocates GPU memory in these blocks
 # The shortest worthwhile Checkpoint interval: the recompute between two Checkpoints should take
 # CHECKPOINT_SAVE_SHARE⁻¹ = 10 times as long as saving one (so saving costs at most about 10% of
@@ -180,8 +180,8 @@ def estimate_precompute(
     if resolution < MINIMUM_CELLS_PER_WAVELENGTH:
         warnings.append(
             f"Only {resolution:.1f} cells per wavelength in the densest Material (at least "
-            f"{MINIMUM_CELLS_PER_WAVELENGTH:.0f} recommended). Waves will travel too slowly and "
-            "Pulses will spread out. Use a smaller cell size."
+            f"{MINIMUM_CELLS_PER_WAVELENGTH:.0f} recommended). Waves will travel at the wrong "
+            "speed, Lenses will focus short and Pulses will spread out. Use a smaller cell size."
         )
     if plan.memory > RAM_WARNING_SHARE * total_memory:
         warnings.append(

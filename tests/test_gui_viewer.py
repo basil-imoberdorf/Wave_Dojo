@@ -134,7 +134,7 @@ def test_the_command_line_reports_a_missing_file(capsys):
 
 @pytest.mark.performance
 def test_the_viewer_plays_at_60_frames_per_second_scrubs_within_half_a_second_and_never_freezes():
-    """WP1.10 acceptance on the plano-convex Lens example (2048² visible), offscreen."""
+    """WP1.10 acceptance on the plano-convex Lens example (1024² visible), offscreen."""
     completed = subprocess.run(
         [sys.executable, str(SCENARIOS), "--offscreen", "--play-seconds", "3"],
         capture_output=True,

@@ -103,16 +103,15 @@ def gaussian_state(medium: Medium, centre_cells, width_cells, shift_cells=0.0) -
         pytest.param(200, 4, 20, 0, 1.0, id="along x, vacuum"),
         pytest.param(4, 200, 0, 20, 1.0, id="along y, vacuum"),
         pytest.param(200, 4, 20, 0, 1.5, id="along x, glass"),
-        # near the diagonal the scheme is almost dispersion-free at Courant 0.95 (0.08% slow at
-        # 10 cells per wavelength), so use 5 cells per wavelength to see the discrete speed
-        pytest.param(100, 100, 14, 14, 1.0, id="diagonal, vacuum"),
+        pytest.param(100, 100, 7, 7, 1.0, id="diagonal, vacuum"),
     ],
 )
 def test_v1_plane_wave_travels_at_the_discrete_phase_velocity(
     taichi_gpu, cells_x, cells_y, modes_x, modes_y, refractive_index
 ):
     """A plane wave on a periodic grid, started with the *continuous* speed c₀/n, must travel at
-    the scheme's own discrete phase velocity within 0.1% (SPEC §7 V1)."""
+    the scheme's own discrete phase velocity within 0.1% (SPEC §7 V1). 10 cells per vacuum
+    wavelength, the default resolution."""
     shape = (cells_x, cells_y)
     medium = Medium(
         coefficient=np.full(shape, 1 / refractive_index**2),
@@ -159,8 +158,12 @@ def test_v1_plane_wave_travels_at_the_discrete_phase_velocity(
         f"V1: measured/discrete - 1 = {measured_velocity / discrete_velocity - 1:+.1e}, "
         f"discrete/continuous - 1 = {discrete_velocity / continuous_velocity - 1:+.1e}"
     )
-    # the test can tell the discrete speed from the continuous one
-    assert abs(discrete_velocity / continuous_velocity - 1) > 2e-3
+    # the test can tell the discrete speed from the continuous one. The fourth-order scheme is
+    # close to the continuum (+0.16% in glass at 10 cells per vacuum wavelength, where its time
+    # and space errors nearly cancel), but the measurement is good to about 2e-7
+    discrete_error = abs(discrete_velocity / continuous_velocity - 1)  # [-]
+    assert discrete_error > 1e-3
+    assert abs(measured_velocity / discrete_velocity - 1) < 0.01 * discrete_error
     assert measured_velocity == pytest.approx(discrete_velocity, rel=1e-3)
 
 
@@ -297,6 +300,7 @@ def test_v2_gaussian_beam_refracts_at_snells_angle(taichi_gpu):
 # Exact 2D physics puts the intensity peak of the V3 Lens 3.77% of f short of the paraxial focus
 # (spherical aberration and the diffraction focal shift; studies/lens_focus_reference.py)
 V3_CONTINUUM_PEAK_ERROR = -0.0377  # [-] (peak − paraxial focus) / f
+V3_CELLS_PER_WAVELENGTH_IN_GLASS = 6.0  # [-] the resolution warning threshold (SPEC §3.3)
 
 
 def thick_lens_focus(
@@ -319,20 +323,21 @@ def test_v3_plano_convex_lens_focuses_within_10_percent_of_the_thick_lens_focal_
     on the axis lies within 10% of f from the thick-lens focus (SPEC §7 V3).
 
     Half aperture a = 40λ and f = 160λ: Fresnel number a²/(λf) = 10, numerical aperture 0.25.
-    18 cells per vacuum wavelength, which is 12 in the glass: the resolution warning threshold,
+    9 cells per vacuum wavelength, which is 6 in the glass: the resolution warning threshold,
     the worst case a user is allowed without a warning. The Line Source is as long as the
     aperture, so no light passes beside the Lens. |U|² is the steady-state intensity (the
     Intensity view's moving average of u² tends to |U|²/2), fitted over two Periods.
 
-    Measured peak against the paraxial focus, in % of f (WP1.9 notes):
+    Measured peak against the paraxial focus, in % of f:
     - exact 2D physics: −3.77 (marginal rays −7.80),
-    - simulated at 18, 24 and 30 cells per wavelength: −7.59, −6.02 and −5.28. That converges
-      as 1/resolution² to −3.98, so the solver reproduces the physics and the rest is the
-      scheme's second-order dispersion, which makes the glass look slightly denser.
+    - fourth-order scheme at 9 cells per wavelength: −6.00, so 2.23% of f short of the exact
+      peak (WP1.15 notes). The grid makes the glass look slightly denser. WP1.14 converged it to
+      the same −0.2% residual as the 5-point scheme, which needed 18 cells per wavelength for
+      −7.59 (WP1.9 notes).
     """
     wavelength = 1e-6  # [m]
-    cell_size = wavelength / 18  # [m]
     refractive_index = 1.5  # [-]
+    cell_size = wavelength / (V3_CELLS_PER_WAVELENGTH_IN_GLASS * refractive_index)  # [m]
     half_aperture = 40 * wavelength  # [m]
     fresnel_number = 10.0  # [-]
     focal_length = half_aperture**2 / (fresnel_number * wavelength)  # [m] 160 λ
@@ -410,10 +415,10 @@ def test_v3_plano_convex_lens_focuses_within_10_percent_of_the_thick_lens_focal_
         f"amplitude {math.sqrt(intensity.max()):.2f} A"
     )
     assert abs(peak_error) < 0.10
-    # regression guard: the grid shortens the focus by its dispersion (3.8% of f here), it
+    # regression guard: the grid shortens the focus by its dispersion (2.2% of f here), it
     # never lengthens it
-    assert -0.05 < peak_error - V3_CONTINUUM_PEAK_ERROR < 0.0
-    assert intensity.max() > 25  # it really focuses: about 6 A on the axis
+    assert -0.03 < peak_error - V3_CONTINUUM_PEAK_ERROR < 0.0
+    assert intensity.max() > 25  # it really focuses: about 6.2 A on the axis
 
 
 # ============================================
@@ -491,7 +496,7 @@ def pulse_reflection(
         # the Pulse peaks 8 Periods after its start, then reaches the Edge; stop 20 Periods
         # later, well before the reference's right Edge (2 × 24 λ further) can answer
         end_time = (8 + V4_PERIODS_TO_THE_EDGE + 20) * period  # [s]
-        steps_per_sample = 2  # about 9 samples per Period at 12 cells per wavelength
+        steps_per_sample = 1  # 10.3 samples per Period at 6 cells per wavelength
         incident = 0.0  # [u]
         reflected = 0.0  # [u]
         while test.time < end_time:
@@ -510,12 +515,13 @@ def pulse_reflection(
     [pytest.param(0.0, 0.02, id="normal incidence"), pytest.param(45.0, 0.05, id="45 degrees")],
 )
 def test_v4_sponge_layer_reflects_less_than_the_limit(taichi_gpu, angle_degrees, limit):
-    """SPEC §7 V4 with the default σ_max = ω, at 12 cells per wavelength (the resolution warning
-    threshold). The exact discrete reflection coefficient at the Design Wavelength (frequency
-    domain, ``studies/sponge_layer_reflection.py``) is 2.6e-4 at 0° and 8.0e-4 at 45°, almost
-    independent of the resolution. The beam spreads by a few degrees around its axis.
+    """SPEC §7 V4 with the default σ_max = ω, at 6 cells per wavelength (the resolution warning
+    threshold, SPEC §3.3). The exact discrete reflection coefficient at the Design Wavelength
+    (frequency domain, ``studies/sponge_layer_reflection.py``) is 7.9e-4 at 0° and 8.8e-4 at
+    45° there (5.3e-4 and 8.2e-4 at 10 cells per wavelength). The beam spreads by a few degrees
+    around its axis.
     """
-    reflection = pulse_reflection(math.radians(angle_degrees), cells_per_wavelength=12)
+    reflection = pulse_reflection(math.radians(angle_degrees), cells_per_wavelength=6)
     print(f"V4 at {angle_degrees:.0f}°: reflected amplitude {reflection:.2e} of the incident")
     assert reflection < limit
     assert reflection < 2e-3  # regression guard: the layer works far better than V4 requires
@@ -527,17 +533,37 @@ def test_v4_sponge_layer_reflects_less_than_the_limit(taichi_gpu, angle_degrees,
 
 
 def test_v5_discrete_energy_drifts_less_than_1e_3_over_10000_steps(taichi_gpu):
-    """Closed reflective box with a Lens, a mirror, a glass block and a reflective circle, no
-    damping: the scheme's discrete energy stays within 10⁻³ (SPEC §7 V5)."""
+    """Closed reflective box with a Lens, a mirror, a glass block, a reflective circle and two
+    reflective plates one cell thick (along y, and at 45° as a staircase), where the stencil
+    leaves out ±2 neighbours (SPEC §3.3), no damping: the scheme's discrete energy stays within
+    10⁻³ (SPEC §7 V5)."""
     reflector = BasicShape(
         pose=Pose(x=60 * CELL_SIZE, y=180 * CELL_SIZE),
         geometry=Circle(radius=12 * CELL_SIZE),
         material=ReflectiveMaterial(),
     )
-    scene = lens_scene(256, 256, Edges.uniform(EdgeKind.REFLECTIVE), [reflector])
+    straight_plate = BasicShape(
+        pose=Pose(x=20.5 * CELL_SIZE, y=200 * CELL_SIZE),  # covers exactly one column
+        geometry=Rectangle(width=CELL_SIZE, height=60 * CELL_SIZE),
+        material=ReflectiveMaterial(),
+    )
+    diagonal_plate = BasicShape(
+        pose=Pose(x=120 * CELL_SIZE, y=60 * CELL_SIZE, angle=math.pi / 4),
+        geometry=Rectangle(width=CELL_SIZE, height=60 * CELL_SIZE),
+        material=ReflectiveMaterial(),
+    )
+    scene = lens_scene(
+        256,
+        256,
+        Edges.uniform(EdgeKind.REFLECTIVE),
+        [reflector, straight_plate, diagonal_plate],
+    )
     rasterized = rasterize(scene)
     assert not rasterized.damping.any()
     medium = Medium.from_rasterized(rasterized, DESIGN_WAVELENGTH)
+    reflective = medium.reflective_mask
+    thin_along_x = reflective & ~np.roll(reflective, 1, axis=0) & ~np.roll(reflective, -1, axis=0)
+    assert thin_along_x.sum() > 100  # the rule at reflective cells is exercised
     state = gaussian_state(medium, centre_cells=(40, 128), width_cells=3.0, shift_cells=0.5)
     step_coefficient = medium.step_coefficient()
 
