@@ -285,13 +285,56 @@ Goal: a Project file can be loaded, Precomputed and played back in a minimal win
   - Tests: 56 new (244 in total), in `test_sources.py` (host), `test_solver_sources.py` (GPU) and V2 in `test_solver_validation.py`. The suite takes about 70 s, up from 20 s: the amplitude, focus and V2 tests propagate waves over 10–65 Periods.
 
 ### WP1.7: Edges and Sponge Layer tuning
-- [ ] **Status**
+- [x] **Status**: done 2026-12-21
 - **Depends on:** WP1.5, WP1.6
 - **Deliverables:**
   - the absorbing-Edge damping profile
   - σ_max tuned and documented
   - a short note in `SPEC.md` §3.4 with the chosen value and the reflection measured
 - **Acceptance:** V4 (reflection < 2% at normal incidence, < 5% at 45°) passes for Pulses at the Design Wavelength.
+- **Notes:**
+  - **Result: σ_max = ω stays** (`SPONGE_DAMPING_MAX_PER_ANGULAR_FREQUENCY = 1.0` in `raster/layout.py`, no longer provisional). The profile σ_max (d/W)² with W = 4λ from WP1.4 is unchanged, so no code path changed. Only the documentation and the new test did. SPEC §3.4 now gives the value and the measured reflection.
+  - **Method, two independent measurements:**
+    - `studies/sponge_layer_reflection.py` (new folder, host only, about 6 s): the exact reflection coefficient of the *discrete* damped leapfrog, solved in the frequency domain as a tridiagonal system along the Edge normal for each k_y. It sweeps σ_max/ω, angle, frequency, resolution, n at the Edge and W.
+    - V4 in `tests/test_solver_validation.py`: a collimated Pulse Gaussian Beam (w₀ = 4λ) hits the right Edge. The reflection is u_test − u_reference, where the reference Scene is 24λ wider, so the other Edges cancel exactly. `pulse_reflection()` takes an optional `sponge_damping_max`.
+  - **Why ω:** two reflections compete. The wave that returns from the layer's reflective outer row is damped by exp(−σ_max W/(3c cos θ)), which falls as σ_max rises. The gradient reflection, roughly (σ_max/ω)/(8 (kW)² cos⁴θ), rises with it. Worst case over 0–45° (frequency domain, 16 cells per wavelength):
+
+    | σ_max/ω | 0.7 | 0.8 | 0.9 | 0.95 | 1.0 | 1.25 | 1.5 | 2.0 |
+    |---|---|---|---|---|---|---|---|---|
+    | max \|r\| over 0–45° | 3.5e-3 | 1.6e-3 | 8.0e-4 | 7.7e-4 | 8.0e-4 | 9.8e-4 | 1.2e-3 | 1.6e-3 |
+    | \|r\| at 70° | 2.8% | 3.5% | 4.3% | – | 5.0% | 6.7% | 8.3% | 11% |
+
+    The optimum 0.95 is only 4% better than 1.0. Below 0.9 the normal-incidence reflection climbs steeply (exponential term). Above it, grazing angles and low frequencies get worse (linear term). So 1.0 sits on the safe side.
+  - **Measured (time domain against frequency domain, 12 cells per wavelength):**
+
+    | Case | Pulse Gaussian Beam (time domain) | Discrete r (frequency domain) |
+    |---|---|---|
+    | 0°, σ_max = ω (V4) | 3.43e-4 | 2.60e-4 |
+    | 45°, σ_max = ω (V4) | 8.64e-4 | 8.04e-4 |
+    | 60°, σ_max = ω | 3.5e-3 | 2.5e-3 |
+    | 70°, σ_max = ω | 6.3e-2 | 4.9e-2 |
+    | 0° / 45°, σ_max = 0.5ω | 1.61e-2 / 3.97e-3 | 1.68e-2 / 4.42e-3 |
+    | 0° / 45°, σ_max = 2ω | 4.16e-4 / 1.71e-3 | 3.98e-4 / 1.63e-3 |
+
+    The beam's angular spread (±4.6° at w₀ = 4λ) explains the excess at 0° (r is at its minimum there) and at steep angles (r rises steeply). The time-domain value has converged in resolution: 3.433e-4, 3.456e-4 and 3.433e-4 at 12, 16 and 20 cells per wavelength. **V4 passes by a factor of 58 (0°) and 58 (45°).** The test also guards against regressions with a limit of 2e-3.
+  - **Other findings** (frequency domain, σ_max = ω):
+    - The result depends only on σ_max/ω, W/λ, θ and n. The resolution changes it by at most 15% between 12 and 40 cells per wavelength.
+    - Glass (n = 1.5) at the Edge reflects less: 8e-5 at 0°, 1.4e-3 at 60°, 0.8% at 70°.
+    - A Wave Packet is broadband. Its low frequencies reflect more: up to 8.8e-3 at 0.5ω, 2.3e-3 at 0.7ω (0–45°).
+  - **Warning: grazing incidence.** 5% at 70°, 33% at 80°. This is the sponge's nature, not a tuning flaw: σ_max cannot fix it (0.25ω would give 0.7% at 70° but 13% at 0°). **The layer width is the lever** (σ_max retuned for each W):
+
+    | W | σ_max/ω | max over 0–45° | 60° | 70° | 80° |
+    |---|---|---|---|---|---|
+    | 3λ | 1.10 | 1.7e-3 | 7.9e-3 | 11% | 41% |
+    | 4λ (current) | 0.95 | 7.7e-4 | 2.5e-3 | 4.6% | 33% |
+    | 6λ | 0.70 | 2.6e-4 | 9.7e-4 | 0.23% | 20% |
+    | 8λ | 0.60 | 1.2e-4 | 4.7e-4 | 0.22% | 12% |
+
+    W = 6λ would cost 50% more padding cells, for example 2208² → 2288² at 2048² visible and 20 cells per wavelength (+7% cells). It needs a SPEC §3.4 change, so it is left as an open question in SPEC §9 for the user to decide. **Where it shows:** a Source close to an absorbing Edge, or a wide beam running along one, sends part of its wave in at grazing angles.
+  - **For WP1.9:** Scenes and Projects can rely on absorbing Edges for anything that hits them at less than about 60°.
+  - **For WP1.10 and the in-app help (M2):** with a high Gain, grazing reflections from absorbing Edges become visible. Say so in the help text.
+  - **For WP1.6's tests:** σ_max did not change, so the V2, focus and point-amplitude tests are unaffected. They were re-run and pass.
+  - Tests: 2 new (246 in total). Each V4 case takes about 10 s (two solvers of 0.45 M and 0.65 M cells, about 860 steps, a full `get_state` every 2 steps). The suite takes about 80 s.
 
 ### WP1.8: Precompute, Checkpoints and estimates
 - [ ] **Status**

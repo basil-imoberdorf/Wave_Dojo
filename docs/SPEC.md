@@ -72,7 +72,15 @@ The **Material Library** holds named transparent Materials with Sellmeier coeffi
 
 - **Periodic** is set per axis (x and/or y). Both Edges of a periodic axis connect to each other.
 - On a non-periodic axis, each Edge is **reflective** (u = 0 on the outermost row of cells) or **absorbing**.
-- An absorbing Edge gets a **Sponge Layer** outside the visible Scene: a damping profile σ(d) = σ_max (d / W)², where d is the distance from the cell centre to the visible Scene (in a corner, d² is the sum of the squared depths along x and y) and the width W is 4 vacuum Design Wavelengths, rounded up to whole cells. σ_max is tuned once in M1 to meet the reflection criterion in §7. Material values at the Edge are copied outward into the layer, so an element touching the Edge doesn't end abruptly in vacuum.
+- An absorbing Edge gets a **Sponge Layer** outside the visible Scene: a damping profile σ(d) = σ_max (d / W)², where d is the distance from the cell centre to the visible Scene (in a corner, d² is the sum of the squared depths along x and y) and the width W is 4 vacuum Design Wavelengths, rounded up to whole cells. Material values at the Edge are copied outward into the layer, so an element touching the Edge doesn't end abruptly in vacuum.
+- **σ_max = ω** (the Design Wavelength's angular frequency), tuned in WP1.7 with `studies/sponge_layer_reflection.py`. Two reflections compete: the wave that crosses the layer and returns from its reflective outer row (weaker as σ_max rises), and the reflection from the damping gradient itself (stronger as σ_max rises). σ_max = ω minimizes the worst case over 0–45°. Reflected amplitude at the Design Wavelength, independent of the resolution:
+
+  | Angle of incidence | 0° | 45° | 60° | 70° | 80° |
+  |---|---|---|---|---|---|
+  | Exact discrete reflection coefficient | 2.6·10⁻⁴ | 8·10⁻⁴ | 2.5·10⁻³ | 5% | 33% |
+  | Pulse Gaussian Beam, measured (V4) | 3.4·10⁻⁴ | 8.6·10⁻⁴ | 3.5·10⁻³ | 6% | – |
+
+  §7 V4 allows 2% and 5%. **Grazing incidence is the weak spot** of any sponge: a wave running nearly parallel to an absorbing Edge is partly reflected (the in-app help should say so). A broadband Wave Packet also carries other frequencies, which reflect more: up to 9·10⁻³ at half the design frequency (0–45°). Glass at the Edge reflects less than vacuum.
 - The Sponge Layer is hidden in the views and counts toward the memory estimate.
 - **Grid edges:** the outermost row of cells on every non-periodic axis is reflective: at a reflective Edge it is the Edge itself, and at an absorbing Edge it is the outer end of the Sponge Layer. These rows are part of the reflective mask, so the solver can wrap every neighbour index periodically and needs no boundary branches. A reflective Edge row continues into a neighbouring Sponge Layer, because Edge values are copied outward like Material values.
 
@@ -251,6 +259,7 @@ These automated tests must pass before M1 is complete. Scenes are built in code,
 Decide these when they become relevant, not before:
 
 - **One-direction Line Sources.** A soft Line Source also emits backwards, toward the setup's rear. A total-field/scattered-field style injection would emit forward only. Revisit after M1 shows whether the backward wave is a nuisance.
+- **Sponge Layer at grazing incidence.** With W = 4λ the reflection is 5% at 70° and 33% at 80° (§3.4). A wider layer helps most: W = 6λ with σ_max = 0.7ω reflects 0.2% at 70° and 20% at 80°, for 50% more padding cells. A PML would remove the problem but is a deliberate omission (ADR 0003). Revisit if reflections from Edges are visible in practice.
 - **Absorbing Optical Elements.** A sharp jump in σ partly reflects waves. Consider an optional internal ramp if this looks wrong.
 - **Lateral offset (decenter) on an Optical Axis.** Currently not supported. Every attached element sits exactly on the axis.
 - **slanCM licence.** Check before publishing the code, and credit the source.

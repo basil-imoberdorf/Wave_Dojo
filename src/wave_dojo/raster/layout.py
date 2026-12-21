@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from wave_dojo.model import SPEED_OF_LIGHT, EdgeKind, Scene
 
 SPONGE_WIDTH_IN_WAVELENGTHS = 4.0  # [-] Sponge Layer width W in vacuum Design Wavelengths
-SPONGE_DAMPING_MAX_PER_ANGULAR_FREQUENCY = 1.0  # [-] σ_max / ω. Provisional, tuned in WP1.7
+SPONGE_DAMPING_MAX_PER_ANGULAR_FREQUENCY = 1.0  # [-] σ_max / ω, tuned in WP1.7 (SPEC §3.4)
 GPU_FIELDS_PER_CELL = 5  # u^n, u^(n−1), I, c², σ (SPEC §4.2)
 BYTES_PER_FLOAT32 = 4  # [byte]
 
@@ -25,9 +25,13 @@ _ROUNDING_TOLERANCE = 1e-9  # [-] relative, so 2048.0000000001 cells count as 20
 def default_sponge_damping_max(design_wavelength: float) -> float:
     """Peak damping σ_max [1/s] of the Sponge Layer for a Design Wavelength [m].
 
-    Provisional: σ_max = ω. With σ(d) = σ_max (d/W)², a wave that crosses the layer and comes back
-    is damped by exp(−σ_max W / (3 c₀)), about 2e-4 for W = 4 λ. Reflection from the damping
-    gradient itself is not accounted for. WP1.7 tunes this value against SPEC §7 V4.
+    σ_max = ω, tuned in WP1.7 (``studies/sponge_layer_reflection.py``). Two reflections compete:
+    the wave that crosses the layer, hits its reflective outer row and comes back is damped by
+    exp(−σ_max W / (3 c cos θ)), about 2e-4 at normal incidence for W = 4 λ, and falls as σ_max
+    rises. The damping gradient itself reflects about (σ_max/ω) / (8 (kW)² cos⁴θ), which rises
+    with σ_max. σ_max = ω lies at the minimum of the worst case over 0–45°: the reflected
+    amplitude is 2.6e-4 at 0° and 8e-4 at 45° (SPEC §7 V4 allows 2% and 5%), independent of the
+    resolution. It grows steeply at grazing incidence: 2.5e-3 at 60°, 5% at 70°, 33% at 80°.
     """
     angular_frequency = 2.0 * math.pi * SPEED_OF_LIGHT / design_wavelength  # [rad/s]
     return SPONGE_DAMPING_MAX_PER_ANGULAR_FREQUENCY * angular_frequency

@@ -1,5 +1,5 @@
-"""Validation tests V1 (plane-wave speed), V2 (Snell's law), V5 (energy) and V6 (determinism),
-SPEC §7 (WP1.5, V2 in WP1.6)."""
+"""Validation tests V1 (plane-wave speed), V2 (Snell's law), V4 (Sponge Layer), V5 (energy) and
+V6 (determinism), SPEC §7 (WP1.5, V2 in WP1.6, V4 in WP1.7)."""
 
 import math
 
@@ -19,6 +19,7 @@ from wave_dojo.model import (
     GaussianBeam,
     Lens,
     Pose,
+    Pulse,
     Rectangle,
     ReflectiveMaterial,
     Scene,
@@ -286,6 +287,111 @@ def test_v2_gaussian_beam_refracts_at_snells_angle(taichi_gpu):
     assert math.degrees(incident_wavevector) == pytest.approx(30.0, abs=0.5)
     assert math.degrees(refracted_wavevector) == pytest.approx(expected, abs=1.0)
     assert math.degrees(refracted_energy) == pytest.approx(expected, abs=1.0)
+
+
+# ============================================
+# V4: Sponge Layer
+# ============================================
+
+V4_PERIODS_TO_THE_EDGE = 20.0  # [-] path of the beam axis from the Source to the right Edge
+V4_EXTENSION_WAVELENGTHS = 24.0  # [-] the reference Scene is this much wider
+
+
+def pulse_reflection(
+    angle: float,
+    cells_per_wavelength: float,
+    waist_wavelengths: float = 4.0,
+    sponge_damping_max: float | None = None,
+) -> float:
+    """Reflected amplitude of a Pulse at the absorbing right Edge, relative to the incident one.
+
+    A collimated Gaussian Beam Pulse (default width, 2 Periods) hits the right Edge at ``angle``
+    [rad] from its normal. Every Edge is absorbing. A reference Scene is the same but
+    V4_EXTENSION_WAVELENGTHS wider, so its right Edge is out of reach while we measure: until
+    something comes back from there, u_test − u_reference in the test's visible Scene is exactly
+    what the test's right Edge reflected. The other Edges act the same in both runs and cancel.
+
+    Returns max |u_test − u_reference| over the visible Scene and time, divided by the incident
+    max |u_reference| within 2 λ of the right Edge. ``sponge_damping_max`` [1/s]: None uses the
+    default σ_max.
+    """
+    cell_size = DESIGN_WAVELENGTH / cells_per_wavelength  # [m]
+    size = 48 * DESIGN_WAVELENGTH  # [m] visible width and height of the test Scene
+    distance = V4_PERIODS_TO_THE_EDGE * DESIGN_WAVELENGTH  # [m] along the beam axis
+    source = Source(
+        pose=Pose(
+            x=size - distance * math.cos(angle),
+            y=size / 2 - distance * math.sin(angle) / 2,  # the beam hits the Edge above centre
+            angle=angle,
+        ),
+        amplitude=1.0,
+        shape=GaussianBeam(waist=waist_wavelengths * DESIGN_WAVELENGTH),
+        time_signal=Pulse.with_default_width(DESIGN_WAVELENGTH),
+    )
+    absorbing = Edges.uniform(EdgeKind.ABSORBING)
+
+    def solver_for(width: float) -> TaichiSolver:
+        scene = Scene(
+            width=width,
+            height=size,
+            cell_size=cell_size,
+            design_wavelength=DESIGN_WAVELENGTH,
+            edges=absorbing,
+            sources=(source,),
+        )
+        rasterized = rasterize(scene, sponge_damping_max)
+        solver = TaichiSolver(Medium.from_rasterized(rasterized, DESIGN_WAVELENGTH))
+        solver.load_sources(scene.sources, DESIGN_WAVELENGTH)
+        return solver
+
+    extended_width = size + V4_EXTENSION_WAVELENGTHS * DESIGN_WAVELENGTH  # [m]
+    with solver_for(size) as test, solver_for(extended_width) as reference:
+        # the left and bottom Sponge Layers are as wide in both grids, so the test's visible
+        # cells have the same indices in both
+        visible_cells = round(size / cell_size)  # [-] each way
+        sponge_cells = round(-test.medium.origin[0] / cell_size)  # [-]
+        visible = (
+            slice(sponge_cells, sponge_cells + visible_cells),
+            slice(sponge_cells, sponge_cells + visible_cells),
+        )
+        near_edge = (
+            slice(sponge_cells + visible_cells - round(2 * cells_per_wavelength), visible[0].stop),
+            visible[1],
+        )
+        assert test.medium.origin == reference.medium.origin
+
+        period = DESIGN_WAVELENGTH / SPEED_OF_LIGHT  # [s]
+        # the Pulse peaks 8 Periods after its start, then reaches the Edge; stop 20 Periods
+        # later, well before the reference's right Edge (2 × 24 λ further) can answer
+        end_time = (8 + V4_PERIODS_TO_THE_EDGE + 20) * period  # [s]
+        steps_per_sample = 2  # about 9 samples per Period at 12 cells per wavelength
+        incident = 0.0  # [u]
+        reflected = 0.0  # [u]
+        while test.time < end_time:
+            test.step(steps_per_sample)
+            reference.step(steps_per_sample)
+            test_field = test.get_state().field
+            reference_field = reference.get_state().field
+            difference = test_field[visible] - reference_field[visible]  # [u]
+            reflected = max(reflected, float(np.abs(difference).max()))
+            incident = max(incident, float(np.abs(reference_field[near_edge]).max()))
+    return reflected / incident
+
+
+@pytest.mark.parametrize(
+    ("angle_degrees", "limit"),
+    [pytest.param(0.0, 0.02, id="normal incidence"), pytest.param(45.0, 0.05, id="45 degrees")],
+)
+def test_v4_sponge_layer_reflects_less_than_the_limit(taichi_gpu, angle_degrees, limit):
+    """SPEC §7 V4 with the default σ_max = ω, at 12 cells per wavelength (the resolution warning
+    threshold). The exact discrete reflection coefficient at the Design Wavelength (frequency
+    domain, ``studies/sponge_layer_reflection.py``) is 2.6e-4 at 0° and 8.0e-4 at 45°, almost
+    independent of the resolution. The beam spreads by a few degrees around its axis.
+    """
+    reflection = pulse_reflection(math.radians(angle_degrees), cells_per_wavelength=12)
+    print(f"V4 at {angle_degrees:.0f}°: reflected amplitude {reflection:.2e} of the incident")
+    assert reflection < limit
+    assert reflection < 2e-3  # regression guard: the layer works far better than V4 requires
 
 
 # ============================================
