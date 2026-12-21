@@ -8,7 +8,7 @@ solver can be reimplemented (CuPy, Warp) behind the same interface.
 - ``SolverState``: the complete solver state u^n, u^(n−1), I^n and the step number n. A
   Checkpoint stores exactly this.
 - ``Solver``: allocate and load a Medium, load Sources, get and set the state, step, wait for
-  queued work, and sample along a line. ``render`` follows in WP1.10.
+  queued work, sample along a line, and render a Frame (``rendering.py``).
 """
 
 from abc import ABC, abstractmethod
@@ -21,6 +21,7 @@ import numpy as np
 
 from wave_dojo.model import Source
 from wave_dojo.raster import RasterizedScene
+from wave_dojo.solver.rendering import RenderGeometry, ViewRectangle, render_geometry
 from wave_dojo.solver.scheme import (
     COURANT_SQUARED,
     intensity_time_constant,
@@ -280,6 +281,36 @@ class Solver(ABC):
         centres and the grid edge the nearest centre's value is used. Points outside the grid
         raise ValueError.
         """
+
+    @abstractmethod
+    def render(
+        self,
+        view: ViewRectangle,
+        output_size: tuple[int, int],
+        quantity: Quantity,
+        colormap: np.ndarray,
+        value_range: tuple[float, float],
+    ) -> np.ndarray:
+        """An RGBA image of u or I over a rectangle of the Scene (SPEC §4), computed where the
+        field lives so that only the screen-sized image crosses to the host.
+
+        Args:
+            view: (x_min, y_min, x_max, y_max) [m] in Scene coordinates.
+            output_size: (width, height) [px].
+            quantity: u [u] or I [u²].
+            colormap: (N, 4) uint8 RGBA table, entry 0 for low and entry N − 1 for high.
+            value_range: (low, high) in the quantity's unit; values beyond are clamped.
+
+        Returns: (height, width, 4) uint8, row 0 at the bottom of the view. Pixels outside the
+        visible Scene are transparent. The algorithm is in ``rendering.py``.
+        """
+
+    def render_geometry(self, view: ViewRectangle, output_size: tuple[int, int]) -> RenderGeometry:
+        """Where the pixels of a render lie on this solver's grid (``rendering.py``)."""
+        medium = self.medium
+        return render_geometry(
+            view, output_size, medium.shape, medium.cell_size, medium.origin, medium.visible_size
+        )
 
     @abstractmethod
     def close(self) -> None:

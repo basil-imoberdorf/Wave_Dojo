@@ -31,6 +31,9 @@ oscillation phase is counted in exact unsigned 32-bit fixed point (2π / 2^32 un
 float64 on the host (``GridSource.phase_fixed_point``), and the envelopes use the time since the
 Source started, which is small wherever an envelope is not flat.
 
+``render`` (WP1.10) draws a Frame with one more kernel: crop, resample, scale and colormap on
+the GPU, so only the screen-sized image crosses to the host (``rendering.py``).
+
 Taichi must be initialized once per process before a solver is created: ``initialize_taichi()``.
 **Taichi is bound to the thread that initialized it.** It compiles only there (an assertion in
 Taichi's LLVM context), and only that thread has the CUDA context. Every solver call must
@@ -47,6 +50,11 @@ from taichi.lang.util import to_numpy_type
 
 from wave_dojo.model import Source
 from wave_dojo.solver.interface import Medium, Quantity, Solver, SolverState
+from wave_dojo.solver.rendering import (
+    ViewRectangle,
+    check_value_range,
+    pack_colormap,
+)
 from wave_dojo.solver.sources import (
     PHASE_FIXED_POINT_STEPS,
     PULSE_CUTOFF_IN_WIDTHS,
@@ -239,6 +247,69 @@ def _sample_bilinear(
         ) + weight_x * (
             (1.0 - weight_y) * source[next_ix, iy] + weight_y * source[next_ix, next_iy]
         )
+
+
+@ti.kernel
+def _render(
+    source: ti.template(),
+    output: ti.types.ndarray(ti.u32, ndim=2),
+    table: ti.types.ndarray(ti.u32, ndim=1),
+    grid_left: ti.f32,
+    grid_bottom: ti.f32,
+    cells_per_pixel_x: ti.f32,
+    cells_per_pixel_y: ti.f32,
+    samples: ti.i32,
+    visible_left: ti.f32,
+    visible_bottom: ti.f32,
+    visible_right: ti.f32,
+    visible_top: ti.f32,
+    value_low: ti.f32,
+    value_scale: ti.f32,
+):
+    """One Frame: per pixel, s × s bilinear samples averaged, scaled and colormapped
+    (``rendering.py``, which has the NumPy reference). output[row, column] receives packed RGBA,
+    row 0 at the bottom; pixels outside the visible Scene get 0 (transparent)."""
+    cells_x, cells_y = source.shape
+    table_size = table.shape[0]
+    sample_weight = 1.0 / ti.cast(samples * samples, ti.f32)  # [-]
+    for row, column in ti.ndrange(output.shape[0], output.shape[1]):
+        centre_x = grid_left + (ti.cast(column, ti.f32) + 0.5) * cells_per_pixel_x  # [cells]
+        centre_y = grid_bottom + (ti.cast(row, ti.f32) + 0.5) * cells_per_pixel_y  # [cells]
+        colour = ti.u32(0)
+        if (
+            centre_x >= visible_left
+            and centre_x <= visible_right
+            and centre_y >= visible_bottom
+            and centre_y <= visible_top
+        ):
+            total = 0.0
+            for sample_y in range(samples):
+                offset_y = (ti.cast(sample_y, ti.f32) + 0.5) / ti.cast(samples, ti.f32)  # [px]
+                position_y = grid_bottom + (ti.cast(row, ti.f32) + offset_y) * cells_per_pixel_y
+                position_y = ti.min(ti.max(position_y, visible_bottom), visible_top)
+                index_y = ti.min(ti.max(position_y - 0.5, 0.0), ti.cast(cells_y - 1, ti.f32))
+                iy = ti.min(ti.cast(ti.floor(index_y), ti.i32), cells_y - 1)
+                next_iy = ti.min(iy + 1, cells_y - 1)
+                weight_y = index_y - ti.cast(iy, ti.f32)  # [-]
+                for sample_x in range(samples):
+                    offset_x = (ti.cast(sample_x, ti.f32) + 0.5) / ti.cast(samples, ti.f32)
+                    position_x = (
+                        grid_left + (ti.cast(column, ti.f32) + offset_x) * cells_per_pixel_x
+                    )
+                    position_x = ti.min(ti.max(position_x, visible_left), visible_right)
+                    index_x = ti.min(ti.max(position_x - 0.5, 0.0), ti.cast(cells_x - 1, ti.f32))
+                    ix = ti.min(ti.cast(ti.floor(index_x), ti.i32), cells_x - 1)
+                    next_ix = ti.min(ix + 1, cells_x - 1)
+                    weight_x = index_x - ti.cast(ix, ti.f32)  # [-]
+                    total += (1.0 - weight_x) * (
+                        (1.0 - weight_y) * source[ix, iy] + weight_y * source[ix, next_iy]
+                    ) + weight_x * (
+                        (1.0 - weight_y) * source[next_ix, iy] + weight_y * source[next_ix, next_iy]
+                    )
+            scaled = ti.min(ti.max((total * sample_weight - value_low) * value_scale, 0.0), 1.0)
+            index = ti.cast(scaled * ti.cast(table_size - 1, ti.f32) + 0.5, ti.i32)
+            colour = table[ti.min(ti.max(index, 0), table_size - 1)]  # a NaN can't index outside
+        output[row, column] = colour
 
 
 # ============================================
@@ -588,6 +659,45 @@ class TaichiSolver(Solver):
         threads. Step in chunks of a few tens of ms and synchronize after each (WP1.8 notes)."""
         self._check_open()
         ti.sync()
+
+    # --------------------------------------------
+    # Rendering
+    # --------------------------------------------
+
+    def render(
+        self,
+        view: ViewRectangle,
+        output_size: tuple[int, int],
+        quantity: Quantity,
+        colormap: np.ndarray,
+        value_range: tuple[float, float],
+    ) -> np.ndarray:
+        """See ``Solver.render``. The kernel writes straight into a new host array: Taichi copies
+        it to and from the GPU around the launch, which measured 1.7 ms for 1024² pixels and
+        3.0 ms for 1920 × 1080, including the kernel (WP1.10 notes)."""
+        self._check_open()
+        geometry = self.render_geometry(view, output_size)
+        low, high = check_value_range(value_range)
+        table = pack_colormap(colormap)
+        source = self._field if Quantity(quantity) is Quantity.FIELD else self._intensity
+        output = np.empty((geometry.height, geometry.width), dtype=np.uint32)
+        _render(
+            source,
+            output,
+            table,
+            geometry.grid_left,
+            geometry.grid_bottom,
+            geometry.cells_per_pixel_x,
+            geometry.cells_per_pixel_y,
+            geometry.samples_per_pixel,
+            geometry.visible_left,
+            geometry.visible_bottom,
+            geometry.visible_right,
+            geometry.visible_top,
+            low,
+            1.0 / (high - low),
+        )
+        return output.view(np.uint8).reshape(geometry.height, geometry.width, 4)
 
     # --------------------------------------------
     # Probes

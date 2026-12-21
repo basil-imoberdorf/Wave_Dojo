@@ -1,0 +1,269 @@
+"""Playback: the clock, the fixed colour scale and the Frames the views show (SPEC §4.1, §6).
+
+Pure Python, no Qt and no Taichi, so it can be tested on its own. The GUI owns a
+``PlaybackClock`` and a ``FramePipeline`` on its own thread. The pipeline hands ``FrameRequest``s
+to the worker, which runs ``render_frame`` with the Simulation.
+
+**The clock follows wall-clock time.** The shown step is
+``start step + speed × steps per Period × elapsed seconds``, so the playback speed holds exactly
+whatever the Frame rate. At 60 Frames per second this advances speed × steps per Period / 60
+steps per Frame on average, as SPEC §4.1 states. A fixed whole number of steps per Frame
+would drift: at the default speed with 29.8 steps per Period it rounds 2.48 to 2, which plays
+19% slow, and at 0.25 Periods per second it rounds to 0, which never moves.
+
+**Frames are coalesced, never queued.** At most one ``FrameRequest`` is with the worker at a
+time. Requests that arrive meanwhile replace each other, and only the newest is sent when the
+worker is free. Playback, scrubbing and zooming therefore always show the newest state, and a
+slow Frame makes the display skip steps instead of falling behind.
+"""
+
+import math
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+
+import numpy as np
+
+from wave_dojo.app.colormaps import Colormap, colormap_table
+from wave_dojo.model import Project
+from wave_dojo.model.sources import period
+from wave_dojo.solver import Quantity
+from wave_dojo.solver.rendering import ViewRectangle
+from wave_dojo.solver.scheme import stable_time_step
+
+TARGET_FRAME_RATE = 60.0  # [Frames/s] (SPEC §4.1)
+FRAME_INTERVAL = 1.0 / TARGET_FRAME_RATE  # [s]
+
+
+# ============================================
+# TIME AND SCALE
+# ============================================
+
+
+def steps_per_period(project: Project) -> float:
+    """Time steps [-] in one Period of the Design Wavelength, T / Δt."""
+    scene = project.scene
+    return period(scene.design_wavelength) / stable_time_step(scene.cell_size)
+
+
+def maximum_source_amplitude(project: Project) -> float:
+    """A_max [u], the largest |amplitude| of the Scene's Sources; 1 without Sources."""
+    amplitudes = [abs(source.amplitude) for source in project.scene.sources]
+    return max(amplitudes, default=1.0)
+
+
+def fixed_value_range(project: Project, quantity: Quantity, gain: float) -> tuple[float, float]:
+    """The fixed colour scale (SPEC §6): ±A_max / Gain [u] for the Field view and
+    [0, A_max² / Gain] [u²] for the Intensity view."""
+    if not (math.isfinite(gain) and gain > 0):
+        raise ValueError(f"gain must be a positive number, got {gain!r}")
+    amplitude = maximum_source_amplitude(project)  # [u]
+    if Quantity(quantity) is Quantity.FIELD:
+        return (-amplitude / gain, amplitude / gain)
+    return (0.0, amplitude * amplitude / gain)
+
+
+class PlaybackClock:
+    """Which step to show now, from wall-clock time (see the module docstring).
+
+    Args:
+        steps_per_period: T / Δt [-].
+        last_step: the last step [-] that can be shown (the Precompute's last step).
+        speed: Periods of simulated time per second of wall-clock time [Periods/s].
+        clock: returns wall-clock time [s]; replaceable for tests.
+    """
+
+    def __init__(
+        self,
+        steps_per_period: float,
+        last_step: int,
+        speed: float,
+        clock: Callable[[], float] = time.perf_counter,
+    ) -> None:
+        if not (math.isfinite(steps_per_period) and steps_per_period > 0):
+            raise ValueError(f"steps_per_period must be positive, got {steps_per_period!r}")
+        if not (isinstance(last_step, int) and last_step >= 0):
+            raise ValueError(f"last_step must be an integer ≥ 0, got {last_step!r}")
+        self._steps_per_period = float(steps_per_period)
+        self._last_step = last_step
+        self._clock = clock
+        self._speed = 0.0
+        self._anchor_step = 0.0  # [-] position at the anchor time
+        self._anchor_time = clock()  # [s]
+        self._playing = False
+        self.speed = speed
+
+    @property
+    def last_step(self) -> int:
+        return self._last_step
+
+    @property
+    def speed(self) -> float:
+        """[Periods/s]"""
+        return self._speed
+
+    @speed.setter
+    def speed(self, speed: float) -> None:
+        if not (math.isfinite(speed) and speed > 0):
+            raise ValueError(f"speed must be a positive number of Periods/s, got {speed!r}")
+        self._reanchor()
+        self._speed = float(speed)
+
+    @property
+    def steps_per_second(self) -> float:
+        """Steps [-] per second of wall-clock time while playing."""
+        return self._speed * self._steps_per_period
+
+    @property
+    def playing(self) -> bool:
+        """Whether the clock runs. It stops by itself at the last step."""
+        self._position()
+        return self._playing
+
+    def _position(self) -> float:
+        """The current position [steps], stopping the clock at the last step."""
+        if not self._playing:
+            return self._anchor_step
+        position = self._anchor_step + self.steps_per_second * (self._clock() - self._anchor_time)
+        if position >= self._last_step:
+            self._playing = False
+            self._anchor_step = float(self._last_step)
+            return self._anchor_step
+        return position
+
+    def _reanchor(self) -> None:
+        self._anchor_step = self._position()
+        self._anchor_time = self._clock()
+
+    @property
+    def step_number(self) -> int:
+        """The step [-] to show now."""
+        return min(math.floor(self._position()), self._last_step)
+
+    def play(self) -> None:
+        """Run from the current step. At the last step, play starts again from step 0."""
+        self._reanchor()
+        if self._anchor_step >= self._last_step:
+            self._anchor_step = 0.0
+        self._playing = self._last_step > 0
+
+    def pause(self) -> None:
+        self._reanchor()
+        self._playing = False
+
+    def restart(self) -> None:
+        """Back to step 0, keeping play or pause."""
+        self.seek(0)
+
+    def seek(self, step_number: int) -> None:
+        """Jump to a step [-] (clamped to [0, last step]), keeping play or pause."""
+        self._anchor_step = float(min(max(int(step_number), 0), self._last_step))
+        self._anchor_time = self._clock()
+
+
+# ============================================
+# FRAMES
+# ============================================
+
+
+@dataclass(frozen=True)
+class ViewRequest:
+    """One view of a Frame: what to draw, where, and how large."""
+
+    quantity: Quantity
+    view: ViewRectangle  # [m] (x_min, y_min, x_max, y_max) in Scene coordinates
+    output_size: tuple[int, int]  # [px] (width, height)
+    colormap: Colormap
+    value_range: tuple[float, float]  # [u] or [u²]
+
+
+@dataclass(frozen=True)
+class FrameRequest:
+    """A Frame to compute: the step and the views."""
+
+    step_number: int  # [-]
+    views: tuple[ViewRequest, ...]
+
+
+@dataclass(frozen=True, eq=False)
+class Frame:
+    """A computed Frame: one RGBA image per view, (height, width, 4) uint8, row 0 at the bottom
+    (``Solver.render``)."""
+
+    request: FrameRequest
+    images: tuple[np.ndarray, ...]
+    compute_time: float  # [s] seek and render on the worker
+
+
+def render_frame(simulation, request: FrameRequest) -> Frame:
+    """Seek to the requested step and render every view. Runs on the worker thread, with the
+    ``Simulation`` the worker passes in (``SimulationWorker.submit``)."""
+    start = time.perf_counter()  # [s]
+    simulation.seek(request.step_number)
+    solver = simulation.solver
+    images = tuple(
+        solver.render(
+            view.view,
+            view.output_size,
+            view.quantity,
+            colormap_table(view.colormap),
+            view.value_range,
+        )
+        for view in request.views
+    )
+    return Frame(request=request, images=images, compute_time=time.perf_counter() - start)
+
+
+class FramePipeline:
+    """At most one FrameRequest in flight; newer requests replace waiting ones (module docstring).
+
+    Single-threaded: call ``request`` and ``completed`` from the same thread (the GUI's).
+
+    Args:
+        submit: sends a request to the worker. The caller reports back with ``completed`` when
+            the worker has finished it, with or without success.
+    """
+
+    def __init__(self, submit: Callable[[FrameRequest], None]) -> None:
+        self._submit = submit
+        self._in_flight: FrameRequest | None = None
+        self._waiting: FrameRequest | None = None
+        self._last_completed: FrameRequest | None = None
+
+    @property
+    def busy(self) -> bool:
+        return self._in_flight is not None
+
+    def request(self, frame_request: FrameRequest, force: bool = False) -> None:
+        """Ask for a Frame. It is skipped if it equals the one in flight or the one last
+        completed, unless force is set."""
+        if self._in_flight is not None:
+            # the newest wish wins; one equal to the Frame in flight needs nothing more
+            same = frame_request == self._in_flight and not force
+            self._waiting = None if same else frame_request
+            return
+        if not force and frame_request == self._last_completed:
+            return
+        self._send(frame_request)
+
+    def completed(self) -> None:
+        """The request in flight has finished: send the newest waiting one, if any."""
+        self._last_completed = self._in_flight
+        self._in_flight = None
+        waiting, self._waiting = self._waiting, None
+        if waiting is not None:
+            self._send(waiting)
+
+    def reset(self) -> None:
+        """Forget waiting and completed requests (after a new Precompute). A request in flight
+        still has to be reported with ``completed``."""
+        self._waiting = None
+        self._last_completed = None
+
+    def _send(self, frame_request: FrameRequest) -> None:
+        self._in_flight = frame_request
+        try:
+            self._submit(frame_request)
+        except BaseException:
+            self._in_flight = None
+            raise

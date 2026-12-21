@@ -6,8 +6,13 @@ readme = "README.md"
 requires-python = "==3.13.*"
 dependencies = [
     "numpy>=2.0",
+    "pyqtgraph>=0.13.7",
+    "pyside6-essentials>=6.8",
     "taichi==1.7.4",  # pinned: releases are irregular and 1.7.4 is verified on Python 3.13 (ADR 0001)
 ]
+
+[project.scripts]
+wave-dojo = "wave_dojo.gui.main:main"
 
 [dependency-groups]
 dev = [

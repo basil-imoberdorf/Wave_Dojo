@@ -1,0 +1,215 @@
+"""Rendering a Frame: crop, resample, scale and colormap one grid field (SPEC §4, WP1.10).
+
+``Solver.render`` turns u or I into an RGBA image of the screen view's size. This module holds
+what every implementation shares, in NumPy only: the checks of its arguments, the mapping from
+image pixels to grid coordinates (``RenderGeometry``), and ``render_reference``, the NumPy
+reference that the tests compare the GPU kernel with.
+
+The algorithm, per pixel:
+
+1. Its centre is mapped to the grid. Outside the visible Scene the pixel is transparent
+   (0, 0, 0, 0), so the Sponge Layer stays hidden (SPEC §3.4).
+2. Zoomed out, a pixel covers several cells, and a single sample would alias the wave fringes.
+   The pixel therefore takes s × s samples on a regular sub-pixel grid, with s = the number of
+   cells per pixel rounded up, at most ``MAXIMUM_SAMPLES_PER_PIXEL``. Zoomed in, s = 1.
+3. Each sample is interpolated bilinearly between cell centres (as ``sample_line``), after
+   clamping it into the visible Scene. The pixel value is the mean of its samples: a box filter,
+   which averages unresolved fringes toward 0 rather than inventing a pattern.
+4. The value is scaled linearly from value_range = (low, high) to [0, 1], clamped, and rounded
+   to the nearest entry of the colormap table.
+
+Image layout: ``(height, width, 4)`` uint8 RGBA, **row 0 at the bottom of the view** (the
+smallest y), like the Scene's y axis and pyqtgraph's view boxes. Flip it (``np.flipud``) for a
+conventional top-down image file.
+"""
+
+import math
+from dataclasses import dataclass
+
+import numpy as np
+
+MAXIMUM_SAMPLES_PER_PIXEL = 4  # [-] per axis, so at most 16 samples per pixel
+MAXIMUM_OUTPUT_SIZE = 16_384  # [px] per axis
+_CELLS_PER_PIXEL_TOLERANCE = 1e-6  # [-] 2.0000001 cells per pixel still counts as 2
+
+type ViewRectangle = tuple[float, float, float, float]  # [m] (x_min, y_min, x_max, y_max)
+
+
+@dataclass(frozen=True, kw_only=True)
+class RenderGeometry:
+    """Where each output pixel lies on the grid.
+
+    Grid coordinates are in cells, with 0 at the grid's lower-left corner, so cell (ix, iy)
+    spans [ix, ix + 1] × [iy, iy + 1] and its centre sits at (ix + 0.5, iy + 0.5).
+    """
+
+    width: int  # [px]
+    height: int  # [px]
+    grid_left: float  # [cells] grid x of the view's left edge
+    grid_bottom: float  # [cells] grid y of the view's bottom edge
+    cells_per_pixel_x: float  # [cells/px]
+    cells_per_pixel_y: float  # [cells/px]
+    samples_per_pixel: int  # [-] s, per axis
+    visible_left: float  # [cells] the visible Scene in grid coordinates
+    visible_bottom: float  # [cells]
+    visible_right: float  # [cells]
+    visible_top: float  # [cells]
+    cells_x: int  # [-] grid shape
+    cells_y: int  # [-]
+
+
+def render_geometry(
+    view: ViewRectangle,
+    output_size: tuple[int, int],
+    shape: tuple[int, int],
+    cell_size: float,
+    origin: tuple[float, float],
+    visible_size: tuple[float, float] | None,
+) -> RenderGeometry:
+    """Check the view and output size, and map them onto a grid.
+
+    Args:
+        view: (x_min, y_min, x_max, y_max) [m] in Scene coordinates, the area the image shows.
+        output_size: (width, height) [px] of the image.
+        shape: grid shape (cells along x, cells along y) [-].
+        cell_size: dx [m].
+        origin: Scene coordinates [m] of the grid's lower-left corner (``Medium.origin``).
+        visible_size: (width, height) [m] of the visible Scene, which starts at the Scene origin.
+            None: the whole grid is visible.
+    """
+    if len(view) != 4 or not all(math.isfinite(value) for value in view):
+        raise ValueError(
+            f"view must be four finite numbers (x_min, y_min, x_max, y_max) [m], got {view}"
+        )
+    x_min, y_min, x_max, y_max = (float(value) for value in view)
+    if not (x_max > x_min and y_max > y_min):
+        raise ValueError(f"view must have x_max > x_min and y_max > y_min, got {view}")
+    if len(output_size) != 2 or not all(
+        isinstance(size, int | np.integer) and 1 <= size <= MAXIMUM_OUTPUT_SIZE
+        for size in output_size
+    ):
+        raise ValueError(
+            f"output_size must be two integers in [1, {MAXIMUM_OUTPUT_SIZE}] px, got {output_size}"
+        )
+    width, height = (int(size) for size in output_size)
+    cells_x, cells_y = shape
+    if visible_size is None:
+        visible = (0.0, 0.0, float(cells_x), float(cells_y))
+    else:
+        visible_left = -origin[0] / cell_size  # [cells]
+        visible_bottom = -origin[1] / cell_size  # [cells]
+        visible = (
+            visible_left,
+            visible_bottom,
+            visible_left + visible_size[0] / cell_size,
+            visible_bottom + visible_size[1] / cell_size,
+        )
+    cells_per_pixel_x = (x_max - x_min) / cell_size / width  # [cells/px]
+    cells_per_pixel_y = (y_max - y_min) / cell_size / height  # [cells/px]
+    samples = math.ceil(max(cells_per_pixel_x, cells_per_pixel_y) - _CELLS_PER_PIXEL_TOLERANCE)
+    return RenderGeometry(
+        width=width,
+        height=height,
+        grid_left=(x_min - origin[0]) / cell_size,
+        grid_bottom=(y_min - origin[1]) / cell_size,
+        cells_per_pixel_x=cells_per_pixel_x,
+        cells_per_pixel_y=cells_per_pixel_y,
+        samples_per_pixel=min(max(samples, 1), MAXIMUM_SAMPLES_PER_PIXEL),
+        visible_left=visible[0],
+        visible_bottom=visible[1],
+        visible_right=visible[2],
+        visible_top=visible[3],
+        cells_x=cells_x,
+        cells_y=cells_y,
+    )
+
+
+def check_value_range(value_range: tuple[float, float]) -> tuple[float, float]:
+    """(low, high) as floats, finite with low < high."""
+    if len(value_range) != 2:
+        raise ValueError(f"value_range must be (low, high), got {value_range!r}")
+    low, high = (float(value) for value in value_range)
+    if not (math.isfinite(low) and math.isfinite(high) and high > low):
+        raise ValueError(f"value_range must be finite with high > low, got {value_range!r}")
+    return low, high
+
+
+def check_colormap(colormap: np.ndarray) -> np.ndarray:
+    """The colormap as a (N, 4) uint8 RGBA table with N ≥ 2."""
+    table = np.asarray(colormap)
+    if table.dtype != np.uint8 or table.ndim != 2 or table.shape[1] != 4 or table.shape[0] < 2:
+        raise ValueError(
+            f"colormap must be a (N, 4) uint8 RGBA table with N ≥ 2, got {table.dtype} "
+            f"{table.shape}"
+        )
+    return table
+
+
+def pack_colormap(table: np.ndarray) -> np.ndarray:
+    """RGBA uint8 rows packed into uint32, so that the packed values laid out in memory read
+    R, G, B, A byte by byte (little-endian)."""
+    return np.ascontiguousarray(check_colormap(table)).view("<u4").reshape(-1).astype(np.uint32)
+
+
+def render_reference(
+    values: np.ndarray,
+    geometry: RenderGeometry,
+    colormap: np.ndarray,
+    value_range: tuple[float, float],
+) -> np.ndarray:
+    """The NumPy reference of ``Solver.render``, in float32 like the GPU (see module docstring).
+
+    Args:
+        values: the grid field [u] or [u²], indexed [ix, iy].
+        geometry: from ``render_geometry`` for this grid.
+        colormap: (N, 4) uint8 RGBA table.
+        value_range: (low, high), mapped to the first and last table entry.
+
+    Returns: (height, width, 4) uint8, row 0 at the bottom.
+    """
+    table = check_colormap(colormap)
+    low, high = check_value_range(value_range)
+    values = np.asarray(values, dtype=np.float32)
+    g = geometry
+    samples = g.samples_per_pixel
+    f32 = np.float32
+    columns = np.arange(g.width, dtype=f32)
+    rows = np.arange(g.height, dtype=f32)
+    offsets = (np.arange(samples, dtype=f32) + f32(0.5)) / f32(samples)  # [px] in the pixel
+    centre_x = f32(g.grid_left) + (columns + f32(0.5)) * f32(g.cells_per_pixel_x)  # [cells]
+    centre_y = f32(g.grid_bottom) + (rows + f32(0.5)) * f32(g.cells_per_pixel_y)  # [cells]
+    inside = (
+        (centre_y[:, None] >= f32(g.visible_bottom))
+        & (centre_y[:, None] <= f32(g.visible_top))
+        & (centre_x[None, :] >= f32(g.visible_left))
+        & (centre_x[None, :] <= f32(g.visible_right))
+    )  # [height, width]
+    sample_x = f32(g.grid_left) + (columns[:, None] + offsets[None, :]) * f32(g.cells_per_pixel_x)
+    sample_y = f32(g.grid_bottom) + (rows[:, None] + offsets[None, :]) * f32(g.cells_per_pixel_y)
+    sample_x = np.clip(sample_x, f32(g.visible_left), f32(g.visible_right))  # [width, s]
+    sample_y = np.clip(sample_y, f32(g.visible_bottom), f32(g.visible_top))  # [height, s]
+    # to cell-centre coordinates, the nearest centre beyond the outermost ones
+    centre_index_x = np.clip(sample_x - f32(0.5), f32(0.0), f32(g.cells_x - 1))
+    centre_index_y = np.clip(sample_y - f32(0.5), f32(0.0), f32(g.cells_y - 1))
+    ix = np.minimum(np.floor(centre_index_x).astype(np.int64), g.cells_x - 1)  # [width, s]
+    iy = np.minimum(np.floor(centre_index_y).astype(np.int64), g.cells_y - 1)  # [height, s]
+    weight_x = centre_index_x - ix.astype(f32)
+    weight_y = centre_index_y - iy.astype(f32)
+    next_ix = np.minimum(ix + 1, g.cells_x - 1)
+    next_iy = np.minimum(iy + 1, g.cells_y - 1)
+    # [height, s_y, width, s_x]
+    ix_, next_ix_ = ix[None, None, :, :], next_ix[None, None, :, :]
+    iy_, next_iy_ = iy[:, :, None, None], next_iy[:, :, None, None]
+    wx = weight_x[None, None, :, :]
+    wy = weight_y[:, :, None, None]
+    interpolated = (f32(1.0) - wx) * (
+        (f32(1.0) - wy) * values[ix_, iy_] + wy * values[ix_, next_iy_]
+    ) + wx * ((f32(1.0) - wy) * values[next_ix_, iy_] + wy * values[next_ix_, next_iy_])
+    mean = interpolated.sum(axis=(1, 3), dtype=f32) / f32(samples * samples)  # [height, width]
+    scaled = np.clip((mean - f32(low)) * f32(1.0 / (high - low)), f32(0.0), f32(1.0))
+    index = np.clip(
+        (scaled * f32(table.shape[0] - 1) + f32(0.5)).astype(np.int64), 0, table.shape[0] - 1
+    )
+    image = table[index]
+    image[~inside] = 0
+    return image

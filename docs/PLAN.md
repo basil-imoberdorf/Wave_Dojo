@@ -493,7 +493,7 @@ Goal: a Project file can be loaded, Precomputed and played back in a minimal win
   - Tests: 10 new (283 in total), about 30 s of them: V3 6 s, the examples 24 s. The suite takes about 205 s.
 
 ### WP1.10: Minimal viewer
-- [ ] **Status**
+- [x] **Status**: done 2026-12-21
 - **Depends on:** WP1.8
 - **Deliverables:**
   - a PySide6 window with the Field view and Intensity view (pyqtgraph)
@@ -506,6 +506,56 @@ Goal: a Project file can be loaded, Precomputed and played back in a minimal win
   - 60 Frames per second at 2048² at default speed.
   - Scrubbing the slider shows the correct Frame within 0.5 s.
   - The GUI never freezes during a Precompute.
+- **Notes:**
+  - **Do first, answered.** The 110 ms of the grilling session was start-up overhead. Copying a screen-sized RGBA image from Taichi to the host, kernel included (scratch probe, 2208² grid):
+
+    | Image | Packed u32 field + `to_numpy` | Kernel writes into a NumPy array |
+    |---|---|---|
+    | 1024² | 2.7 ms | 1.7 ms |
+    | 1920 × 1080 | 3.7 ms | 3.0 ms |
+    | 2560 × 1440 | 6.4 ms | 5.3 ms |
+
+    `TaichiSolver.render` therefore writes straight into a new NumPy array (a `ti.types.ndarray` argument). A full 2208² float32 field takes 8–11 ms.
+  - **New modules:**
+    - `solver/rendering.py`: the render contract shared by every solver: argument checks, `RenderGeometry` (pixels to grid coordinates), and `render_reference`, the NumPy reference of the kernel. `Solver.render` is now in the interface, and `Solver.render_geometry` is a concrete helper.
+    - `app/colormaps.py`: wildfire and magma as 65 anchors each, expanded into tables of 257 RGBA entries. The odd size puts u = 0 exactly on wildfire's black centre. Magma comes from matplotlib (CC0), sampled from the table pyqtgraph ships; it reproduces that table within 1/255. Other colormaps raise `NotImplementedError` (M2).
+    - `app/playback.py`: `PlaybackClock`, `fixed_value_range`, `steps_per_period`, `ViewRequest`/`FrameRequest`/`Frame`, `render_frame` (runs on the worker: seek, then render each view), and `FramePipeline`.
+    - `gui/views.py` (`WaveView`, `FrameItem`), `gui/viewer.py` (`ViewerWindow`), `gui/main.py` (the command line). Run it with `uv run wave-dojo PROJECT.json` or `python -m wave_dojo PROJECT.json`.
+  - **Render algorithm** (SPEC §4 updated): each pixel averages s × s bilinear samples, s = cells per pixel rounded up, at most 4 (a box filter, so unresolved fringes average out instead of aliasing). Linear scale from the value range, clamped, rounded to the nearest table entry. Pixels outside the visible Scene are (0, 0, 0, 0). **Image rows run upward** (row 0 = smallest y), as pyqtgraph's view boxes draw them: flip it for a PNG export. The GPU matches the NumPy reference except for rare off-by-one table entries from float32 rounding (tested: at most 0.1% of pixels, never more than one entry).
+  - **How the GUI works.** A 16 ms precise timer (62.5 Hz) asks the `PlaybackClock` for the step and builds a `FrameRequest` from the views as they are on screen (view rectangle, size in device pixels, colormap, scale). The `FramePipeline` keeps at most one request with the worker, replaces waiting ones with the newest, and skips a request equal to the Frame shown. Scrubbing, zooming, resizing and Gain changes all go through that same tick. Worker futures come back through `WorkerSignals`, always as queued connections, so handlers never run inside a `request` call. The views draw the image as a `QImage` (`Format_RGBA8888_Premultiplied`, valid because transparent pixels are all zero), without pyqtgraph's level processing.
+  - **Spec refinement: the playback clock follows wall-clock time** (SPEC §4.1 updated). The spec's round(speed × steps per Period / 60) steps per Frame gives 2 at the default speed with 29.8 steps per Period (20 cells per wavelength), which plays 19% slow, and 0 at 0.25 Periods per second, which never moves. The clock now shows start + speed × steps per Period × elapsed time. Measured speed: 5.00 Periods/s for 5 set.
+  - **Measured acceptance** (plano-convex Lens example, 2048² visible, `tests/gui_scenarios.py`; window 1100 × 1000, two views of 1044 × 389 pixels):
+
+    | Criterion | Limit | Measured |
+    |---|---|---|
+    | Frames per second at the default speed | 60 | 62.3–62.7 (the timer's 62.5 Hz) on screen and offscreen; 95th percentile of the interval 17 ms. Worker time per Frame 5–7 ms |
+    | Same, window 1900 × 1040 (views 1844 × 409) | 60 | 62.4 |
+    | Scrub to a random step until its Frame shows | < 0.5 s | 6–244 ms (Lens), 6–236 ms (double slit), up to 275 ms in the large window. All 8 targets per run bit-identical to the same step reached from rest |
+    | Longest GUI event-loop stall during a Precompute | no freeze | 115–160 ms |
+
+  - **"Never freezes", interpreted:** the GUI event loop keeps running (progress bar, window moves), with hiccups of at most about 0.16 s. The test allows 0.25 s. Where the stalls come from (scratch probe of each worker call):
+    - Compiling the two step kernels on the first `step` after a new grid shape: about 115 ms each, holding the GIL. Once per process and grid shape.
+    - Every Checkpoint copy (`get_state`/`set_state`): about 35 ms, as WP1.8 measured.
+    - Allocating the fields and loading the Medium: 35–50 ms. `load_sources` (rasterizing the Line Source): repeated stalls of about 31 ms over its 0.5 s. Rasterizing the Scene stalls no longer than 30 ms.
+    - The first Precompute on a machine also measures the calibration (about 4 s, WP1.8). It ran once on this machine during this package.
+  - **`main.py` waits for `worker.ready` before showing the window**, so `ti.init`'s 0.4 s hold of the GIL never stalls a visible window (WP1.8 advice).
+  - **Deviations and choices:**
+    - **`pyside6-essentials`** instead of the `pyside6` meta-package, which also pulls WebEngine and the add-ons (several hundred MB). Essentials has QtCore, QtGui and QtWidgets, which is all pyqtgraph and the views need. Installed: PySide6 6.12.1, pyqtgraph 0.14.0. Both have lower bounds only, unlike Taichi.
+    - **One Gain for both views**, because `DisplaySettings` has a single `gain`. SPEC §6 lists Gain among the controls "for each view". M2 must decide: one Gain, or a second field in the Project file.
+    - The Gain slider is logarithmic, 0.01–100 in steps of 10^(1/20). The Project's value is used exactly until the slider moves. The double slit's Gain 4 is honoured (tested).
+    - The minimal viewer shows only wildfire, magma and the fixed scale. A Project that asks for another colormap or auto scale is shown with the default, and the status bar says so.
+    - **Linked zoom is already in** (a cheap part of M2's "linked zoom centred on the cursor"; pyqtgraph's wheel zoom is centred on the cursor). pyqtgraph's own `setXLink`/`setYLink` align two views by their position on screen, which for vertically stacked views fights the locked aspect ratio. `ViewerWindow._link_views` copies the centre and µm per pixel instead. Pan limits are off, because with a locked aspect ratio they kept a wide view from fitting the Scene's height. Home fits the Scene.
+    - The views honour `field_view_visible` and `intensity_view_visible` (at least one is shown).
+    - The background around the Scene is dark grey (#262626) with a grey outline of the visible Scene, so it can't be mistaken for u = 0, which is black in wildfire.
+    - Dragging the time slider pauses playback and resumes it on release. Playback starts by itself when the Precompute finishes.
+  - **4096² (stretch goal, not met):** the Lens example at half the cell size (4096² visible, 7,741 steps) plays at 42 Frames per second: about 17 ms of worker time per Frame (5 steps and two renders), so every other tick is skipped. Scrubs take up to 0.82 s and the GUI stalls up to 0.29 s during the Precompute, because each Checkpoint copy is 4 times larger. Ideas if it matters: overlap stepping with rendering, or render fewer steps per second at that size.
+  - **For M2:**
+    - `ViewerWindow` is a `QMainWindow` with a vertical `QSplitter` of the two views above a transport row. The editor can grow from it. A new Precompute: `worker.start_precompute(...)`, then `pipeline.reset()` and a new `PlaybackClock` when it finishes, as `_on_precompute_finished` does.
+    - During a Precompute, Frame requests would wait behind it on the worker, so the viewer requests none until the Precompute has finished. Greying out the old Frames (SPEC §4.1) fits there.
+    - `WaveView.view_request` returns None for a hidden view, so a closed view costs nothing.
+  - **Test-suite warning, not from this package:** `test_solver_throughput.py` (WP1.5, 12 G cell-updates/s required) failed today in the full suite: 11.3–11.9 G/s. **It fails the same way at the WP1.9 commit**, checked in a separate worktree, so the cause is the machine's state, not WP1.10. Run alone it measured 13.2–13.5 G/s early today and 12.7–13.0 G/s later. Any GPU-heavy test just before it lowers it further, and the first repetition after a pause sometimes reads about 10 G/s. No thermal throttling (at most 54 °C). The memory clock under CUDA load reads 6,801 MHz against 7,000 MHz at maximum, and the step kernel is bound by memory bandwidth. The margin of the limit is about 10%, about as large as this spread. Decide whether to loosen the limit, add a warm-up, or accept that it fails at times.
+  - **Warning: Qt prints an exception raised in a slot and carries on.** A wrong lambda signature on `sigRangeChanged` (pyqtgraph 0.14 emits three arguments) broke the linked zoom silently until a smoke run showed the tracebacks. The acceptance test now fails on any `Traceback` in the scenario's stderr. Watch stderr when trying GUI changes by hand.
+  - Tests: 39 new (322 in total). `test_solver_rendering.py` 20 (about 18 s, most of it compiling for each new solver), `test_app_playback.py` 13 (pure Python), `test_gui_viewer.py` 6: orientation of a drawn Frame, view geometry, the Gain from the file, linked zoom, a missing file on the command line, and the acceptance scenario (marker `performance`, about 15 s, offscreen, in a fresh process). The suite takes about 175–230 s.
 
 ### WP1.11: Fast rasterization (Numba, boundary-only supersampling)
 - [ ] **Status**
