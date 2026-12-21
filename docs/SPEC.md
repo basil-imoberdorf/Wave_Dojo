@@ -113,11 +113,12 @@ gui (PySide6 + pyqtgraph)          M1: minimal viewer   M2+: full editor
 app services                        Precompute, playback clock, estimates, command layer (M2)
   │
   ├── model   (pure Python)         Project / Scene / elements / Material Library, JSON I/O
-  ├── raster  (pure Python+NumPy)   Scene → grid fields (c²/c₀² = 1/n², reflective mask, σ)
+  ├── raster  (Python+NumPy+Numba)  Scene → grid fields (c²/c₀² = 1/n², reflective mask, σ)
   └── solver  (interface)           ← TaichiSolver implements it; no Qt, no Scene knowledge
 ```
 
 - **The model knows nothing about Taichi or Qt.** It can be tested on its own.
+- **CPU hot paths use Numba** where a profile shows they need it, and keep a NumPy reference implementation for tests. Taichi stays the only GPU runtime ([ADR 0004](adr/0004-numba-for-cpu-hot-paths.md)).
 - **The solver interface** ([ADR 0001](adr/0001-pyside6-pyqtgraph-gui-with-headless-taichi-solver.md)) takes rasterized fields plus Source descriptions and provides:
   - allocate and load the medium
   - set and get state (Checkpoint)

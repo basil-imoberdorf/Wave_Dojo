@@ -144,7 +144,7 @@ Goal: a Project file can be loaded, Precomputed and played back in a minimal win
     | 2048² | 0.55 s | 1.6 s |
     | 4096² | 2.0 s | 6.2 s |
 
-    The time goes into the per-sample inside tests and coordinates: 16 samples per covered cell. Uniform cells are reduced cheaply and only boundary cells sample by sample. **Warning for M2:** at 2048² this is comparable to a short Precompute. Before the automatic Precompute, consider supersampling only the boundary cells (needs a conservative distance-to-boundary per shape), or caching the rasterization per element.
+    The time goes into the per-sample inside tests and coordinates: 16 samples per covered cell. Uniform cells are reduced cheaply and only boundary cells sample by sample. **Warning for M2:** at 2048² this is comparable to a short Precompute. Planned as WP1.11 (Numba kernel and boundary-only supersampling, ADR 0004).
   - `geometry.surface_sag_array` uses the cancellation-free form y²/(R(1 + √(1 − y²/R²))), which also gives 0 for R = inf.
   - Tests: 41 new (153 in total), run in about 1.7 s.
 
@@ -230,7 +230,34 @@ Goal: a Project file can be loaded, Precomputed and played back in a minimal win
   - Scrubbing the slider shows the correct Frame within 0.5 s.
   - The GUI never freezes during a Precompute.
 
-**M1 done when:** all of WP1.1–WP1.10 are ticked, V1–V6 pass, and the plano-convex example plays back smoothly at 2048².
+### WP1.11: Fast rasterization (Numba, boundary-only supersampling)
+- [ ] **Status**
+- **Depends on:** WP1.4. Can run any time before M2. It must be done before M2's automatic Precompute.
+- **Why:** WP1.4 measured 0.55–1.6 s at 2048² and 2.0–6.2 s at 4096². That is as long as a short Precompute, too slow for automatic re-Precomputes after every edit. Profile at 2048², one element covering the whole Scene (67 M samples):
+
+  | Element | Rotate | Inside test | Paint | Reduce to cells | Total |
+  |---|---|---|---|---|---|
+  | rectangle | 20% | 32% | 3% | 45% | 1.8 s |
+  | Lens | 6% | 79% | 1% | 14% | 5.6 s |
+
+  The cost grows with covered area × 16 samples, although only boundary cells need sub-cell detail.
+- **Deliverables:**
+  1. Add Numba as a dependency, pinned (ADR 0004).
+  2. Keep the current NumPy rasterizer as the reference implementation, used by tests.
+  3. Write a Numba kernel (`@njit(parallel=True, cache=True)`) that fuses the per-sample work: rotate into the local frame, inside test, ownership in tree order, reduction to cells. Each cell is independent, so the result stays deterministic. Measure it first.
+  4. If step 3 misses the target: supersample only the boundary band.
+     - Place points along every element's boundary, at most one cell apart, and mark the cells they hit, widened by one cell.
+     - Band cells get 4×4 samples. All other cells get one sample at the centre, which gives exactly what 16 samples would.
+     - This stays robust for thin mirrors and sharp polygon corners.
+  5. Overlap detection gives the same pairs as before.
+  6. Add a benchmark script in `benchmarks/` (typical Scene and full-Scene block, 2048² and 4096²) that reports first-call (compile) and warm times.
+- **Acceptance:**
+  - On every WP1.4 test Scene and on randomized Scenes (all shapes, rotations, overlaps, all three Material kinds), the cell values and reflective mask match the reference exactly. Any differing cell must be traced to a sample lying on a boundary within rounding error, and the count of such cells is reported.
+  - The overlap pairs match the reference.
+  - Warm time is under 0.2 s at 2048² and under 1 s at 4096², worst case. The first call in a fresh process (cached compile) takes under 1 s extra.
+  - All WP1.4 tests still pass.
+
+**M1 done when:** all of WP1.1–WP1.11 are ticked, V1–V6 pass, and the plano-convex example plays back smoothly at 2048².
 
 ---
 

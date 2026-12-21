@@ -10,6 +10,7 @@
 - Naming follows PEP 8 (snake_case functions and variables, PascalCase classes), with descriptive names and no abbreviations beyond universally known ones.
 - Every module starts with a docstring stating its purpose, and for scripts the arguments with types and units.
 - All physical quantities are stored in SI units. Put the unit in a trailing comment where a value is assigned, e.g. `cell_size = 25e-9  # [m]`.
+- **Speed:** profile before optimizing. Where a CPU hot loop is too slow, use Numba (`@njit`, `cache=True`, `prange` for independent per-cell work) and keep a plain NumPy reference implementation for the tests. The model stays pure Python. GPU work stays in Taichi: never use `numba.cuda` (ADR 0004).
 - Taichi is initialized once per process. In tests, use the session fixture `taichi_gpu` from `tests/conftest.py`, which also checks the GPU backend is really in use.
 
 ## Agent skills
