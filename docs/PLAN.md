@@ -35,9 +35,9 @@ Goal: a Project file can be loaded, Precomputed and played back in a minimal win
 | WP1.15 Fourth-order Laplacian | done | 3.1–3.8× faster example Precomputes, V3 twice as accurate |
 | WP1.16 Study: throughput at 4096² | open, optional | below |
 
-### Open items
+**M1 done 2026-12-22.** The plano-convex example at 2048² (20 cells/λ) plays back well (checked by the user). Feedback for M2: the time slider must jump to where it's clicked, the dark theme must cover the whole window, and a new Scene should be three times as wide as high (SPEC §5, §6).
 
-- **M1 done when:** all of WP1.1–WP1.15 are ticked (WP1.16 is optional), V1–V6 pass, and the plano-convex example plays back smoothly, also with its cell size halved to 2048² (20 cells/λ). **Still to do:** the playback at 2048², not checked since WP1.15 changed the default resolution.
+### Open items
 
 ### WP1.16: Study: step throughput at 4096²
 - [ ] **Status**
@@ -78,6 +78,7 @@ What later packages must know, with the package whose notes in `docs/plan/M1.md`
 **Decisions left open for M2**
 - One Gain for both views (`DisplaySettings.gain`) or one per view, as SPEC §6 lists it (WP1.10).
 - The minimal viewer shows only wildfire, magma and the fixed scale (WP1.10). Linked zoom centred on the cursor is already in.
+- The size of a new Scene (it is three times as wide as high, SPEC §5).
 
 **For the in-app help and M3** (WP1.6, WP1.7, WP1.9)
 - A focused Gaussian Beam peaks short of its focus distance, and the lensmaker's f overstates where a Lens focuses (3.8% at NA 0.25, 6.6% at NA 0.33, from physics alone). Show the expected peak, not d or f.
@@ -96,11 +97,12 @@ What later packages must know, with the package whose notes in `docs/plan/M1.md`
 
 ## M2: Editor (outline)
 
-- Full window layout: menu bar, the three sections, closable views that hand their space to the remaining one, dark theme (SPEC §6).
+- Full window layout: menu bar, the three sections, closable views that hand their space to the remaining one, dark theme for the whole window, not only the plots (SPEC §6).
+- Time slider: a click jumps straight to that moment, while playing or paused (SPEC §6).
 - Project tree and Properties panel, with derived values and warnings. The Scene's resolution is set there in cells per wavelength (stored as the cell size, SPEC §5), defaulting to 10 (ADR 0005).
 - Builder palette with drag-and-drop onto the views.
 - Command layer and undo/redo, which fills the Edit menu.
-- File menu: New, Open, Save, Save As.
+- File menu: New, Open, Save, Save As. A new Scene is three times as wide as high (SPEC §5).
 - Automatic Precompute: 0.5 s delay, cancellable, old Frames greyed out while it runs, manual toggle.
 - All colormaps, scale mode, and linked zoom centred on the cursor.
 - Scene overlays: Edge and element outline colours.

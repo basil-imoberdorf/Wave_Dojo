@@ -207,11 +207,13 @@ File encoding:
 - Strict JSON. An infinite radius or focus distance is stored as `null`. Choices between kinds (element, geometry, Material, Source shape, time signal) are objects with a `"type"` key.
 - Time signal parameters (ramp time, envelope width) and the start time are stored in s like everything else. The defaults of 3 and 2 Periods are converted when a Source is created, so changing the Design Wavelength later does not rescale them.
 - `checkpoint_budget` may be `null`, meaning the default of 25% of the system RAM of the machine running the Precompute.
+
+A new Project (File → New, M2) has a Scene **three times as wide as it is high**, which suits optical setups laid out along x and the two views stacked above each other. Its size is decided when M2 is planned.
 - Loading is strict: unknown keys, missing required keys, wrong types and invalid values are rejected with a message naming the place in the file. Keys with a default may be omitted.
 
 ## 6. User interface (M2 onward)
 
-Dark theme throughout.
+Dark theme throughout: the window background, panels, menus, dialogs and controls, not only the plots. (The M1 viewer darkens only the plots.)
 
 **Menu bar.** File: New, Open, Save, Save As, Quit. Edit: Undo, Redo. View: show or hide each panel and view.
 
@@ -222,7 +224,7 @@ Dark theme throughout.
 **Middle section.**
 - **Views.** The Field view is on top and the Intensity view below. Each has a close button (×), and when one is closed the other fills the space. When the left and right sections are both closed, the middle section fills the window.
 - **Probe strip** below the views. For each Probe it shows u and intensity along its line at the current moment, coloured to match the Probe drawn in the views.
-- **Transport:** play/pause, restart from the beginning, a time slider in Periods (fs in brackets), and a speed control.
+- **Transport:** play/pause, restart from the beginning, a time slider in Periods (fs in brackets), and a speed control. **Clicking anywhere on the time slider jumps straight to that moment**, while playing or paused: playing continues from there, paused stays paused. Dragging the handle scrubs. (The M1 viewer's slider only moves by a page step on a click, Qt's default.)
 - **Display controls** for each view: colormap dropdown, Gain, and scale mode.
   - Field view: wildfire (default), Red-Black-Blue, Red-White-Blue. The wildfire anchors come from slanCM and are already sampled in `reference/wave_taichi.py`. The original slanCM data is in `C:\Users\basil\Documents\MATLAB\Colormaps\slanCM`.
   - Intensity view: magma (default), jet, viridis, inferno, plasma. Magma is the default because its brightness rises evenly; jet's uneven brightness bands can create fringes that aren't in the data.
