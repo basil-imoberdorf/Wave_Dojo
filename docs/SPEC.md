@@ -246,7 +246,7 @@ These automated tests must pass before M1 is complete. Scenes are built in code,
 |---|---|---|
 | V1 | Plane-wave speed | Measured phase velocity matches the scheme's own predicted (discrete) speed within 0.1% |
 | V2 | Snell's law | Gaussian Beam at 30° onto a flat n = 1.5 half-space: refraction angle within 1° of 19.47°, for both the wavevector and the direction the energy flows (they differ slightly on the anisotropic grid) |
-| V3 | Lens focus | Plano-convex lens, n = 1.5, Fresnel number ≥ 10: intensity peak within 10% of the thick-lens focal length |
+| V3 | Lens focus | Plano-convex lens, n = 1.5, curved side toward a plane wave, Fresnel number ≥ 10: the intensity peak on the axis lies within 10% of f from the thick-lens (paraxial) focus. Exact 2D physics already puts it 3.8% of f short at numerical aperture 0.25 (spherical aberration, diffraction focal shift; `studies/lens_focus_reference.py`) |
 | V4 | Sponge Layer | Reflected amplitude of a Pulse < 2% at normal incidence and < 5% at 45° |
 | V5 | Energy | Closed reflective box, no damping: the scheme's discrete energy drifts < 10⁻³ (relative) over 10,000 steps |
 | V6 | Determinism | Two runs from the same Checkpoint are bit-for-bit identical after 1,000 steps |

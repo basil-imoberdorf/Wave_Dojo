@@ -1,0 +1,76 @@
+{
+  "format_version": 1,
+  "scene": {
+    "width": 5.632e-05,
+    "height": 5.632e-05,
+    "cell_size": 2.75e-08,
+    "design_wavelength": 5.5e-07,
+    "edges": {
+      "periodic_x": false,
+      "periodic_y": false,
+      "left": "absorbing",
+      "right": "absorbing",
+      "bottom": "absorbing",
+      "top": "absorbing"
+    },
+    "optical_elements": [
+      {
+        "type": "curved_mirror",
+        "pose": {
+          "x": 5.115e-05,
+          "y": 2.816e-05,
+          "angle": 0.0
+        },
+        "radius": -4.4e-05,
+        "clear_aperture": 3.08e-05,
+        "thickness": 1.1e-06,
+        "material": {
+          "type": "reflective"
+        }
+      }
+    ],
+    "sources": [
+      {
+        "pose": {
+          "x": 1.1e-05,
+          "y": 2.816e-05,
+          "angle": 0.0
+        },
+        "amplitude": 1.0,
+        "shape": {
+          "type": "line",
+          "length": 2.75e-05
+        },
+        "time_signal": {
+          "type": "pulse",
+          "envelope_width": 3.669205047179673e-15
+        },
+        "start_time": 0.0
+      }
+    ],
+    "probes": [
+      {
+        "pose": {
+          "x": 2.8600000000000004e-05,
+          "y": 2.816e-05,
+          "angle": 0.0
+        },
+        "length": 1.1e-05
+      }
+    ]
+  },
+  "simulation": {
+    "duration": 3.3022845424617053e-13,
+    "checkpoint_budget": null,
+    "auto_precompute": true
+  },
+  "display": {
+    "field_colormap": "wildfire",
+    "intensity_colormap": "magma",
+    "gain": 1.0,
+    "scale_mode": "fixed",
+    "playback_speed": 5.0,
+    "field_view_visible": true,
+    "intensity_view_visible": true
+  }
+}

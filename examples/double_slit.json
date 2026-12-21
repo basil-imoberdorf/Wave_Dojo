@@ -1,0 +1,110 @@
+{
+  "format_version": 1,
+  "scene": {
+    "width": 5.632e-05,
+    "height": 5.632e-05,
+    "cell_size": 2.75e-08,
+    "design_wavelength": 5.5e-07,
+    "edges": {
+      "periodic_x": false,
+      "periodic_y": false,
+      "left": "absorbing",
+      "right": "absorbing",
+      "bottom": "absorbing",
+      "top": "absorbing"
+    },
+    "optical_elements": [
+      {
+        "type": "basic_shape",
+        "pose": {
+          "x": 1.65e-05,
+          "y": 1.1880000000000001e-05,
+          "angle": 0.0
+        },
+        "geometry": {
+          "type": "rectangle",
+          "width": 5.5e-07,
+          "height": 2.5960000000000002e-05
+        },
+        "material": {
+          "type": "reflective"
+        }
+      },
+      {
+        "type": "basic_shape",
+        "pose": {
+          "x": 1.65e-05,
+          "y": 2.816e-05,
+          "angle": 0.0
+        },
+        "geometry": {
+          "type": "rectangle",
+          "width": 5.5e-07,
+          "height": 4.3999999999999985e-06
+        },
+        "material": {
+          "type": "reflective"
+        }
+      },
+      {
+        "type": "basic_shape",
+        "pose": {
+          "x": 1.65e-05,
+          "y": 4.444e-05,
+          "angle": 0.0
+        },
+        "geometry": {
+          "type": "rectangle",
+          "width": 5.5e-07,
+          "height": 2.5960000000000002e-05
+        },
+        "material": {
+          "type": "reflective"
+        }
+      }
+    ],
+    "sources": [
+      {
+        "pose": {
+          "x": 6.6e-06,
+          "y": 2.816e-05,
+          "angle": 0.0
+        },
+        "amplitude": 1.0,
+        "shape": {
+          "type": "line",
+          "length": 5.852e-05
+        },
+        "time_signal": {
+          "type": "continuous_wave",
+          "ramp_time": 5.5038075707695096e-15
+        },
+        "start_time": 0.0
+      }
+    ],
+    "probes": [
+      {
+        "pose": {
+          "x": 4.9500000000000004e-05,
+          "y": 2.816e-05,
+          "angle": 0.0
+        },
+        "length": 4.4e-05
+      }
+    ]
+  },
+  "simulation": {
+    "duration": 2.568443533025771e-13,
+    "checkpoint_budget": null,
+    "auto_precompute": true
+  },
+  "display": {
+    "field_colormap": "wildfire",
+    "intensity_colormap": "magma",
+    "gain": 4.0,
+    "scale_mode": "fixed",
+    "playback_speed": 5.0,
+    "field_view_visible": true,
+    "intensity_view_visible": true
+  }
+}

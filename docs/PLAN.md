@@ -429,7 +429,7 @@ Goal: a Project file can be loaded, Precomputed and played back in a minimal win
   - Tests: 27 new (273 in total), about 41 s of them: the worker process 8.5 s, calibration 5 s, and the 2048² Precomputes. The suite takes about 165 s. Four of the new tests are marked `performance`: cancel, Precompute time, seek and GPU memory. The GPU memory test is skipped where `nvidia-smi` is missing.
 
 ### WP1.9: Lens validation and example Projects
-- [ ] **Status**
+- [x] **Status**: done 2026-12-21
 - **Depends on:** WP1.4, WP1.6, WP1.7, WP1.8
 - **Deliverables:**
   - V3 (Lens focus)
@@ -441,6 +441,56 @@ Goal: a Project file can be loaded, Precomputed and played back in a minimal win
 - **Acceptance:**
   - V3 passes.
   - Every example loads, Precomputes and passes a smoke check (no NaN, energy bounded).
+- **Notes:**
+  - **V3** in `tests/test_solver_validation.py` (about 6 s):
+    - The setup: a plano-convex Lens with n = 1.5, curved side toward the light (the orientation with the least spherical aberration), half aperture a = 40λ, f = 160λ. That gives Fresnel number a²/(λf) = 10 and numerical aperture 0.25. A Line Source as long as the aperture sends in the plane wave.
+    - 18 cells per vacuum wavelength, which is 12 in the glass: the resolution warning threshold, so the worst case a user gets without a warning.
+    - The peak is located in |U|², the steady-state amplitude fitted over two Periods on the row of cells along the axis.
+    - Spec gap filled (SPEC §7 V3): "within 10% of the thick-lens focal length" now reads "within 10% of f from the thick-lens (paraxial) focus". The helper `thick_lens_focus` in the test computes f and the back focal distance by the lensmaker's equation.
+  - **Even exact physics misses the paraxial focus.** New study `studies/lens_focus_reference.py` (NumPy only, about 2 s) finds the continuum peak: an exact ray trace through the Lens with TE Fresnel transmission and ray-tube amplitudes, then 2D Rayleigh-Sommerfeld diffraction from the flat rear surface. Peak against the paraxial focus, in % of f:
+
+    | | V3 Lens (NA 0.25, N = 10) | plano-convex example (NA 0.33, N = 6.7) |
+    |---|---|---|
+    | marginal-ray focus | −7.80 | −13.7 |
+    | exact 2D physics (continuum peak) | −3.77 | −6.61 |
+    | simulated, 18 cells per wavelength | −7.59 | – |
+    | simulated, 24 cells per wavelength | −6.02 | – |
+    | simulated, 30 cells per wavelength | −5.28 | – |
+    | simulated, extrapolated as 1/resolution² | −3.98 | – |
+
+    - The three resolutions converge cleanly at second order, and the extrapolation lands 0.2% of f (0.35λ) from the exact physics. So the solver gets the lens physics right. What is left is the scheme's dispersion: a wave travels slower on the grid, and more so in glass at 12 cells per wavelength than in vacuum at 18, so the glass acts like a slightly higher n and shortens the focus.
+    - **V3 passes with −7.6% against 10%.** The margin is modest, but the number is fully explained: −3.8% of it is physics and −3.8% is grid dispersion.
+    - Regression guard: the peak must lie between 0 and 5% of f short of the exact-physics peak. Grid dispersion only ever shortens the focus.
+    - A scratch cross-check with scipy's exact Hankel function (scipy is not a dependency) gave the same −3.76%.
+  - **Example Projects** in `examples/`, all 2048² visible (2208² padded), 20 cells per vacuum wavelength (13.2 in N-BK7, no warning), λ = 550 nm, every Edge absorbing, `checkpoint_budget` null:
+
+    | File | Setup | Signal | Periods / steps | Precompute (2048², fixed 1 GiB budget) | max \|u\| |
+    |---|---|---|---|---|---|
+    | `plano_convex_lens.json` | N-BK7, f = 60λ, half aperture 20λ, Probe at the paraxial focus | Continuous Wave, Line Source | 130 / 3,871 | 3.4 s (includes compiling) | 4.9 A |
+    | `double_slit.json` | reflective screen, slits 2λ wide and 10λ apart, Probe 60λ behind, **Gain 4** | Continuous Wave, Line Source over the full height | 140 / 4,169 | 2.2 s | 2.4 A |
+    | `prism.json` | equilateral N-BK7 prism, beam at minimum deviation (38.8°) | Continuous Wave, Gaussian Beam w₀ = 4λ | 130 / 3,871 | 2.4 s | 1.3 A |
+    | `concave_mirror.json` | Curved Mirror R = −80λ, aperture 56λ, Probe at the paraxial focus | Pulse, Line Source | 180 / 5,360 | 2.8 s | 7.6 A at the focus |
+
+    - **`examples/make_examples.py` is the source of truth.** It derives every length from the Design Wavelength. `test_examples.py` checks that the JSON files equal its output, so an edit to only one of them fails. To change an example, edit the script and run `uv run python examples/make_examples.py`. README updated.
+    - Checked by eye on snapshots (scratch only), and each shows what it should:
+      - Lens: a focus visibly drawn out along the axis (spherical aberration).
+      - Double slit: a fan of fringes under the single-slit envelope.
+      - Prism: the deviated beam, plus the reflection from the first face and a faint internal ghost beam, both physical.
+      - Mirror: a converging arc that collapses to a focus and spreads out again.
+    - The Lens example's Probe sits at the paraxial focus, 4–6λ beyond the brightest point (−6.6% of f in exact physics, more on the grid). That is deliberate: it shows the spherical aberration.
+  - **Smoke check** (`tests/test_examples.py`):
+    - Every example loads, its estimate has no warnings, and its Precompute completes with no overlaps.
+    - At 9 evenly spaced steps reached with `seek`: u, u^(n−1) and I are finite, and |u| < 20 A_max.
+    - Energy bounded. After a Pulse, the discrete energy never rises (measured: it falls at every sample). Under a Continuous Wave, the energy at the end must be less than 2 × the energy at 5/8 of the run (measured 1.00–1.28). An instability would grow it by orders of magnitude.
+    - "Sources stopped" comes from `GridSource.active_steps()`.
+  - **Interpretation, not a deviation:** "energy bounded" can't mean "conserved" here, because Sources feed energy in and Sponge Layers take it out. The two criteria above are the strongest ones that hold for any Scene.
+  - **For WP1.10:**
+    - Open `examples/plano_convex_lens.json` for the M1 criterion "plays back smoothly at 2048²".
+    - In a focus the fixed scale saturates at Gain 1: the Lens reaches 4.9 A and an Intensity of about 12.6 A², the mirror focus 7.6 A. That is expected (WP1.6 notes).
+    - The double slit sets Gain 4, so the viewer must honour `display.gain` from the file.
+  - **For WP1.11:** the examples and V3 are regression tests for the rasterizer too. With identical cells, V3 must give −7.59% again.
+  - **For M3 (focal length estimate):** the lensmaker's f overstates where the light focuses. Physics alone puts the peak 3.8% short at NA 0.25 and 6.6% short at NA 0.33, and the grid adds about 3.8% at 12 cells per wavelength in glass. Show the expected peak, or at least say so, as WP1.6 already advised for the Gaussian Beam.
+  - Tests: 10 new (283 in total), about 30 s of them: V3 6 s, the examples 24 s. The suite takes about 205 s.
 
 ### WP1.10: Minimal viewer
 - [ ] **Status**

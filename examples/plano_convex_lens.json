@@ -1,0 +1,78 @@
+{
+  "format_version": 1,
+  "scene": {
+    "width": 5.632e-05,
+    "height": 5.632e-05,
+    "cell_size": 2.75e-08,
+    "design_wavelength": 5.5e-07,
+    "edges": {
+      "periodic_x": false,
+      "periodic_y": false,
+      "left": "absorbing",
+      "right": "absorbing",
+      "bottom": "absorbing",
+      "top": "absorbing"
+    },
+    "optical_elements": [
+      {
+        "type": "lens",
+        "pose": {
+          "x": 9.014599483145334e-06,
+          "y": 2.816e-05,
+          "angle": 0.0
+        },
+        "radius_1": 1.711123879148616e-05,
+        "radius_2": null,
+        "centre_thickness": 4.829198966290665e-06,
+        "clear_aperture": 2.2e-05,
+        "material": {
+          "type": "library",
+          "name": "N-BK7"
+        }
+      }
+    ],
+    "sources": [
+      {
+        "pose": {
+          "x": 3.3e-06,
+          "y": 2.816e-05,
+          "angle": 0.0
+        },
+        "amplitude": 1.0,
+        "shape": {
+          "type": "line",
+          "length": 2.09e-05
+        },
+        "time_signal": {
+          "type": "continuous_wave",
+          "ramp_time": 5.5038075707695096e-15
+        },
+        "start_time": 0.0
+      }
+    ],
+    "probes": [
+      {
+        "pose": {
+          "x": 4.1249002871943315e-05,
+          "y": 2.816e-05,
+          "angle": 0.0
+        },
+        "length": 1.1e-05
+      }
+    ]
+  },
+  "simulation": {
+    "duration": 2.3849832806667876e-13,
+    "checkpoint_budget": null,
+    "auto_precompute": true
+  },
+  "display": {
+    "field_colormap": "wildfire",
+    "intensity_colormap": "magma",
+    "gain": 1.0,
+    "scale_mode": "fixed",
+    "playback_speed": 5.0,
+    "field_view_visible": true,
+    "intensity_view_visible": true
+  }
+}

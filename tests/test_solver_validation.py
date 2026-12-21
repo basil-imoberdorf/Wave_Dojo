@@ -1,5 +1,5 @@
-"""Validation tests V1 (plane-wave speed), V2 (Snell's law), V4 (Sponge Layer), V5 (energy) and
-V6 (determinism), SPEC §7 (WP1.5, V2 in WP1.6, V4 in WP1.7)."""
+"""Validation tests V1 (plane-wave speed), V2 (Snell's law), V3 (Lens focus), V4 (Sponge Layer),
+V5 (energy) and V6 (determinism), SPEC §7 (WP1.5, V2 in WP1.6, V3 in WP1.9, V4 in WP1.7)."""
 
 import math
 
@@ -18,6 +18,7 @@ from wave_dojo.model import (
     Edges,
     GaussianBeam,
     Lens,
+    LineSource,
     Pose,
     Pulse,
     Rectangle,
@@ -287,6 +288,132 @@ def test_v2_gaussian_beam_refracts_at_snells_angle(taichi_gpu):
     assert math.degrees(incident_wavevector) == pytest.approx(30.0, abs=0.5)
     assert math.degrees(refracted_wavevector) == pytest.approx(expected, abs=1.0)
     assert math.degrees(refracted_energy) == pytest.approx(expected, abs=1.0)
+
+
+# ============================================
+# V3: Lens focus
+# ============================================
+
+# Exact 2D physics puts the intensity peak of the V3 Lens 3.77% of f short of the paraxial focus
+# (spherical aberration and the diffraction focal shift; studies/lens_focus_reference.py)
+V3_CONTINUUM_PEAK_ERROR = -0.0377  # [-] (peak − paraxial focus) / f
+
+
+def thick_lens_focus(
+    radius_1: float, radius_2: float, thickness: float, refractive_index: float
+) -> tuple[float, float]:
+    """(effective focal length [m], back focal distance [m]) of a thick Lens in vacuum, by the
+    lensmaker's equation. A flat surface has radius ``math.inf``."""
+    n = refractive_index
+    power = (n - 1) * (
+        1 / radius_1 - 1 / radius_2 + (n - 1) * thickness / (n * radius_1 * radius_2)
+    )  # [1/m]
+    focal_length = 1 / power  # [m]
+    return focal_length, focal_length * (1 - (n - 1) * thickness / (n * radius_1))
+
+
+def test_v3_plano_convex_lens_focuses_within_10_percent_of_the_thick_lens_focal_length(
+    taichi_gpu,
+):
+    """A plane wave through a plano-convex Lens, n = 1.5, curved side first: the intensity peak
+    on the axis lies within 10% of f from the thick-lens focus (SPEC §7 V3).
+
+    Half aperture a = 40λ and f = 160λ: Fresnel number a²/(λf) = 10, numerical aperture 0.25.
+    18 cells per vacuum wavelength, which is 12 in the glass: the resolution warning threshold,
+    the worst case a user is allowed without a warning. The Line Source is as long as the
+    aperture, so no light passes beside the Lens. |U|² is the steady-state intensity (the
+    Intensity view's moving average of u² tends to |U|²/2), fitted over two Periods.
+
+    Measured peak against the paraxial focus, in % of f (WP1.9 notes):
+    - exact 2D physics: −3.77 (marginal rays −7.80),
+    - simulated at 18, 24 and 30 cells per wavelength: −7.59, −6.02 and −5.28. That converges
+      as 1/resolution² to −3.98, so the solver reproduces the physics and the rest is the
+      scheme's second-order dispersion, which makes the glass look slightly denser.
+    """
+    wavelength = 1e-6  # [m]
+    cell_size = wavelength / 18  # [m]
+    refractive_index = 1.5  # [-]
+    half_aperture = 40 * wavelength  # [m]
+    fresnel_number = 10.0  # [-]
+    focal_length = half_aperture**2 / (fresnel_number * wavelength)  # [m] 160 λ
+    radius = focal_length * (refractive_index - 1)  # [m] plano-convex: f = R / (n − 1)
+    sag = radius - math.sqrt(radius**2 - half_aperture**2)  # [m]
+    thickness = sag + 2 * wavelength  # [m] edge thickness 2 λ
+    front_vertex_x = 8 * wavelength  # [m]
+    rear_vertex_x = front_vertex_x + thickness  # [m]
+    thick_focal_length, back_focal_distance = thick_lens_focus(
+        radius, math.inf, thickness, refractive_index
+    )
+    assert thick_focal_length == pytest.approx(focal_length)  # flat rear: f is independent of t
+    focus_x = rear_vertex_x + back_focal_distance  # [m] paraxial focus
+    height = 2 * half_aperture + 20 * wavelength  # [m]
+    width = focus_x + 30 * wavelength  # [m]
+    lens = Lens(
+        pose=Pose(x=front_vertex_x + thickness / 2, y=height / 2),
+        radius_1=radius,  # centre of curvature on the +x side: convex toward the light
+        radius_2=math.inf,
+        centre_thickness=thickness,
+        clear_aperture=2 * half_aperture,
+        material=CustomIndexMaterial(refractive_index=refractive_index),
+    )
+    plane_wave = Source(
+        pose=Pose(x=front_vertex_x - 4 * wavelength, y=height / 2),
+        amplitude=1.0,
+        shape=LineSource(length=2 * half_aperture),
+        time_signal=ContinuousWave.with_default_ramp(wavelength),
+    )
+    scene = Scene(
+        width=width,
+        height=height,
+        cell_size=cell_size,
+        design_wavelength=wavelength,
+        edges=Edges.uniform(EdgeKind.ABSORBING),
+        optical_elements=[lens],
+        sources=[plane_wave],
+    )
+    medium = Medium.from_rasterized(rasterize(scene), wavelength)
+    with TaichiSolver(medium) as solver:
+        solver.load_sources(scene.sources, wavelength)
+        # the row of cells along the axis, from 2 λ behind the Lens to 3 λ before the Edge,
+        # read in one sample_line call through the cell centres (exact there)
+        row = math.floor((height / 2 - medium.origin[1]) / cell_size)
+        first_x = math.floor((rear_vertex_x + 2 * wavelength - medium.origin[0]) / cell_size)
+        last_x = math.floor((width - 3 * wavelength - medium.origin[0]) / cell_size)
+        sample_count = last_x - first_x + 1
+        centre_y = medium.origin[1] + (row + 0.5) * cell_size  # [m]
+        first = (medium.origin[0] + (first_x + 0.5) * cell_size, centre_y)
+        last = (medium.origin[0] + (last_x + 0.5) * cell_size, centre_y)
+        positions_x = first[0] + np.arange(sample_count) * cell_size  # [m]
+
+        phase_per_step = solver.sources[0].phase_per_step  # [rad]
+        steps_per_period = 2 * math.pi / phase_per_step  # [-]
+        settle_periods = 1.1 * width / wavelength + 10  # [-] cross the Scene, then settle
+        solver.step(round(settle_periods * steps_per_period))
+        time_samples = round(2 * steps_per_period)
+        phases = np.empty(time_samples)  # [rad]
+        samples = np.empty((time_samples, sample_count))  # [u]
+        for index in range(time_samples):
+            phases[index] = solver.step_number * phase_per_step
+            samples[index] = solver.sample_line(first, last, sample_count)
+            solver.step(1)
+    basis = np.stack([np.cos(phases), np.sin(phases), np.ones(time_samples)], axis=1)
+    coefficients, *_ = np.linalg.lstsq(basis, samples, rcond=None)
+    intensity = coefficients[0] ** 2 + coefficients[1] ** 2  # [u²] |U|²
+    peak = int(np.argmax(intensity))
+    left, middle, right = intensity[peak - 1 : peak + 2]
+    shift = 0.5 * (left - right) / (left - 2 * middle + right)  # [cells] parabola vertex
+    peak_x = positions_x[peak] + shift * cell_size  # [m]
+    peak_error = (peak_x - focus_x) / focal_length  # [-]
+    print(
+        f"V3: f = {focal_length / wavelength:.1f} λ, intensity peak {peak_error:+.2%} of f from "
+        f"the thick-lens focus (exact 2D physics {V3_CONTINUUM_PEAK_ERROR:+.2%}), peak "
+        f"amplitude {math.sqrt(intensity.max()):.2f} A"
+    )
+    assert abs(peak_error) < 0.10
+    # regression guard: the grid shortens the focus by its dispersion (3.8% of f here), it
+    # never lengthens it
+    assert -0.05 < peak_error - V3_CONTINUUM_PEAK_ERROR < 0.0
+    assert intensity.max() > 25  # it really focuses: about 6 A on the axis
 
 
 # ============================================
