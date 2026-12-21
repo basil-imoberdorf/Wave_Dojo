@@ -1,0 +1,37 @@
+[project]
+name = "wave-dojo"
+version = "0.1.0"
+description = "Build 2D optical setups and watch scalar waves travel through them (Taichi GPU solver)."
+readme = "README.md"
+requires-python = "==3.13.*"
+dependencies = [
+    "numpy>=2.0",
+    "taichi==1.7.4",  # pinned: releases are irregular and 1.7.4 is verified on Python 3.13 (ADR 0001)
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "ruff>=0.8",
+]
+
+[build-system]
+requires = ["uv_build>=0.9,<0.15"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+filterwarnings = [
+    # warnings raised inside Taichi 1.7.4 itself on Python 3.13, not by our code
+    "ignore::SyntaxWarning",
+    "ignore:.*getdefaultlocale.*:DeprecationWarning",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+extend-exclude = ["reference"]  # original prototype scripts, kept as they were
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "NPY"]

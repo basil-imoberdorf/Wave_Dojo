@@ -1,0 +1,227 @@
+# Wave Dojo: Specification
+
+What Wave Dojo is and how it behaves. This document changes rarely. Work packages and progress live in `docs/PLAN.md`. Domain terms (capitalised) are defined in `GLOSSARY.md`, and the reasoning behind major decisions is in `docs/adr/`.
+
+## 1. Purpose and scope
+
+Wave Dojo lets a user build a 2D optical setup (Lenses, Curved Mirrors, prisms, stops and Sources) and watch how waves travel through it. It is a tool for **physically honest, qualitative visualization**: the picture must show the right physics, but numbers read off it are indicative only ([ADR 0003](adr/0003-qualitative-fidelity-target.md)).
+
+Consequences the user must understand, stated in the in-app help:
+
+- **Scaled-down optics.** A 4096² grid holds about 100–400 wavelengths. Every setup is a miniature of a real instrument, where diffraction is far stronger than in the real thing.
+- **2D means cylindrical.** Every shape is the cross-section of an infinitely long cylinder, so a circular Lens behaves as a cylindrical lens. A Point Source in 2D fades as 1/√r and leaves a trailing wake behind its wavefront.
+- **One polarization.** The scalar field u corresponds to the out-of-plane electric field (TE polarization).
+
+### Non-goals
+
+- Changing the Scene while a simulation is running. Every Scene change triggers a new Precompute.
+- Quantitative lens design, vector electromagnetics, 3D, and nonlinear or time-varying materials.
+- Multiple wavelengths and colour rendering before milestone M4.
+- Any issue tracker or pull-request workflow. This is a solo project.
+
+## 2. Units and coordinates
+
+- All stored quantities are SI: lengths in m, time in s, damping in 1/s. The interface shows lengths in µm, and time in Periods with fs in brackets.
+- The origin is the bottom-left corner of the visible Scene, with x to the right and y upward. Angles are counter-clockwise from +x, stored in rad and shown in degrees.
+- Cells are square: one cell size dx (m) for both axes.
+
+## 3. Physics model
+
+### 3.1 Governing equation
+
+$$u_{tt} = c(\mathbf{x})^2 \, \nabla^2 u \;-\; \sigma(\mathbf{x})\, u_t \;+\; f(\mathbf{x}, t), \qquad c = c_0 / n$$
+
+| Symbol | Meaning | Unit |
+|---|---|---|
+| u | scalar wave field | [u] (arbitrary, set by Source amplitude) |
+| c₀ | speed of light in vacuum, 299 792 458 | m/s |
+| n | refractive index at the Design Wavelength | – |
+| σ | damping coefficient | 1/s |
+| f | Source term | [u]/s² |
+
+### 3.2 Materials
+
+| Kind | Effect on the grid | Rasterization |
+|---|---|---|
+| Transparent | sets c² = c₀²/n² | sub-cell smoothing: 4×4 samples per cell, cell value = area-weighted average of 1/n² (equivalently of c²) |
+| Reflective | u = 0 in the cell (Dirichlet condition) | staircase: a cell counts as inside when at least half of it is covered |
+| Absorbing | sets σ (user parameter, 1/s) | staircase, same rule |
+
+The space outside all Optical Elements is vacuum (n = 1). When Optical Elements overlap, the one **lower in the Project tree** wins. Overlaps are allowed (cemented doublets, cutting holes with an "air" element), but the Scene marks each overlap with a warning icon.
+
+The **Material Library** holds named transparent Materials with Sellmeier coefficients (initially N-BK7, N-SF11, fused silica, CaF₂) and a "Custom n" entry. Until M4, n is evaluated only at the Design Wavelength. The coefficients must come from a cited primary source (manufacturer datasheet), recorded next to the data.
+
+### 3.3 Discretization
+
+- **Scheme:** second-order leapfrog in time with the 5-point Laplacian in space. With damping:
+  $$u^{n+1}\left(1 + \tfrac{\sigma\Delta t}{2}\right) = 2u^n - \left(1 - \tfrac{\sigma\Delta t}{2}\right)u^{n-1} + \Delta t^2\left(c^2 L u^n + f^n\right)$$
+- **Time step:** set automatically and not user-editable: Δt = 0.95 · dx / (√2 · c₀), which is 95% of the stability limit for the fastest wave (vacuum).
+- **Precision:** fields are stored in float32 on the GPU. Source time signals are evaluated on the host in float64 each step and passed to the kernel as scalars, because float32 time would lose precision over long runs.
+- **Determinism:** the time step must give exactly the same result every time it runs from the same state ([ADR 0002](adr/0002-checkpoints-and-recompute-instead-of-stored-frames.md)). No atomics or unordered reductions in the step kernel.
+- **Resolution warning:** the Scene shows cells per wavelength in the densest Material, λ / (n_max · dx), and warns below 12.
+
+### 3.4 Edges and the Sponge Layer
+
+- **Periodic** is set per axis (x and/or y). Both Edges of a periodic axis connect to each other.
+- On a non-periodic axis, each Edge is **reflective** (u = 0 on the outermost row of cells) or **absorbing**.
+- An absorbing Edge gets a **Sponge Layer** outside the visible Scene: a damping profile σ(d) = σ_max (d / W)², where d is depth into the layer and the default width W is 4 vacuum Design Wavelengths. σ_max is tuned once in M1 to meet the reflection criterion in §7. Material values at the Edge are copied outward into the layer, so an element touching the Edge doesn't end abruptly in vacuum.
+- The Sponge Layer is hidden in the views and counts toward the memory estimate.
+
+### 3.5 Sources
+
+All Sources are **soft**: their term f is *added* to the field, so waves pass back through them. A Source has a Pose, an amplitude A, a shape and a time signal. Every Source in a Scene uses the Design Wavelength λ, with angular frequency ω = 2π c₀ / λ.
+
+**Shapes** (in the Source's local frame, which emits along local ±x):
+
+| Shape | Geometry | Amplitude normalization |
+|---|---|---|
+| Point Source | a single cell | field amplitude A at a distance of one wavelength (from the 2D Green's function, using the Hankel function H₀) |
+| Line Source | segment of length ℓ along local y, uniform | plane wave of amplitude A in its centre region |
+| Gaussian Beam | Line Source with amplitude profile exp(−s²/w₀²), length 4w₀ | peak amplitude A on the beam axis |
+
+The Gaussian Beam has an optional focus distance d along local +x (∞ means collimated). The focus is produced by delaying the time signal along the line by τ(s) = (d − √(d² + s²)) / c₀ + constant, so it also works for Pulses.
+
+A Line Source emits in **both** directions (±x). Emission in one direction only is listed in §9.
+
+**Time signals** (t measured from when the Source starts, T = one Period):
+
+| Signal | s(t) | Parameters (in Periods) |
+|---|---|---|
+| Continuous Wave | A sin(ωt) · r(t), with r(t) = sin²(πt / (2T_r)) for t < T_r, otherwise 1 | ramp time T_r, default 3 |
+| Pulse | A sin(ω(t − t₀)) · exp(−(t − t₀)² / (2τ²)), with t₀ = 4τ | envelope width τ, default 2 |
+| Wave Packet | A sin(ωt) · sin²(ωt/2) for 0 ≤ t ≤ T, otherwise 0 | none |
+
+### 3.6 Intensity
+
+The Intensity view shows the exponential moving average of u², updated every step:
+I ← I + (Δt / τ_I) (u² − I), with τ_I = 2 Periods. I is part of the solver state and of every Checkpoint.
+
+## 4. Architecture
+
+```
+gui (PySide6 + pyqtgraph)          M1: minimal viewer   M2+: full editor
+  │
+app services                        Precompute, playback clock, estimates, command layer (M2)
+  │
+  ├── model   (pure Python)         Project / Scene / elements / Material Library, JSON I/O
+  ├── raster  (pure Python+NumPy)   Scene → grid fields (c² coefficient, reflective mask, σ)
+  └── solver  (interface)           ← TaichiSolver implements it; no Qt, no Scene knowledge
+```
+
+- **The model knows nothing about Taichi or Qt.** It can be tested on its own.
+- **The solver interface** ([ADR 0001](adr/0001-pyside6-pyqtgraph-gui-with-headless-taichi-solver.md)) takes rasterized fields plus Source descriptions and provides:
+  - allocate and load the medium
+  - set and get state (Checkpoint)
+  - step n times
+  - `render(view rectangle, output size, field or intensity, colormap, range)`, returning an RGBA uint8 image the size of the screen view
+  - `sample_line(...)` for Probes
+
+  It must stay small enough to reimplement with CuPy or Warp.
+- **Threading:** all Taichi calls happen on one dedicated worker thread. The GUI talks to it through a queue and never blocks on it.
+- **Rendering:** crop, resample, colormap and scale on the GPU. Only the screen-sized image crosses to the host. Full-field copies are only for tests and export.
+
+### 4.1 Precompute, Checkpoints and playback
+
+- **Precompute:** after a Scene change, the whole simulation runs once from t = 0, saving a Checkpoint at regular intervals. A Checkpoint holds u^n, u^(n−1), I^n (float32) and the step number n.
+- **Checkpoint budget:** host RAM, default 25% of system RAM and user-adjustable. The interval is the total number of steps divided by the number of Checkpoints that fit. If the time to recompute from the nearest Checkpoint would exceed 0.5 s, the Scene shows a warning suggesting a larger budget or a shorter run.
+- **Seek to step m:** load the nearest Checkpoint at or before m, then step forward.
+- **Playback:** steps per Frame = round(speed × steps per Period / 60), where speed is in Periods per second of wall-clock time (0.25–20, default 5). The target is 60 Frames per second.
+- **Automatic Precompute** (M2): starts 0.5 s after the last edit, can be cancelled, and a new edit cancels a running one. While it runs, playback is disabled and the views show the last Frames greyed out. A toggle switches to a manual **Precompute** button.
+
+### 4.2 Estimates shown before a Precompute
+
+- GPU memory ≈ 5 float32 fields per cell, including the Sponge Layer.
+- Checkpoint memory = 12 bytes per cell per Checkpoint.
+- Precompute time = cells × steps / measured throughput. Throughput is measured once per machine and cached.
+
+## 5. Data model and Project file
+
+A Project is saved as **JSON**, with a top-level `format_version` integer. It stores only the description, never simulation results.
+
+```
+Project
+├── format_version
+├── scene
+│   ├── extent (width, height)              [m]
+│   ├── cell_size dx                        [m]
+│   ├── design_wavelength                   [m]   vacuum
+│   ├── edges: periodic_x, periodic_y; left/right/bottom/top ∈ {reflective, absorbing}
+│   ├── optical_elements  (ordered = tree order; later wins in overlaps)
+│   │     ├── Lens:          pose, R1, R2 [m, ±∞ allowed], centre_thickness [m], clear_aperture [m], material
+│   │     ├── Curved Mirror: pose, R [m], clear_aperture [m], thickness [m], material (reflective)
+│   │     ├── Basic Shape:   pose, rectangle | circle | ellipse | polygon (local vertices), material
+│   │     └── Optical Axis:  pose, [ (gap [m], element), … ]
+│   ├── sources: pose, amplitude, shape (+ parameters), time signal (+ parameters), start time
+│   └── probes:  pose, length [m]
+├── simulation: duration [s], checkpoint_budget [bytes], auto_precompute (bool)
+└── display:    field/intensity colormap, gain, scale mode (fixed | auto), playback speed, visible views
+```
+
+Geometry conventions:
+
+- **Lens:** the local origin is midway between the two vertices on the axis, local +x is the direction light travels, and the vertices sit at ∓t/2. The radius sign follows optics convention: R > 0 when the centre of curvature lies on the +x side. A biconvex lens has R₁ > 0 and R₂ < 0, and a flat surface has R = ∞.
+- **Optical Axis:** each attached element's position is the axis origin plus the running sum, along the axis, of Gaps and element thicknesses. Its rotation is the axis angle. A Gap is measured from the rear vertex of the previous element to the front vertex of this one, and the first Gap is measured from the axis origin. For a Basic Shape, its local x-extent counts as its thickness.
+- **Material:** a reference to a Material Library entry. Custom n and absorbing σ are stored inline.
+
+## 6. User interface (M2 onward)
+
+Dark theme throughout.
+
+**Menu bar.** File: New, Open, Save, Save As, Quit. Edit: Undo, Redo. View: show or hide each panel and view.
+
+**Left section.**
+- **Project tree.** The root is the Project. Its fixed children are Scene, Simulation and Display. The groups Sources, Optical Elements (including Optical Axes and their attached elements) and Probes appear once they have entries.
+- **Properties panel**, below the tree, edits the selected node. It shows the derived values and warnings from §3.3 and §4.2.
+
+**Middle section.**
+- **Views.** The Field view is on top and the Intensity view below. Each has a close button (×), and when one is closed the other fills the space. When the left and right sections are both closed, the middle section fills the window.
+- **Probe strip** below the views. For each Probe it shows u and intensity along its line at the current moment, coloured to match the Probe drawn in the views.
+- **Transport:** play/pause, restart from the beginning, a time slider in Periods (fs in brackets), and a speed control.
+- **Display controls** for each view: colormap dropdown, Gain, and scale mode.
+  - Field view: wildfire (default), Red-Black-Blue, Red-White-Blue. The wildfire anchors come from slanCM and are already sampled in `reference/wave_taichi.py`. The original slanCM data is in `C:\Users\basil\Documents\MATLAB\Colormaps\slanCM`.
+  - Intensity view: magma (default), jet, viridis, inferno, plasma. Magma is the default because its brightness rises evenly; jet's uneven brightness bands can create fringes that aren't in the data.
+- **Fixed scale** (default): the Field view spans ±A_max / Gain and the Intensity view spans [0, A_max² / Gain], where A_max is the largest Source amplitude. The optional auto mode scales each Frame to its own maximum.
+- **Zoom** with the mouse wheel, centred on the cursor. The two views are linked: zooming or panning one does the same to the other.
+
+**Right section: the Builder**, with three groups whose items are dragged onto a view:
+1. **Optical Elements:** Lens presets (biconvex, plano-convex, biconcave, plano-concave, meniscus), Curved Mirror (concave, convex), and Basic Shapes (rectangle, circle, ellipse, polygon), plus an Optical Axis.
+2. **Sources:** Point Source, Line Source, Gaussian Beam.
+3. **Probes.**
+
+**Scene overlays.**
+- Edges: reflective white, absorbing violet, periodic yellow.
+- Optical Element outlines: reflective white, absorbing violet, transparent light grey.
+- Overlaps get a warning icon.
+
+**Editing.**
+- Every Scene change goes through a command layer (`QUndoStack`), which provides undo and redo.
+- Elements can snap to the grid and to other elements.
+- Elements on an Optical Axis are moved by changing their Gap, not their Pose.
+
+## 7. Validation
+
+These automated tests must pass before M1 is complete. Scenes are built in code, and tolerances reflect the qualitative fidelity target.
+
+| # | Test | Pass criterion |
+|---|---|---|
+| V1 | Plane-wave speed | Measured phase velocity matches the scheme's own predicted (discrete) speed within 0.1% |
+| V2 | Snell's law | Gaussian Beam at 30° onto a flat n = 1.5 half-space: refraction angle within 1° of 19.47° |
+| V3 | Lens focus | Plano-convex lens, n = 1.5, Fresnel number ≥ 10: intensity peak within 10% of the thick-lens focal length |
+| V4 | Sponge Layer | Reflected amplitude of a Pulse < 2% at normal incidence and < 5% at 45° |
+| V5 | Energy | Closed reflective box, no damping: the scheme's discrete energy drifts < 10⁻³ (relative) over 10,000 steps |
+| V6 | Determinism | Two runs from the same Checkpoint are bit-for-bit identical after 1,000 steps |
+
+## 8. Performance targets (RTX 2070 SUPER, 8 GB VRAM, 16 GB RAM)
+
+- **Solver:** at least 12 G cell-updates/s at 2048² with the full medium. The bare stencil measured 29 G/s, and the extra coefficient and damping reads cost memory bandwidth.
+- **Playback:** 60 Frames per second at 2048² and default speed. 4096² is the stretch goal.
+- **Seeking:** under 0.5 s with the default Checkpoint budget.
+
+## 9. Open questions
+
+Decide these when they become relevant, not before:
+
+- **One-direction Line Sources.** A soft Line Source also emits backwards, toward the setup's rear. A total-field/scattered-field style injection would emit forward only. Revisit after M1 shows whether the backward wave is a nuisance.
+- **Absorbing Optical Elements.** A sharp jump in σ partly reflects waves. Consider an optional internal ramp if this looks wrong.
+- **Lateral offset (decenter) on an Optical Axis.** Currently not supported. Every attached element sits exactly on the axis.
+- **slanCM licence.** Check before publishing the code, and credit the source.

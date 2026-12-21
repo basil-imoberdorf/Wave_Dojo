@@ -1,0 +1,192 @@
+# Wave Dojo: Implementation Plan
+
+Work packages per milestone. The design lives in `docs/SPEC.md` (section numbers below refer to it) and the domain terms in `GLOSSARY.md`. Only the current milestone is planned in detail. Later milestones are an outline and get detailed when their turn comes, using what the previous milestone taught us.
+
+**Working rules**
+- **Each work package starts in a fresh Claude session.** The session begins by reading `CLAUDE.md`, this plan, the relevant `SPEC.md` sections, `GLOSSARY.md` and the ADRs. It works on that one package only.
+- **Every work package ends with a handoff.** Tick the status, then add a short *Notes* entry under the package: what was built, any deviations from the spec, measured numbers, and anything the next package must know. Then commit. The next session has no memory of this one, so whatever isn't written down is lost.
+- Write tests first where a work package has acceptance criteria that can be tested. Validation tests V1–V6 (SPEC §7) are written together with the package that makes them possible.
+- Tick a work package only when all its acceptance criteria pass and the code is committed.
+- If a package reveals that the spec is wrong, update `SPEC.md` first (and add an ADR if the change meets the ADR criteria), then continue.
+
+---
+
+## M1: Solver and minimal viewer (detailed)
+
+Goal: a Project file can be loaded, Precomputed and played back in a minimal window, and the physics is validated. Everything except the viewer is usable from a Python script.
+
+### WP1.1: Project skeleton and tooling
+- [x] **Status**: done 2026-12-21
+- **Depends on:** nothing
+- **Deliverables:**
+  - `pyproject.toml` managed with uv, with Python 3.13 and taichi 1.7.4 pinned
+  - `src/wave_dojo/` package layout and `tests/`
+  - pytest and ruff configured
+  - `.gitignore`
+  - first commit
+- **Acceptance:**
+  - `uv run pytest` passes a smoke test that starts Taichi on the GPU.
+  - `uv run ruff check` is clean.
+  - The benchmark from the grilling session (bare stencil, about 29 G cell-updates/s at 2048²) is reproduced in `benchmarks/` as a baseline.
+- **Notes:**
+  - uv 0.14.0 was installed with pip into the system Python 3.13. `uv sync` creates `.venv/`.
+  - Build backend: `uv_build`. Runtime dependencies are only numpy and taichi. PySide6 and pyqtgraph get added in WP1.10, not before.
+  - Taichi runs on the **CUDA** backend.
+  - `tests/conftest.py` provides the session fixture `taichi_gpu`, which starts Taichi once per test session. `test_smoke.py` checks that Taichi has not silently fallen back to the CPU.
+  - pytest ignores two warnings raised inside Taichi 1.7.4 on Python 3.13 (a SyntaxWarning in a docstring and the `getdefaultlocale` deprecation). The SyntaxWarning filter is global: if our own code ever triggers a SyntaxWarning, pytest won't show it.
+  - Baseline from `benchmarks/bench_stencil.py`, three runs, bare stencil, float32, RTX 2070 SUPER:
+
+    | Grid | Steps/s | G cell-updates/s |
+    |---|---|---|
+    | 2048² | about 6,850 | 28.6–28.9 |
+    | 4096² | about 1,500 | 25.1–25.2 |
+
+    One earlier run measured 24.9 at 2048², most likely GPU clock variation. WP1.5 should compare against the median of several runs.
+  - `reference/` keeps the original prototype scripts unchanged and is excluded from ruff.
+
+### WP1.2: Data model and Project JSON
+- [ ] **Status**
+- **Depends on:** WP1.1
+- **Deliverables:**
+  - Classes for Project, Scene, Edges, Optical Elements (Lens, Curved Mirror, Basic Shape, Optical Axis with Gaps), Sources, Probes, and Simulation and Display settings (SPEC §5)
+  - JSON load and save with `format_version`
+  - validation with clear error messages
+- **Acceptance:**
+  - Saving then loading returns an identical Project.
+  - Impossible states are rejected: a periodic axis with a per-Edge setting, a negative size, or an unknown Material.
+  - Positions of elements on an Optical Axis are derived correctly from the Gaps, including rotated axes.
+  - No imports of Taichi or Qt in the model.
+
+### WP1.3: Material Library
+- [ ] **Status**
+- **Depends on:** WP1.2
+- **Deliverables:**
+  - Sellmeier entries for N-BK7, N-SF11, fused silica and CaF₂, each with a cited primary source
+  - the "Custom n" entry
+  - evaluation of n at the Design Wavelength
+- **Acceptance:** n at 587.6 nm matches the cited datasheet's n_d to 5 decimals for every entry.
+
+### WP1.4: Rasterization (Scene → grid fields)
+- [ ] **Status**
+- **Depends on:** WP1.2, WP1.3
+- **Deliverables:**
+  - Geometry for Lens, Curved Mirror and Basic Shapes in their local frames, transformed by Pose
+  - 4×4 sub-cell smoothing of 1/n² for transparent Materials, and the half-coverage staircase rule for reflective and absorbing ones
+  - overlap resolution by tree order, plus a list of overlap warnings
+  - Sponge Layer padding, with Material values copied outward at the Edges
+  - output: the c² coefficient field, the reflective mask and the σ field, as NumPy float32
+- **Acceptance:**
+  - The total covered area of a circle, an ellipse and a Lens matches the analytic area within 0.5%.
+  - A Lens rasterized at two sub-cell offsets gives the same total 1/n².
+  - Overlap order is respected, and an overlap is reported.
+  - The padded size matches the memory estimate.
+
+### WP1.5: Solver core
+- [ ] **Status**
+- **Depends on:** WP1.1, WP1.4
+- **Deliverables:**
+  - the solver interface (SPEC §4)
+  - `TaichiSolver`: the leapfrog step with c², σ and the reflective mask, periodic and reflective Edges, automatic Δt (SPEC §3.3), and the Intensity moving average (§3.6)
+  - get and set state
+  - `sample_line`
+  - throughput benchmark
+- **Tip:** a reflective cell can be encoded as a cell whose coefficient is 0 and whose u starts at 0. The step then keeps it at 0 with no branch in the kernel.
+- **Acceptance:**
+  - V1 (plane-wave speed) passes.
+  - V5 (energy) passes.
+  - V6 (determinism) passes.
+  - At least 12 G cell-updates/s at 2048² with the full medium (SPEC §8).
+
+### WP1.6: Sources
+- [ ] **Status**
+- **Depends on:** WP1.5
+- **Deliverables:**
+  - Point Source, Line Source and Gaussian Beam (including the focus delay)
+  - Continuous Wave, Pulse and Wave Packet time signals, evaluated in float64 on the host
+  - amplitude normalization (SPEC §3.5)
+  - rotation by Pose
+- **Acceptance:**
+  - A Line Source produces a plane wave of amplitude A within 2%.
+  - A Point Source gives amplitude A at one wavelength within 5%.
+  - A focused Gaussian Beam's intensity peak is within 10% of the set focus distance.
+  - V2 (Snell's law) passes.
+
+### WP1.7: Edges and Sponge Layer tuning
+- [ ] **Status**
+- **Depends on:** WP1.5, WP1.6
+- **Deliverables:**
+  - the absorbing-Edge damping profile
+  - σ_max tuned and documented
+  - a short note in `SPEC.md` §3.4 with the chosen value and the reflection measured
+- **Acceptance:** V4 (reflection < 2% at normal incidence, < 5% at 45°) passes for Pulses at the Design Wavelength.
+
+### WP1.8: Precompute, Checkpoints and estimates
+- [ ] **Status**
+- **Depends on:** WP1.5, WP1.6
+- **Deliverables:**
+  - a Precompute runner on a dedicated worker thread, which can be cancelled
+  - the Checkpoint store with a RAM budget and automatic interval (SPEC §4.1)
+  - seek to any step
+  - estimates of GPU memory, Checkpoint memory and Precompute time, and the cells-per-wavelength warning (SPEC §4.2, §3.3)
+- **Acceptance:**
+  - Seeking to step m gives the same state, bit for bit, as running straight to m.
+  - Cancelling stops within 0.2 s.
+  - Estimates are within 20% of measured values at 2048².
+  - Seeking takes under 0.5 s at 2048² with the default budget.
+
+### WP1.9: Lens validation and example Projects
+- [ ] **Status**
+- **Depends on:** WP1.4, WP1.6, WP1.7, WP1.8
+- **Deliverables:**
+  - V3 (Lens focus)
+  - example Project files in `examples/`, used as demos and regression tests:
+    - plane wave through a plano-convex Lens
+    - double slit
+    - prism
+    - concave mirror focusing
+- **Acceptance:**
+  - V3 passes.
+  - Every example loads, Precomputes and passes a smoke check (no NaN, energy bounded).
+
+### WP1.10: Minimal viewer
+- [ ] **Status**
+- **Depends on:** WP1.8
+- **Deliverables:**
+  - a PySide6 window with the Field view and Intensity view (pyqtgraph)
+  - GPU rendering: crop, resample, colormap and scale (SPEC §4), with wildfire and magma only
+  - fixed scale with a Gain slider
+  - play/pause, restart, time slider and speed
+  - open a Project file from the command line
+- **Do first:** measure the cost of copying a screen-sized RGBA image from Taichi to the host. The 110 ms measured for a full field during the grilling session is probably start-up overhead, but must be confirmed.
+- **Acceptance:**
+  - 60 Frames per second at 2048² at default speed.
+  - Scrubbing the slider shows the correct Frame within 0.5 s.
+  - The GUI never freezes during a Precompute.
+
+**M1 done when:** all of WP1.1–WP1.10 are ticked, V1–V6 pass, and the plano-convex example plays back smoothly at 2048².
+
+---
+
+## M2: Editor (outline)
+
+- Full window layout: menu bar, the three sections, closable views that hand their space to the remaining one, dark theme (SPEC §6).
+- Project tree and Properties panel, with derived values and warnings.
+- Builder palette with drag-and-drop onto the views.
+- Command layer and undo/redo, which fills the Edit menu.
+- File menu: New, Open, Save, Save As.
+- Automatic Precompute: 0.5 s delay, cancellable, old Frames greyed out while it runs, manual toggle.
+- All colormaps, scale mode, and linked zoom centred on the cursor.
+- Scene overlays: Edge and element outline colours.
+
+## M3: Optical design convenience (outline)
+
+- Lens and Curved Mirror editing (presets, numeric fields, handles in the views), with an estimated focal length from the lensmaker's equation.
+- Optical Axis in the interface: attach and detach elements, edit Gaps, move or rotate the whole axis.
+- Snap to grid and to elements, and overlap warning icons.
+- Probes: placement, the Probe strip with profile plots.
+- Memory and time estimates shown before a Precompute, with warnings.
+
+## M4: Colour and accuracy upgrades (outline)
+
+- Multiple wavelengths: one run per wavelength with n(λ) from the Material Library, composited into a colour image. The apochromat becomes possible.
+- Revisit the open questions in SPEC §9 (one-direction Line Source, PML).
