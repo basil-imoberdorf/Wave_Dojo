@@ -35,6 +35,16 @@ exist anyway (one per buffer order) are the two Intensity variants, and the kern
 number argument (each scalar argument costs about 12 µs per launch). The d_x, d_y lookups come
 from the cache. With d_m = 0, adding it changes no bit, so both variants agree exactly.
 
+**Blocks per launch (WP1.16).** The byte count holds only while the neighbour rows come from the
+cache. Taichi launches at most 1280 blocks of 128 threads by default, so on a large grid every
+thread jumps 163,840 cells ahead, over and over, and the blocks drift apart: the larger the grid,
+the more neighbour rows were read from DRAM again (89% of the present speed at 2048², 57% at 4096²).
+``initialize_taichi`` raises the limit to ``MAXIMUM_BLOCKS_PER_LAUNCH``, so the running blocks
+sweep over the grid together (``studies/step_throughput.py``). It only changes which thread
+computes a cell, never the arithmetic, so the bits stay the same. Taichi also reserves 20 bytes of
+random number state for each of blocks × ``max_block_dim`` threads, used or not, so
+``max_block_dim`` is lowered to the 128 threads every loop here uses: 80 MiB instead of 640.
+
 **Active region (WP1.12).** Only the cells in a box outside which u^n, u^(n−1) and I are still
 exactly 0 are computed (``active_region.py``). The kernels loop over the whole grid and skip the
 other cells before touching the fields: threads are cheap, memory traffic is not. A box as loop
@@ -102,17 +112,29 @@ from wave_dojo.solver.sources import (
 
 GPU_ARCHS = (ti.cuda, ti.vulkan, ti.opengl, ti.dx11, ti.metal)
 _EDGE_TOLERANCE_CELLS = 1e-6  # [-] sample points this close outside the grid still count as inside
+# Blocks of 128 threads per launch. High enough that threads hardly jump at 4096² (131,072 blocks'
+# worth of cells), low enough not to slow down loops that always launch the full number: those
+# whose length is an argument, as in ``_render`` (module docstring, WP1.16).
+MAXIMUM_BLOCKS_PER_LAUNCH = 32_768  # [-]
+THREADS_PER_BLOCK = 128  # [-] Taichi's default for every loop, here also the most it allows
 
 
 def initialize_taichi(require_gpu: bool = True):
-    """Start Taichi on the GPU with float32 as default (SPEC §3.3), once per process.
+    """Start Taichi on the GPU with float32 as default (SPEC §3.3), once per process, with the
+    blocks per launch that the step kernel needs on large grids (module docstring).
 
     Does nothing if Taichi is already running, because ``ti.init`` again would destroy every
     existing field. Returns the active arch. Raises RuntimeError if ``require_gpu`` and Taichi
     fell back to the CPU, which ``ti.gpu`` does silently.
     """
     if impl.get_runtime().prog is None:
-        ti.init(arch=ti.gpu, default_fp=ti.f32, log_level=ti.WARN)
+        ti.init(
+            arch=ti.gpu,
+            default_fp=ti.f32,
+            log_level=ti.WARN,
+            saturating_grid_dim=MAXIMUM_BLOCKS_PER_LAUNCH,
+            max_block_dim=THREADS_PER_BLOCK,
+        )
     arch = impl.current_cfg().arch
     if require_gpu and arch not in GPU_ARCHS:
         raise RuntimeError(f"Taichi is running on {arch}, expected a GPU backend")

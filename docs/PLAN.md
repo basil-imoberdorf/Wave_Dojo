@@ -33,32 +33,9 @@ Goal: a Project file can be loaded, Precomputed and played back in a minimal win
 | WP1.13 Fewer bytes per cell-update | done | 17.7 G/s at 2048² (1.34×), no gain at 4096² |
 | WP1.14 Study: fourth-order Laplacian | done | Go (ADR 0005), default 10 cells/λ |
 | WP1.15 Fourth-order Laplacian | done | 3.1–3.8× faster example Precomputes, V3 twice as accurate |
-| WP1.16 Study: throughput at 4096² | open, optional | below |
+| WP1.16 Study: throughput at 4096² | done | 19.6 instead of 11.1 G/s at 4096², two start settings for Taichi. Precompute estimates within 6% from 1024² to 4096² |
 
-**M1 done 2026-12-22.** The plano-convex example at 2048² (20 cells/λ, now `examples/plano_convex_lens_2048.json`) plays back well (checked by the user). Its smoke check in `tests/test_examples.py` was added without being run on the GPU: WP1.16 was changing the solver in the same checkout. The next full test run covers it. Feedback for M2: the time slider must jump to where it's clicked, the dark theme must cover the whole window, and a new Scene should be three times as wide as high (SPEC §5, §6).
-
-### Open items
-
-### WP1.16: Study: step throughput at 4096²
-- [ ] **Status**
-- **Depends on:** WP1.13. **Independent of M2 and not required for M1 done**: it touches only the solver's internals (`taichi_solver.py`), the calibration and the estimates, behind the unchanged Solver interface. **Its timings are only valid on an otherwise idle GPU**: don't run it while another session runs GPU tests or benchmarks.
-- **Why:** the step kernel is bound by memory bandwidth at 2048² but not above about 3000² (WP1.13 notes, SPEC §8). `bench_solver.py`, no Sources, G cell-updates/s:
-
-  | Grid | 28 bytes (WP1.12) | 20 bytes (WP1.13, no absorbing Material) | 24 bytes (WP1.13, absorbing stop) |
-  |---|---|---|---|
-  | 2048² | 13.2 | 17.7 | 15.1 |
-  | 3072² | – | 14.1 | – |
-  | 4096² | 10.9 | 10.7–10.9 | 9.5 |
-
-  At 4096² fewer bytes gave nothing, and the absorbing variant got slower. Already ruled out: heat and clocks (2048² holds 17.6 over 8,000 steps), the grid being a power of two (3072² lies between), the Sponge Layer lookups (leaving them out was no faster). So the Precompute estimate, calibrated at 2048², is 51–68% optimistic at 4096². 4096² is the stretch goal for playback (SPEC §8).
-- **Deliverables:**
-  1. **Find the limit.** A throughput sweep over grid size (e.g. 1024² to 4416² in steps of 256) for the plain stencil (`bench_stencil.py`) and the full kernel, both variants. Per-kernel GPU times from Taichi's kernel profiler, and from Nsight Compute if installed (achieved DRAM bandwidth, L2 hit rate, stalls). Candidates: how Taichi's struct-for maps the 2D loop onto thread blocks, so how many rows are in flight against the ±2-row stencil; L2 reuse of the neighbour rows; TLB reach.
-  2. **Try the cheap fixes**, each measured at 1024², 2048² and 4096²: a tiled field layout (`ti.root.dense(ti.ij, tiles).dense(ti.ij, tile)`, so a thread block covers a 2D tile, not part of a row), `ti.loop_config(block_dim=…)`, padding the row length. Keep the loops as `for ix, iy in field` (WP1.12 notes: in `ti.ndrange` loops `+=` becomes an atomic add with other rounding), and own-cell loads in the kernel body (WP1.15 notes).
-  3. **Estimates:** whatever the outcome, the calibration must predict 4096². For example a second throughput measurement at 4096² and interpolation in the cell count. Mind the calibration time (now 6.7 s) and the GPU memory a 4096² grid needs. Bump `CALIBRATION_VERSION`.
-- **Acceptance:**
-  - The cause of the drop explained with measurements, or the candidates ruled out with numbers.
-  - If a fix is adopted: the same bits as before on the example Projects and the V6 Scene (a layout change doesn't change the arithmetic, so it should be bit-identical), no slowdown at 1024² or 2048², throughput at 4096² reported, the GUI stall during a Precompute still under 0.25 s once warm, all tests pass.
-  - Precompute and longest-seek estimates within 20% at 1024², 2048² and 4096² (`bench_precompute.py`).
+**M1 done 2026-12-22.** The plano-convex example at 2048² (20 cells/λ, now `examples/plano_convex_lens_2048.json`) plays back well (checked by the user). Feedback for M2: the time slider must jump to where it's clicked, the dark theme must cover the whole window, and a new Scene should be three times as wide as high (SPEC §5, §6).
 
 ### Carried forward from M1
 
@@ -86,8 +63,9 @@ What later packages must know, with the package whose notes in `docs/plan/M1.md`
 - A Wave Packet is broadband, so grid dispersion reshapes it as it travels. The fixed scale saturates in a focus (Lens about 4.9 A) and next to a Point Source.
 
 **Performance and tests**
-- **Timing tests and benchmarks are only valid on an idle GPU.** Another session running tests slows stepping by up to 40% (WP1.10, WP1.11). Rerun timing failures alone.
-- At 4096² playback reaches 42 Frames/s, scrubs take up to 0.8 s, and the estimates are 51–68% optimistic (WP1.10, WP1.13, WP1.16).
+- **Timing tests and benchmarks are only valid on an idle GPU.** Another session running tests slows stepping by up to 40% (WP1.10, WP1.11), a browser animating a page by about 12%, also in a calibration, which is then cached (WP1.16). Rerun timing failures alone.
+- At 4096² the Lens example plays at 58 Frames/s, scrubs take up to 0.6 s, and a Precompute stalls the GUI for up to 0.34 s (WP1.16).
+- Taichi must be started with `initialize_taichi`: its two settings keep large grids fast and save 0.6 GB of GPU memory. Loops can't have more than 128 threads per block (WP1.16).
 - `_KernelLauncher` relies on Taichi 1.7.4 internals: check it before any Taichi upgrade (WP1.12).
 - Step kernel rules: own-cell loads in the kernel body, not in a `ti.func` (7%, WP1.15); loops as `for ix, iy in field` (WP1.12); each scalar kernel argument costs about 12 µs per launch (WP1.12).
 - Any edit to `raster/sampling_kernel.py` invalidates Numba's cache: the next process compiles for about 4.3 s (WP1.11).

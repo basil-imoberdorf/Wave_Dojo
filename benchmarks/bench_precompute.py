@@ -175,8 +175,8 @@ def main() -> None:
         f"minimum step time "
         f"{calibration.minimum_step_time * 1e6:.0f} µs, Checkpoint save "
         f"{calibration.checkpoint_save_rate / 1e9:.2f} GB/s, load "
-        f"{calibration.checkpoint_load_rate / 1e9:.2f} GB/s, rasterize "
-        f"{calibration.rasterize_rate / 1e6:.1f} M cells/s"
+        f"{calibration.checkpoint_load_rate / 1e9:.2f} GB/s, Scene set-up "
+        f"{calibration.scene_setup_rate / 1e6:.1f} M cells/s"
     )
     print(f"system RAM {system_memory() / 2**30:.1f} GiB")
     simulation = Simulation(calibration=calibration)

@@ -1,6 +1,7 @@
 """Solver throughput with the full medium at 2048² (SPEC §8, WP1.5 acceptance), also with
 Sources active at every step (WP1.6), and without an absorbing Material, where the kernel
-doesn't read the damping field (WP1.13).
+doesn't read the damping field (WP1.13). The same at 4096², where the neighbour rows stay in the
+cache only with enough blocks per launch (WP1.16: 10 to 11.6 G cell-updates/s without).
 
 Marked ``performance``: deselect with ``-m "not performance"`` when the GPU is busy with
 something else. ``benchmarks/bench_solver.py`` gives the detailed numbers.
@@ -17,7 +18,6 @@ from wave_dojo.model import ContinuousWave, GaussianBeam, PointSource, Pose, Sou
 from wave_dojo.solver import Medium, SolverState
 from wave_dojo.solver.taichi_solver import TaichiSolver
 
-GRID_CELLS = 2048  # [-] per axis
 TIMED_STEPS = 500  # [-] per run
 RUNS = 3  # [-] the median is compared, as WP1.1 recommends
 REQUIRED_CELL_UPDATES_PER_SECOND = 12e9  # [1/s] SPEC §8
@@ -27,10 +27,10 @@ DESIGN_WAVELENGTH = 1e-6  # [m] 10 cells per wavelength, the default (SPEC §3.3
 CELL_SIZE = 100e-9  # [m]
 
 
-def always_active_sources() -> list[Source]:
+def always_active_sources(grid_cells: int) -> list[Source]:
     """A focused Gaussian Beam across 60% of the grid's height and a Point Source, both
     Continuous Waves, so the kernel with Sources runs at every step."""
-    size = GRID_CELLS * CELL_SIZE  # [m]
+    size = grid_cells * CELL_SIZE  # [m]
     signal = ContinuousWave.with_default_ramp(DESIGN_WAVELENGTH)
     return [
         Source(
@@ -54,10 +54,11 @@ def always_active_sources() -> list[Source]:
     [(False, True), (True, True), (False, False)],
     ids=["no Sources", "with Sources", "no Sources, no absorbing Material"],
 )
-def test_full_medium_reaches_12_g_cell_updates_per_second_at_2048(
-    taichi_gpu, with_sources, absorbing
+@pytest.mark.parametrize("grid_cells", [2048, 4096])
+def test_full_medium_reaches_12_g_cell_updates_per_second(
+    taichi_gpu, grid_cells, with_sources, absorbing
 ):
-    shape = (GRID_CELLS, GRID_CELLS)
+    shape = (grid_cells, grid_cells)
     generator = np.random.default_rng(0)
     coefficient = generator.uniform(0.3, 1.0, shape)  # [-] every cell reads its own 1/n²
     coefficient[[0, -1], :] = 0.0  # reflective outer rows, as the rasterizer makes them
@@ -83,7 +84,7 @@ def test_full_medium_reaches_12_g_cell_updates_per_second_at_2048(
             SolverState(step_number=0, field=field, previous_field=field, intensity=intensity)
         )
         if with_sources:
-            solver.load_sources(always_active_sources(), DESIGN_WAVELENGTH)
+            solver.load_sources(always_active_sources(grid_cells), DESIGN_WAVELENGTH)
         solver.step(300)  # compile both ping-pong instances and let the GPU clocks ramp up
         ti.sync()
         rates = []
@@ -91,12 +92,13 @@ def test_full_medium_reaches_12_g_cell_updates_per_second_at_2048(
             start = time.perf_counter()  # [s]
             solver.step(TIMED_STEPS)
             ti.sync()
-            rates.append(GRID_CELLS**2 * TIMED_STEPS / (time.perf_counter() - start))  # [1/s]
+            rates.append(grid_cells**2 * TIMED_STEPS / (time.perf_counter() - start))  # [1/s]
     median_rate = statistics.median(rates)  # [1/s]
     label = ("with Sources" if with_sources else "no Sources") + (
         "" if absorbing else ", no absorbing Material"
     )
     print(
-        f"full medium at 2048², {label}: {[f'{rate / 1e9:.2f}' for rate in rates]} G cell-updates/s"
+        f"full medium at {grid_cells}², {label}: "
+        f"{[f'{rate / 1e9:.2f}' for rate in rates]} G cell-updates/s"
     )
     assert median_rate >= REQUIRED_CELL_UPDATES_PER_SECOND

@@ -45,7 +45,7 @@ CALIBRATION = MachineCalibration(
     minimum_step_time=150e-6,
     checkpoint_save_rate=2e9,
     checkpoint_load_rate=3e9,
-    rasterize_rate=8e6,
+    scene_setup_rate=8e6,
     backend="cuda",
     machine=current_machine(),
 )
@@ -122,7 +122,7 @@ def test_the_minimum_interval_keeps_saving_at_a_tenth_of_the_steps_and_seeks_qui
     assert minimum_checkpoint_interval(None, large) == 1
 
 
-def test_the_time_estimates_add_up_rasterizing_stepping_and_checkpoints():
+def test_the_time_estimates_add_up_scene_setup_stepping_and_checkpoints():
     estimate = estimate_precompute(project(), CALIBRATION, total_memory=16 * GIB)
     cells = estimate.cell_count
     plan = estimate.checkpoint_plan

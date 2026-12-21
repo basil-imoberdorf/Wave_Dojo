@@ -6,13 +6,15 @@ rasterizing or touching the GPU.
 - **GPU memory:** the solver's 5 float32 fields per cell (SPEC §4.2), rounded up to Taichi's
   32 MiB allocation blocks, plus one block for Taichi's own buffers. Fitted to Taichi 1.7.4 on
   CUDA (WP1.8 notes): at 2048² the bare fields are 80 MiB, but Taichi takes 128 MiB.
-  The CUDA context itself (about 135 MiB per process) is not included.
+  What Taichi takes at its start (about 220 MiB per process: the CUDA context and 80 MiB of random
+  number state, WP1.16) is not included.
 - **Checkpoint memory:** 12 bytes per cell per Checkpoint (``checkpoints.CheckpointPlan``).
-- **Precompute time:** rasterization + the time of every step + Checkpoints × time to save one,
-  from the ``MachineCalibration``. A step costs the cells of its active region
-  (``active_cells_per_step``), which is known in advance for a run from rest, at the measured
-  throughput with or without an absorbing Material (``has_absorbing_material``). Kernel
-  compilation (about 1 s when the grid shape changes) is not included.
+- **Precompute time:** Scene set-up (rasterizing it and loading its Medium onto the GPU) + the time
+  of every step + Checkpoints × time to save one, from the ``MachineCalibration``. A step costs
+  the cells of its active region (``active_cells_per_step``), which is known in advance for a run
+  from rest, at the measured throughput with or without an absorbing Material
+  (``has_absorbing_material``). Kernel compilation (about 1 s when the grid shape changes) is not
+  included.
 - **Longest seek:** loading a Checkpoint plus the longest recompute from it. SPEC §4.1 warns
   above 0.5 s.
 - **Cells per wavelength** in the densest Material, λ / (n_max dx). SPEC §3.3 warns below 6.
@@ -114,7 +116,7 @@ def cells_per_wavelength(scene: Scene) -> float:
 
 def gpu_memory_estimate(layout: GridLayout) -> int:
     """GPU memory [byte] of the solver: 5 float32 fields per cell (SPEC §4.2), in Taichi's 32 MiB
-    blocks, plus one block for Taichi's own buffers. Excludes the CUDA context."""
+    blocks, plus one block for Taichi's own buffers. Excludes what Taichi takes at its start."""
     field_bytes = GPU_FIELDS_PER_CELL * BYTES_PER_FLOAT32 * layout.cell_count  # [byte]
     blocks = math.ceil(field_bytes / TAICHI_ALLOCATION_BLOCK) + 1  # [-]
     return blocks * TAICHI_ALLOCATION_BLOCK
@@ -281,7 +283,7 @@ def estimate_precompute(
             active_cells_per_step(scene, layout, plan.total_steps), absorbing
         )  # [s]
         precompute_time = (
-            calibration.rasterize_time(cell_count)
+            calibration.scene_setup_time(cell_count)
             + float(step_times.sum())
             + plan.checkpoint_count * calibration.checkpoint_save_time(cell_count)
         )

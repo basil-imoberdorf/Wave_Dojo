@@ -15,7 +15,7 @@ reports:
   load them (rasterize, upload, and the first call that compiles the kernel with Sources).
 
 SPEC §8 targets at least 12 G cell-updates/s at 2048². The bare 5-point stencil
-(bench_stencil.py) measured about 29.
+(bench_stencil.py) measures about 32.
 
 Usage:
     uv run python benchmarks/bench_solver.py [--sizes 2048 4096] [--steps 1000] [--runs 5]

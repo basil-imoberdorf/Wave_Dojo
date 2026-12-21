@@ -6,13 +6,16 @@ come from six measured numbers (``MachineCalibration``):
 
 - the step throughput in cell-updates/s on a 2048² grid with the full medium and Sources, and
   every cell active: once with an absorbing Material, once without. Without one, the step
-  kernel doesn't read the damping field and runs about 1.17× faster (WP1.13),
+  kernel doesn't read the damping field and runs about 1.17× faster (WP1.13). The throughput is
+  the same from 2048² to 4416² (WP1.16), so one grid size is enough,
 - the shortest time per step, on a tiny grid with a Source. It is the launch cost, which limits
   small grids and small active regions,
 - the speed of saving and loading a Checkpoint (``get_state``, ``set_state``) in bytes/s,
-- the rasterization speed in cells/s, on a typical Scene, warm (WP1.11).
+- the Scene set-up speed in cells/s, on a typical Scene, warm: rasterizing it (WP1.11), making
+  the Medium and copying it to the GPU. The copy takes about three times as long as the
+  rasterization (WP1.16).
 
-``measure_machine`` takes about 6 s, most of it compiling kernels for its two grids. It needs
+``measure_machine`` takes about 7 s, most of it compiling kernels for its two grids. It needs
 Taichi, so it must run on the thread that initialized Taichi. The rest of this module is pure
 Python: the dataclass and its JSON cache, keyed by Taichi backend and machine name. A cache from
 another machine, backend or ``CALIBRATION_VERSION`` is ignored.
@@ -32,7 +35,7 @@ import numpy as np
 
 from wave_dojo.app.checkpoints import CHECKPOINT_BYTES_PER_CELL
 
-CALIBRATION_VERSION = 5  # [-] bump when the measurement or the solver changes in speed
+CALIBRATION_VERSION = 6  # [-] bump when the measurement or the solver changes in speed
 CALIBRATION_GRID_CELLS = 2048  # [-] padded edge of the calibration grid (SPEC §8 target size)
 LAUNCH_GRID_CELLS = 64  # [-] edge of the tiny grid that measures the launch cost
 _TIMED_RUN_DURATION = 0.3  # [s] wall-clock time of each timed stepping run
@@ -49,7 +52,7 @@ class MachineCalibration:
     minimum_step_time: float  # [s] time per step on a tiny grid (launch cost)
     checkpoint_save_rate: float  # [byte/s] get_state
     checkpoint_load_rate: float  # [byte/s] set_state
-    rasterize_rate: float  # [1/s] cells per second, typical Scene
+    scene_setup_rate: float  # [1/s] cells per second to rasterize a Scene and load its Medium
     backend: str  # Taichi arch name, e.g. "cuda"
     machine: str  # platform.node()
     calibration_version: int = CALIBRATION_VERSION
@@ -76,11 +79,12 @@ class MachineCalibration:
         """Time [s] to load one Checkpoint of cell_count cells."""
         return CHECKPOINT_BYTES_PER_CELL * cell_count / self.checkpoint_load_rate
 
-    def rasterize_time(self, cell_count: int) -> float:
-        """Time [s] to rasterize a typical Scene of cell_count cells, warm. Scenes with large
-        covered areas take up to about 1.5× longer (WP1.11). The first call in a process takes
-        about 0.5 s more unless ``prepare_rasterizer`` ran (the worker runs it)."""
-        return cell_count / self.rasterize_rate
+    def scene_setup_time(self, cell_count: int) -> float:
+        """Time [s] to rasterize a typical Scene of cell_count cells and load its Medium onto the
+        GPU, warm. Rasterizing Scenes with large covered areas takes up to about 1.5× longer
+        (WP1.11). The first call in a process takes about 0.5 s more unless
+        ``prepare_rasterizer`` ran (the worker runs it)."""
+        return cell_count / self.scene_setup_rate
 
 
 def current_machine() -> str:
@@ -244,7 +248,7 @@ def _median_time(action: Callable[[], object], repeats: int = 3) -> float:
 
 
 def measure_machine(backend: str, solver_factory=None) -> MachineCalibration:
-    """Measure this machine (about 6 s). Run it on the thread that initialized Taichi.
+    """Measure this machine (about 7 s). Run it on the thread that initialized Taichi.
 
     Args:
         backend: the Taichi arch name the result is cached under, e.g. "cuda".
@@ -259,11 +263,7 @@ def measure_machine(backend: str, solver_factory=None) -> MachineCalibration:
 
     project = calibration_project()
     scene = project.scene
-    rasterized = rasterize(scene)  # the first call may load or compile the Numba kernel
-    start = time.perf_counter()
-    rasterized = rasterize(scene)
-    rasterize_time = time.perf_counter() - start  # [s]
-    medium = Medium.from_rasterized(rasterized, scene.design_wavelength)
+    medium = Medium.from_rasterized(rasterize(scene), scene.design_wavelength)
     cell_count = medium.shape[0] * medium.shape[1]  # [-]
     checkpoint_bytes = CHECKPOINT_BYTES_PER_CELL * cell_count  # [byte]
 
@@ -290,6 +290,12 @@ def measure_machine(backend: str, solver_factory=None) -> MachineCalibration:
             solver.synchronize()
 
         load_time = _median_time(load)  # [s]
+
+        def set_up_scene() -> None:
+            solver.load_medium(Medium.from_rasterized(rasterize(scene), scene.design_wavelength))
+            solver.synchronize()
+
+        setup_time = _median_time(set_up_scene)  # [s] warm: every step ran once before
 
     shape = (LAUNCH_GRID_CELLS, LAUNCH_GRID_CELLS)
     coefficient = np.ones(shape, dtype=np.float32)
@@ -320,7 +326,7 @@ def measure_machine(backend: str, solver_factory=None) -> MachineCalibration:
         minimum_step_time=1.0 / tiny_step_rate,
         checkpoint_save_rate=checkpoint_bytes / save_time,
         checkpoint_load_rate=checkpoint_bytes / load_time,
-        rasterize_rate=cell_count / rasterize_time,
+        scene_setup_rate=cell_count / setup_time,
         backend=backend,
         machine=current_machine(),
     )

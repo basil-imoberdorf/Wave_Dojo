@@ -3,7 +3,8 @@
 Runs the constant-coefficient 5-point leapfrog step from reference/wave_taichi.py on square
 grids and reports steps per second and cell updates per second. This is the upper bound
 that the full solver (with refractive index, damping and Sources) is compared against in
-WP1.5; SPEC §8 targets at least 12 G cell-updates/s at 2048² for the full solver.
+WP1.5; SPEC §8 targets at least 12 G cell-updates/s at 2048² for the full solver. Taichi starts
+with the solver's settings (WP1.16); with Taichi's own, 4096² runs at about 25 G/s instead of 32.
 
 Usage:
     uv run python benchmarks/bench_stencil.py [--sizes 2048 4096] [--steps 1000]
@@ -17,6 +18,8 @@ import argparse
 import time
 
 import taichi as ti
+
+from wave_dojo.solver.taichi_solver import initialize_taichi
 
 COURANT_SQUARED = 0.25  # [-] (c*dt/dx)^2 per axis, the reference scripts' value; stable below 0.5
 
@@ -72,9 +75,9 @@ def main() -> None:
     if arguments.steps % 2:
         parser.error("--steps must be even (steps run in pairs)")
 
-    ti.init(arch=ti.gpu, default_fp=ti.f32, log_level=ti.WARN)
+    arch = initialize_taichi()
     taichi_version = ".".join(str(part) for part in ti.__version__)
-    print(f"Taichi {taichi_version}, backend: {ti.lang.impl.current_cfg().arch}")
+    print(f"Taichi {taichi_version}, backend: {arch}")
     for n_cells in arguments.sizes:
         steps_per_second, cell_updates_per_second = benchmark_grid(n_cells, arguments.steps)
         print(

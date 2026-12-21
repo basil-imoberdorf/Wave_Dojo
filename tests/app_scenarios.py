@@ -64,7 +64,7 @@ def worker() -> None:
         minimum_step_time=150e-6,
         checkpoint_save_rate=2e9,
         checkpoint_load_rate=3e9,
-        rasterize_rate=8e6,
+        scene_setup_rate=8e6,
         backend="cuda",
         machine=current_machine(),
     )
