@@ -21,6 +21,8 @@ from wave_dojo.model.elements import (
     OpticalAxis,
     OpticalElement,
 )
+from wave_dojo.model.material_library import MATERIAL_LIBRARY
+from wave_dojo.model.materials import LibraryMaterial
 from wave_dojo.model.sources import Source
 
 
@@ -141,6 +143,18 @@ class Scene:
                 raise ProjectError(
                     f"Scene.optical_elements[{index}] ({type(element).__name__}) needs a Pose. "
                     "Only elements on an Optical Axis are positioned without one."
+                )
+        self._check_design_wavelength_against_materials()
+
+    def _check_design_wavelength_against_materials(self) -> None:
+        """Every Material Library entry in use must be valid at the Design Wavelength, so that
+        n can be evaluated for every transparent element (SPEC §3.2)."""
+        for index, element in enumerate(self.placed_optical_elements()):
+            if isinstance(element.material, LibraryMaterial):
+                MATERIAL_LIBRARY[element.material.name].check_wavelength(
+                    f"Scene.design_wavelength (needed by placed Optical Element {index}, "
+                    f"a {type(element).__name__})",
+                    self.design_wavelength,
                 )
 
     def placed_optical_elements(self) -> tuple[AttachableElement, ...]:

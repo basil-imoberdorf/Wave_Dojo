@@ -80,13 +80,23 @@ Goal: a Project file can be loaded, Precomputed and played back in a minimal win
   - Tests: 81 new (84 in total), run in about 1.5 s.
 
 ### WP1.3: Material Library
-- [ ] **Status**
+- [x] **Status**: done 2026-12-21
 - **Depends on:** WP1.2
 - **Deliverables:**
   - Sellmeier entries for N-BK7, N-SF11, fused silica and CaF₂, each with a cited primary source
   - the "Custom n" entry
   - evaluation of n at the Design Wavelength
 - **Acceptance:** n at 587.6 nm matches the cited datasheet's n_d to 5 decimals for every entry.
+- **Notes:**
+  - `material_library.py` now holds `SellmeierEntry` (B and C coefficients, valid range, published n_d, citation, conditions) and `MATERIAL_LIBRARY: dict[name, SellmeierEntry]`. The names, and with them the file keys, are unchanged, so `FORMAT_VERSION` stays 1.
+  - C coefficients are stored in m². They are written with the source's digits unchanged plus an exponent (`0.00600069867e-12` for µm² → m², `0.0684043e-6**2` for Malitson's λᵢ in µm), so they can be checked against the source by eye.
+  - Sources: N-BK7 and N-SF11 from the SCHOTT data sheets / Zemax catalogue 2017-01-20. Fused silica from Malitson, JOSA 55, 1205 (1965). CaF₂ from Malitson, Appl. Opt. 2, 1103 (1963). **The Schott PDFs could not be downloaded (HTTP 503).** All four coefficient sets were checked digit by digit against the refractiveindex.info database transcriptions of these sources, not against the original documents. The n_d values 1.45846 (silica) and 1.43385 (CaF₂) are the commonly quoted d-line values. They were not read from the Malitson papers, so for these two the acceptance test mainly checks the transcription.
+  - **For WP1.4:** call `material.refractive_index_at(design_wavelength)` on any transparent Material. It works for both `LibraryMaterial` and `CustomIndexMaterial` (which already had a `refractive_index` field, hence the `_at`).
+  - **Deviation:** the acceptance test uses the helium d-line, 587.5618 nm (`HELIUM_D_LINE_WAVELENGTH`), the wavelength n_d is defined at. At a literal 587.6 nm, N-SF11 gives 1.78471 and misses n_d = 1.78472 in the 5th decimal. Measured n − n_d at 587.5618 nm: BK7 +3.5e-8, SF11 −5.8e-8, silica +3.7e-6, CaF₂ −7.2e-7.
+  - **Added validation (SPEC §3.2 updated):** each entry has the valid range of its source (BK7 0.3–2.5 µm, SF11 0.37–2.5 µm, silica 0.21–3.71 µm, CaF₂ 0.23–9.7 µm). Evaluating outside it raises ProjectError, and a Scene is rejected when its Design Wavelength is outside the range of a library Material that one of its placed elements uses. The error names the element by its index in `placed_optical_elements()`. Consequence for M2: changing the Design Wavelength can fail validation, and the editor must show that message.
+  - Air or vacuum: the sources give n relative to air. It is used as is (SPEC §3.2): the ambient n = 1 stands for air. This makes n at most about 5e-4 lower than the absolute index.
+  - Still pure Python, no NumPy. M4 (many wavelengths) can vectorize if needed, but the cost is a handful of evaluations per Precompute.
+  - Tests: 28 new (112 in total), run in about 1.4 s.
 
 ### WP1.4: Rasterization (Scene → grid fields)
 - [ ] **Status**

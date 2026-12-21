@@ -18,7 +18,11 @@ from wave_dojo.model.elements import (
     Rectangle,
     surface_sag,
 )
-from wave_dojo.model.material_library import MATERIAL_LIBRARY_NAMES
+from wave_dojo.model.material_library import (
+    MATERIAL_LIBRARY,
+    MATERIAL_LIBRARY_NAMES,
+    SellmeierEntry,
+)
 from wave_dojo.model.materials import (
     AbsorbingMaterial,
     CustomIndexMaterial,
@@ -47,6 +51,7 @@ from wave_dojo.model.sources import (
 )
 
 __all__ = [
+    "MATERIAL_LIBRARY",
     "MATERIAL_LIBRARY_NAMES",
     "SPEED_OF_LIGHT",
     "AbsorbingMaterial",
@@ -79,6 +84,7 @@ __all__ = [
     "ReflectiveMaterial",
     "ScaleMode",
     "Scene",
+    "SellmeierEntry",
     "SimulationSettings",
     "Source",
     "WavePacket",

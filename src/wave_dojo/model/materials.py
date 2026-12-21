@@ -9,7 +9,7 @@ from enum import StrEnum
 from typing import ClassVar
 
 from wave_dojo.model.common import ProjectError, at_least, check_fields, positive
-from wave_dojo.model.material_library import MATERIAL_LIBRARY_NAMES
+from wave_dojo.model.material_library import MATERIAL_LIBRARY, MATERIAL_LIBRARY_NAMES
 
 
 class MaterialKind(StrEnum):
@@ -33,6 +33,12 @@ class LibraryMaterial:
                 "For any other index use a custom index Material."
             )
 
+    def refractive_index_at(self, design_wavelength: float) -> float:
+        """Refractive index [-] at the Design Wavelength [m], from the Material Library entry.
+
+        Raises ProjectError when the wavelength is outside the entry's valid range."""
+        return MATERIAL_LIBRARY[self.name].refractive_index(design_wavelength)
+
 
 @dataclass(frozen=True, kw_only=True)
 class CustomIndexMaterial:
@@ -47,6 +53,10 @@ class CustomIndexMaterial:
 
     def __post_init__(self) -> None:
         check_fields(self, {"refractive_index": at_least(1.0)})
+
+    def refractive_index_at(self, design_wavelength: float) -> float:
+        """The fixed refractive index [-], the same at every Design Wavelength [m]."""
+        return self.refractive_index
 
 
 @dataclass(frozen=True, kw_only=True)
