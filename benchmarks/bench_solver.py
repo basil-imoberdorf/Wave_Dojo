@@ -2,7 +2,9 @@
 
 For each grid size it builds a Scene whose padded grid (visible Scene plus Sponge Layers at all
 four absorbing Edges) is exactly size × size cells, with a Lens, a Curved Mirror, a prism and an
-absorbing stop. It rasterizes the Scene, then reports:
+absorbing stop, and the same Scene without the stop. With an absorbing Material the kernel reads
+a damping field, without one it doesn't (WP1.13). For each it rasterizes the Scene, then
+reports:
 
 - the solver throughput in G cell-updates/s (all padded cells count, because all are updated),
   over several runs, with the median,
@@ -17,11 +19,15 @@ SPEC §8 targets at least 12 G cell-updates/s at 2048². The bare 5-point stenci
 
 Usage:
     uv run python benchmarks/bench_solver.py [--sizes 2048 4096] [--steps 1000] [--runs 5]
+        [--stops absorbing none]
 
 Arguments:
     --sizes  padded grid edge lengths in cells (int), default 2048 4096
-    --steps  timed steps per run (int), default 1000
+    --steps  timed steps per run (int, even: the Intensity is updated every second step),
+             default 1000
     --runs   timed runs per size (int), default 5
+    --stops  which Scenes to run: with the absorbing stop ("absorbing"), without ("none"),
+             default both
 """
 
 import argparse
@@ -58,8 +64,9 @@ CELL_SIZE = 50e-9  # [m]
 DESIGN_WAVELENGTH = CELLS_PER_WAVELENGTH * CELL_SIZE  # [m] 500 nm
 
 
-def benchmark_scene(padded_cells: int) -> Scene:
-    """A typical setup whose padded grid is padded_cells × padded_cells."""
+def benchmark_scene(padded_cells: int, absorbing_stop: bool = True) -> Scene:
+    """A typical setup whose padded grid is padded_cells × padded_cells, with or without an
+    absorbing stop."""
     sponge_cells = 4 * CELLS_PER_WAVELENGTH  # [-]
     visible_cells = padded_cells - 2 * sponge_cells  # [-]
     size = visible_cells * CELL_SIZE  # [m]
@@ -101,7 +108,7 @@ def benchmark_scene(padded_cells: int) -> Scene:
                 geometry=Rectangle(width=0.02 * size, height=0.2 * size),
                 material=AbsorbingMaterial(damping=1e14),
             ),
-        ],
+        ][: None if absorbing_stop else -1],
     )
     assert grid_layout(scene).padded_shape == (padded_cells, padded_cells)
     return scene
@@ -159,10 +166,11 @@ def initial_state(medium: Medium) -> SolverState:
     )
 
 
-def benchmark_size(padded_cells: int, steps: int, runs: int) -> None:
+def benchmark_size(padded_cells: int, steps: int, runs: int, absorbing_stop: bool) -> None:
     start = time.perf_counter()  # [s]
-    scene = benchmark_scene(padded_cells)
+    scene = benchmark_scene(padded_cells, absorbing_stop)
     medium = Medium.from_rasterized(rasterize(scene), DESIGN_WAVELENGTH)
+    assert medium.has_absorbing_material == absorbing_stop
     rasterize_time = time.perf_counter() - start  # [s]
 
     start = time.perf_counter()
@@ -199,7 +207,8 @@ def benchmark_size(padded_cells: int, steps: int, runs: int) -> None:
     source_rates = measure_rates(solver, steps, runs)
     solver.close()
 
-    print(f"{padded_cells:>5}² padded ({padded_cells - 160}² visible):")
+    stop = "absorbing stop" if absorbing_stop else "no absorbing Material"
+    print(f"{padded_cells:>5}² padded ({padded_cells - 160}² visible), {stop}:")
     report_rates("no Sources  ", rates, padded_cells)
     report_rates("with Sources", source_rates, padded_cells)
     print(
@@ -218,13 +227,17 @@ def main() -> None:
     parser.add_argument("--sizes", type=int, nargs="+", default=[2048, 4096])
     parser.add_argument("--steps", type=int, default=1000)
     parser.add_argument("--runs", type=int, default=5)
+    parser.add_argument(
+        "--stops", nargs="+", choices=["absorbing", "none"], default=["absorbing", "none"]
+    )
     arguments = parser.parse_args()
 
     arch = initialize_taichi()
     taichi_version = ".".join(str(part) for part in ti.__version__)
     print(f"Taichi {taichi_version}, backend: {arch}")
     for padded_cells in arguments.sizes:
-        benchmark_size(padded_cells, arguments.steps, arguments.runs)
+        for stop in arguments.stops:
+            benchmark_size(padded_cells, arguments.steps, arguments.runs, stop == "absorbing")
 
 
 if __name__ == "__main__":

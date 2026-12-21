@@ -13,10 +13,15 @@ The time step, in grid units (C = c²Δt²/dx² per cell, d = σΔt/2 per cell, 
 below without the 1/dx², every index wrapped periodically):
 
     u^(n+1) = (2 u^n − (1 − d) u^(n−1) + C L u^n) / (1 + d)  +  s^n
-    I^(n+1) = I^n + (Δt / τ_I) ((u^(n+1))² − I^n)
+    I^(n+1) = I^n + (2Δt / τ_I) ((u^(n+1))² − I^n)   if n + 1 is even, otherwise I^(n+1) = I^n
 
 which is SPEC §3.3's damped leapfrog divided by (1 + σΔt/2), and SPEC §3.6's Intensity. The
 Source increment s^n = Δt² f^n / (1 + d) is computed by ``wave_dojo.solver.sources``.
+
+**The Intensity is updated every second step** (WP1.13), with twice the weight, which saves
+8 of 28 bytes on every other cell-update. τ_I = 2 Periods spans about 34 steps at the default
+resolution, so the moving average barely changes: its mean is the same, and only its ripple at
+twice the wave frequency (±4% of a Continuous Wave's mean) is sampled half as often.
 
 **The Laplacian** takes the weights (−1, 16, −30, 16, −1) / 12 over the cells at offsets −2 … +2
 along each axis. On a plane wave it multiplies by −4 (g(s_x) + g(s_y)) with s = sin²(k dx / 2)
@@ -45,6 +50,7 @@ COURANT_LIMIT = math.sqrt(3.0 / 8.0)  # [-] c₀Δt/dx ≤ √(4 / (32/3)): chec
 COURANT_NUMBER = STABILITY_FRACTION * COURANT_LIMIT  # [-] c₀Δt/dx = 0.5818
 COURANT_SQUARED = COURANT_NUMBER**2  # [-] (c₀Δt/dx)² = 0.33844, multiplies 1/n² per cell
 INTENSITY_TIME_CONSTANT_IN_PERIODS = 2.0  # [-] τ_I in Periods (SPEC §3.6)
+INTENSITY_UPDATE_INTERVAL = 2  # [-] steps between Intensity updates (SPEC §3.6)
 
 
 def stencil_symbol(half_angle_sine_squared):
@@ -66,6 +72,12 @@ def stable_time_step(cell_size: float) -> float:
 def intensity_time_constant(design_wavelength: float) -> float:
     """τ_I [s] of the Intensity moving average: 2 Periods at a vacuum Design Wavelength [m]."""
     return INTENSITY_TIME_CONSTANT_IN_PERIODS * design_wavelength / SPEED_OF_LIGHT
+
+
+def updates_intensity(step_number: int) -> bool:
+    """Whether the step from n = step_number to n + 1 updates the Intensity: when n + 1 is even
+    (SPEC §3.6). So I^n includes u^n at every even n."""
+    return (step_number + 1) % INTENSITY_UPDATE_INTERVAL == 0
 
 
 def discrete_angular_frequency(
@@ -149,6 +161,8 @@ def reference_step(
     half_damping: np.ndarray,
     intensity_rate: float,
     source_increment: np.ndarray | None = None,
+    *,
+    step_number: int,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """One time step in float64 NumPy: the reference the GPU kernel is tested against.
 
@@ -158,9 +172,12 @@ def reference_step(
         intensity: I^n [u²].
         step_coefficient: C = c²Δt²/dx² [-] per cell. C = 0 marks a reflective cell.
         half_damping: d = σΔt/2 [-] per cell.
-        intensity_rate: Δt/τ_I [-].
+        intensity_rate: 2Δt/τ_I [-], the weight of u² at each Intensity update
+            (``Medium.intensity_rate``).
         source_increment: s^n = Δt² f^n / (1 + d) [u] per cell, added to u^(n+1) before the
             Intensity update (``sources.source_increment``). None: no Sources.
+        step_number: n [-]. The Intensity is updated only when n + 1 is even
+            (``updates_intensity``).
 
     Returns (u^(n+1), u^n, I^(n+1)), all float64.
     """
@@ -175,5 +192,6 @@ def reference_step(
     ) / (1.0 + half_damping)  # [u]
     if source_increment is not None:
         next_field = next_field + np.asarray(source_increment, dtype=np.float64)  # [u]
-    next_intensity = intensity + intensity_rate * (next_field**2 - intensity)  # [u²]
-    return next_field, field, next_intensity
+    if updates_intensity(step_number):
+        intensity = intensity + intensity_rate * (next_field**2 - intensity)  # [u²]
+    return next_field, field, intensity

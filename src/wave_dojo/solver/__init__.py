@@ -20,6 +20,7 @@ from wave_dojo.solver.scheme import (
     stable_time_step,
     stencil_symbol,
     stencil_symbol_slope,
+    updates_intensity,
 )
 from wave_dojo.solver.sources import GridSource, SignalKind, grid_source, source_increment
 
@@ -43,4 +44,5 @@ __all__ = [
     "stable_time_step",
     "stencil_symbol",
     "stencil_symbol_slope",
+    "updates_intensity",
 ]

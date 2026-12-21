@@ -1,11 +1,13 @@
 """TaichiSolver: the wave solver on the GPU with Taichi (SPEC §3.3, §3.6, §4; WP1.5).
 
 Five float32 fields per cell live on the GPU (SPEC §4.2): u^n, u^(n−1), I, the step coefficient
-C = c²Δt²/dx² and the half damping d = σΔt/2. One kernel launch per time step computes, for
-every cell independently,
+C = c²Δt²/dx² and the absorbing Materials' half damping d_m = σΔt/2. Two small 1D fields hold
+the Sponge Layer's half damping per column and per row, d_x and d_y. One kernel launch per time
+step computes, for every cell independently,
 
+    d       = (d_x[ix] + d_y[iy]) + d_m[ix, iy]
     u^(n+1) = (2 u^n − (1 − d) u^(n−1) + C L u^n) / (1 + d),   L = 9-point stencil, wrapped
-    I^(n+1) = I^n + (Δt/τ_I) ((u^(n+1))² − I^n)
+    I^(n+1) = I^n + (2Δt/τ_I) ((u^(n+1))² − I^n)   only if n + 1 is even
 
 and writes u^(n+1) over u^(n−1), so the two field buffers swap roles each step (ping-pong).
 No atomics and no reductions: every cell is written by exactly one thread, from values no thread
@@ -21,6 +23,17 @@ zeros or is left out by the rule.
 Taichi fields rather than ndarrays: fields measured 13.5 G cell-updates/s at 2048², ndarrays
 12.3 (WP1.5 notes). The price is that each new set of fields compiles its kernels again (about
 1 s). Loading a Medium of the same shape therefore reuses the fields.
+
+**Fewer bytes per cell-update (WP1.13).** The kernel is bound by memory bandwidth, so its speed
+follows the bytes it moves per cell-update: 16 for u^n, u^(n−1), C and u^(n+1), 8 more for the
+Intensity, 4 more for d_m. The Intensity is updated every second step (SPEC §3.6), and d_m is
+read only when the Medium has an absorbing Material: 20 bytes on average for most Scenes,
+instead of 28. Both are compile-time choices (``ti.static``), so a kernel without them doesn't
+even load the values. Which steps update the Intensity is tied to the order of the ping-pong
+buffers: u^n sits in the first buffer exactly when n is even. So the two compiled instances that
+exist anyway (one per buffer order) are the two Intensity variants, and the kernel needs no step
+number argument (each scalar argument costs about 12 µs per launch). The d_x, d_y lookups come
+from the cache. With d_m = 0, adding it changes no bit, so both variants agree exactly.
 
 **Active region (WP1.12).** Only the cells in a box outside which u^n, u^(n−1) and I are still
 exactly 0 are computed (``active_region.py``). The kernels loop over the whole grid and skip the
@@ -199,23 +212,32 @@ def _leapfrog_step(
     intensity: ti.template(),
     step_coefficient: ti.template(),
     half_damping: ti.template(),
+    sponge_half_damping_x: ti.template(),
+    sponge_half_damping_y: ti.template(),
+    update_intensity: ti.template(),
+    read_damping: ti.template(),
     intensity_rate: ti.f32,
     active_box: ti.i64,
 ):
     """One time step without Sources: reads u^n from field and u^(n−1) from previous_field,
-    writes u^(n+1) into previous_field and updates the Intensity in place. Cells outside
+    writes u^(n+1) into previous_field and, if update_intensity, updates the Intensity in place.
+    half_damping (the absorbing Materials' d_m) is read only if read_damping. Cells outside
     active_box (packed) are and stay 0, and are skipped."""
     for ix, iy in field:
         if _in_box(active_box, ix, iy):
+            damping = sponge_half_damping_x[ix] + sponge_half_damping_y[iy]  # [-] d
+            if ti.static(read_damping):
+                damping += half_damping[ix, iy]
             next_value = _next_value(
                 field[ix, iy],
                 previous_field[ix, iy],
                 step_coefficient[ix, iy],
-                half_damping[ix, iy],
+                damping,
                 _laplacian(field, step_coefficient, ix, iy),
             )  # [u] u^(n+1)
             previous_field[ix, iy] = next_value  # only this thread reads or writes this cell
-            intensity[ix, iy] += intensity_rate * (next_value * next_value - intensity[ix, iy])
+            if ti.static(update_intensity):
+                intensity[ix, iy] += intensity_rate * (next_value * next_value - intensity[ix, iy])
 
 
 @ti.func
@@ -252,28 +274,36 @@ def _leapfrog_step_with_sources(
     intensity: ti.template(),
     step_coefficient: ti.template(),
     half_damping: ti.template(),
+    sponge_half_damping_x: ti.template(),
+    sponge_half_damping_y: ti.template(),
+    update_intensity: ti.template(),
+    read_damping: ti.template(),
     intensity_rate: ti.f32,
     active_box: ti.i64,
     sources: ti.template(),
     step_number: ti.i32,
 ):
     """One time step from n = step_number as ``_leapfrog_step``, then the Source increments
-    added to u^(n+1).
+    added to u^(n+1) (and, if update_intensity, the Intensity corrected for them).
 
     The second loop starts only after the first has finished (top-level loops of a kernel run
     in order). Each of its threads owns one cell and sums that cell's entries in a fixed order.
     """
     for ix, iy in field:
         if _in_box(active_box, ix, iy):
+            damping = sponge_half_damping_x[ix] + sponge_half_damping_y[iy]  # [-] d
+            if ti.static(read_damping):
+                damping += half_damping[ix, iy]
             next_value = _next_value(
                 field[ix, iy],
                 previous_field[ix, iy],
                 step_coefficient[ix, iy],
-                half_damping[ix, iy],
+                damping,
                 _laplacian(field, step_coefficient, ix, iy),
             )  # [u] u^(n+1)
             previous_field[ix, iy] = next_value  # only this thread reads or writes this cell
-            intensity[ix, iy] += intensity_rate * (next_value * next_value - intensity[ix, iy])
+            if ti.static(update_intensity):
+                intensity[ix, iy] += intensity_rate * (next_value * next_value - intensity[ix, iy])
     # a fixed range: a bound read from the GPU would add a task per step
     for segment in range(sources.entry_capacity):
         if segment >= sources.segment_count[None]:
@@ -304,10 +334,11 @@ def _leapfrog_step_with_sources(
         old_value = previous_field[ix, iy]  # [u] u^(n+1) without Sources
         new_value = old_value + total  # [u]
         previous_field[ix, iy] = new_value
-        # the stencil loop used old_value: redo the Intensity update with new_value
-        intensity[ix, iy] = intensity[ix, iy] + intensity_rate * (
-            new_value * new_value - old_value * old_value
-        )
+        if ti.static(update_intensity):
+            # the stencil loop used old_value: redo the Intensity update with new_value
+            intensity[ix, iy] = intensity[ix, iy] + intensity_rate * (
+                new_value * new_value - old_value * old_value
+            )
 
 
 @ti.kernel
@@ -428,7 +459,7 @@ class _KernelLauncher:
             argument.annotation
             for argument in primal.arguments
             if argument.annotation in (ti.f32, ti.i32, ti.i64)
-        ]
+        ]  # template arguments (fields, compile-time flags) are not launch arguments
         self._is_float = tuple(scalar_type == ti.f32 for scalar_type in scalar_types)
 
     def __call__(self, *scalars) -> None:
@@ -616,7 +647,7 @@ class TaichiSolver(Solver):
         self._source_windows: tuple[tuple[int, int | None], ...] = ()
         self._source_cells: tuple[SourceCells, ...] = ()
         self._active_box: CellBox | None = None  # outside it u^n, u^(n−1) and I are all +0.0
-        self._launchers: dict[tuple[bool, bool], _KernelLauncher] = {}
+        self._launchers: dict[tuple[bool, bool, bool], _KernelLauncher] = {}
         self.load_medium(medium)
 
     # --------------------------------------------
@@ -624,22 +655,27 @@ class TaichiSolver(Solver):
     # --------------------------------------------
 
     def _allocate(self, shape: tuple[int, int]) -> None:
-        """Five float32 fields of the grid shape in a tree of their own, so close() frees them."""
+        """Five float32 fields of the grid shape and the two Sponge Layer profiles, in a tree of
+        their own, so close() frees them."""
         if max(shape) > MAXIMUM_GRID_CELLS:
             raise ValueError(f"the grid {shape} has more than {MAXIMUM_GRID_CELLS} cells per axis")
         builder = ti.FieldsBuilder()
         fields = [ti.field(ti.f32) for _ in range(5)]
         for grid_field in fields:
             builder.dense(ti.ij, shape).place(grid_field)  # one dense block per field (SoA)
+        self._sponge_half_damping_x = ti.field(ti.f32)
+        self._sponge_half_damping_y = ti.field(ti.f32)
+        builder.dense(ti.i, shape[0]).place(self._sponge_half_damping_x)
+        builder.dense(ti.i, shape[1]).place(self._sponge_half_damping_y)
         self._snode_tree = builder.finalize()
         (
-            self._field,  # u^n
-            self._previous_field,  # u^(n−1), receives u^(n+1)
+            self._first_buffer,
+            self._second_buffer,
             self._intensity,
             self._step_coefficient,
-            self._half_damping,
+            self._half_damping,  # the absorbing Materials' part d_m only
         ) = fields
-        self._first_buffer = self._field  # tells the two ping-pong orders apart
+        self._set_buffer_roles(0)
 
     def _free(self) -> None:
         self._launchers.clear()
@@ -654,7 +690,11 @@ class TaichiSolver(Solver):
             self._free()
             self._allocate(medium.shape)
         self._step_coefficient.from_numpy(medium.step_coefficient())
-        self._half_damping.from_numpy(medium.half_damping())
+        self._half_damping.from_numpy(medium.material_half_damping())
+        sponge_x, sponge_y = medium.sponge_half_damping()
+        self._sponge_half_damping_x.from_numpy(sponge_x)
+        self._sponge_half_damping_y.from_numpy(sponge_y)
+        self._reads_damping = medium.has_absorbing_material
         self._medium = medium
         self._reflective_mask = medium.reflective_mask
         self._closed_axes = closed_axes(self._reflective_mask)
@@ -742,12 +782,22 @@ class TaichiSolver(Solver):
     # State
     # --------------------------------------------
 
+    def _set_buffer_roles(self, step_number: int) -> None:
+        """Make u^n the first buffer if step_number is even, the second if odd. Stepping keeps
+        this: each step swaps the roles and adds one to n. The kernel instance for each order
+        thereby knows whether its step updates the Intensity (module docstring)."""
+        if step_number % 2 == 0:
+            self._field, self._previous_field = self._first_buffer, self._second_buffer
+        else:
+            self._field, self._previous_field = self._second_buffer, self._first_buffer
+
     def reset(self) -> None:
         self._check_open()
-        self._field.fill(0.0)
-        self._previous_field.fill(0.0)
+        self._first_buffer.fill(0.0)
+        self._second_buffer.fill(0.0)
         self._intensity.fill(0.0)
         self._step_number = 0
+        self._set_buffer_roles(0)
         self._active_box = None
 
     def get_state(self) -> SolverState:
@@ -768,6 +818,7 @@ class TaichiSolver(Solver):
             state.previous_field[reflective] != 0.0
         ):
             raise ValueError("u must be 0 in reflective cells (coefficient 0), in both time levels")
+        self._set_buffer_roles(state.step_number)
         self._field.from_numpy(state.field)
         self._previous_field.from_numpy(state.previous_field)
         self._intensity.from_numpy(state.intensity)
@@ -791,7 +842,7 @@ class TaichiSolver(Solver):
                 self.shape,
                 self._closed_axes,
             )
-            if self._active_box is not None:  # None: everything is and stays 0
+            if self._active_box is not None:  # None: everything is and stays +0.0
                 packed_box = _pack_box(self._active_box)
                 if self._sources_active(self._step_number):
                     self._launcher(with_sources=True)(
@@ -799,13 +850,18 @@ class TaichiSolver(Solver):
                     )
                 else:
                     self._launcher(with_sources=False)(self._intensity_rate, packed_box)
-                # u^(n+1) now sits in the previous-field buffer: swap the roles
-                self._field, self._previous_field = self._previous_field, self._field
+            # u^(n+1) now sits in the previous-field buffer: swap the roles (also after a
+            # skipped step, whose buffers are all +0.0, to keep the order tied to n's parity)
+            self._field, self._previous_field = self._previous_field, self._field
             self._step_number += 1
 
     def _launcher(self, with_sources: bool) -> _KernelLauncher:
-        """The step kernel for the current order of the field buffers, compiled on first use."""
-        key = (with_sources, self._field is self._first_buffer)
+        """The step kernel for the current order of the field buffers, compiled on first use.
+
+        u^n in the second buffer means n is odd, so this step updates the Intensity
+        (``_set_buffer_roles``, ``scheme.updates_intensity``)."""
+        field_is_first = self._field is self._first_buffer
+        key = (with_sources, field_is_first, self._reads_damping)
         launcher = self._launchers.get(key)
         if launcher is None:
             arguments = (
@@ -814,6 +870,10 @@ class TaichiSolver(Solver):
                 self._intensity,
                 self._step_coefficient,
                 self._half_damping,
+                self._sponge_half_damping_x,
+                self._sponge_half_damping_y,
+                not field_is_first,  # update_intensity
+                self._reads_damping,
                 self._intensity_rate,
                 0,  # the packed box
             )

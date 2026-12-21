@@ -1,5 +1,6 @@
 """Solver throughput with the full medium at 2048² (SPEC §8, WP1.5 acceptance), also with
-Sources active at every step (WP1.6).
+Sources active at every step (WP1.6), and without an absorbing Material, where the kernel
+doesn't read the damping field (WP1.13).
 
 Marked ``performance``: deselect with ``-m "not performance"`` when the GPU is busy with
 something else. ``benchmarks/bench_solver.py`` gives the detailed numbers.
@@ -48,8 +49,14 @@ def always_active_sources() -> list[Source]:
 
 
 @pytest.mark.performance
-@pytest.mark.parametrize("with_sources", [False, True], ids=["no Sources", "with Sources"])
-def test_full_medium_reaches_12_g_cell_updates_per_second_at_2048(taichi_gpu, with_sources):
+@pytest.mark.parametrize(
+    ("with_sources", "absorbing"),
+    [(False, True), (True, True), (False, False)],
+    ids=["no Sources", "with Sources", "no Sources, no absorbing Material"],
+)
+def test_full_medium_reaches_12_g_cell_updates_per_second_at_2048(
+    taichi_gpu, with_sources, absorbing
+):
     shape = (GRID_CELLS, GRID_CELLS)
     generator = np.random.default_rng(0)
     coefficient = generator.uniform(0.3, 1.0, shape)  # [-] every cell reads its own 1/n²
@@ -57,8 +64,9 @@ def test_full_medium_reaches_12_g_cell_updates_per_second_at_2048(taichi_gpu, wi
     coefficient[:, [0, -1]] = 0.0
     coefficient[1200, 200:1800] = 0.0  # a reflective plate one cell thick (the stencil's rule)
     damping = np.zeros(shape)  # [1/s]
-    damping[:, -160:] = 1e14  # a damped band (the kernel has no branch, values don't matter)
-    damping[coefficient == 0] = 0.0
+    if absorbing:
+        damping[:, -160:] = 1e14  # a damped band (the kernel has no branch, values don't matter)
+        damping[coefficient == 0] = 0.0
     medium = Medium(
         coefficient=coefficient,
         damping=damping,
@@ -85,7 +93,9 @@ def test_full_medium_reaches_12_g_cell_updates_per_second_at_2048(taichi_gpu, wi
             ti.sync()
             rates.append(GRID_CELLS**2 * TIMED_STEPS / (time.perf_counter() - start))  # [1/s]
     median_rate = statistics.median(rates)  # [1/s]
-    label = "with Sources" if with_sources else "no Sources"
+    label = ("with Sources" if with_sources else "no Sources") + (
+        "" if absorbing else ", no absorbing Material"
+    )
     print(
         f"full medium at 2048², {label}: {[f'{rate / 1e9:.2f}' for rate in rates]} G cell-updates/s"
     )

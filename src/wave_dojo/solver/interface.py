@@ -3,8 +3,9 @@
 Pure Python and NumPy, with no Taichi, so app services can use it without a GPU runtime and the
 solver can be reimplemented (CuPy, Warp) behind the same interface.
 
-- ``Medium``: the rasterized grid fields a solver loads (1/n² and σ per cell), plus the grid's
-  cell size, position and Intensity time constant. It knows nothing of the Scene.
+- ``Medium``: the rasterized grid fields a solver loads (1/n² and the absorbing Materials' σ per
+  cell, the Sponge Layer's σ per row and column), plus the grid's cell size, position and
+  Intensity time constant. It knows nothing of the Scene.
 - ``SolverState``: the complete solver state u^n, u^(n−1), I^n and the step number n. A
   Checkpoint stores exactly this.
 - ``Solver``: allocate and load a Medium, load Sources, get and set the state, step, wait for
@@ -24,6 +25,7 @@ from wave_dojo.raster import RasterizedScene
 from wave_dojo.solver.rendering import RenderGeometry, ViewRectangle, render_geometry
 from wave_dojo.solver.scheme import (
     COURANT_SQUARED,
+    INTENSITY_UPDATE_INTERVAL,
     intensity_time_constant,
     stable_time_step,
 )
@@ -36,11 +38,13 @@ class Quantity(StrEnum):
     INTENSITY = "intensity"
 
 
-def _read_only_float32(name: str, values: object, shape: tuple[int, int] | None) -> np.ndarray:
-    """A read-only float32 copy of a 2D array, checked for shape and finite values."""
+def _read_only_float32(name: str, values: object, shape: tuple[int, ...] | None) -> np.ndarray:
+    """A read-only float32 copy of a 2D array (1D if shape has one entry), checked for shape and
+    finite values."""
     array = np.array(values, dtype=np.float32)  # copy, so the caller can't change it later
-    if array.ndim != 2 or min(array.shape) < 1:
-        raise ValueError(f"{name} must be a non-empty 2D array, got shape {array.shape}")
+    dimensions = 2 if shape is None else len(shape)
+    if array.ndim != dimensions or min(array.shape, default=0) < 1:
+        raise ValueError(f"{name} must be a non-empty {dimensions}D array, got shape {array.shape}")
     if shape is not None and array.shape != shape:
         raise ValueError(f"{name} has shape {array.shape}, expected {shape}")
     if not np.all(np.isfinite(array)):
@@ -56,20 +60,41 @@ class Medium:
     Every index wraps around periodically in the solver. On a non-periodic axis the outermost
     rows must therefore be reflective (coefficient 0), which the rasterizer guarantees.
 
+    The damping σ of a cell is the sum of the absorbing Materials' σ (``damping``) and the
+    Sponge Layer's σ_max (d/W)², which is a sum of one term per axis (SPEC §3.4) and so is
+    stored as two profiles, one value per column and one per row (``sponge_damping``). The
+    solver then reads the 2D field only for Scenes with an absorbing Material (WP1.13).
+
     The arrays are copied into read-only float32 arrays on construction.
     """
 
     coefficient: np.ndarray  # [-] c²/c₀² = 1/n² in [0, 1]; 0 marks a reflective cell
-    damping: np.ndarray  # [1/s] σ ≥ 0
+    damping: np.ndarray  # [1/s] σ ≥ 0 of the absorbing Materials, Sponge Layer excluded
     cell_size: float  # [m] dx
     intensity_time_constant: float  # [s] τ_I of the Intensity moving average
     origin: tuple[float, float] = (0.0, 0.0)  # [m] Scene coordinates of cell (0, 0)'s lower left
     # [m] the visible Scene spans [0, width] × [0, height]. None: the whole grid is visible
     visible_size: tuple[float, float] | None = None
+    # [1/s] the Sponge Layer's σ along x (one per column ix) and along y (one per row iy), ≥ 0;
+    # cell (ix, iy) gets their sum. None: no Sponge Layer
+    sponge_damping: tuple[np.ndarray, np.ndarray] | None = None
 
     def __post_init__(self) -> None:
         coefficient = _read_only_float32("Medium.coefficient", self.coefficient, None)
         damping = _read_only_float32("Medium.damping", self.damping, coefficient.shape)
+        cells_x, cells_y = coefficient.shape
+        if self.sponge_damping is None:
+            sponge_damping = (np.zeros(cells_x), np.zeros(cells_y))
+        else:
+            sponge_damping = tuple(self.sponge_damping)
+            if len(sponge_damping) != 2:
+                raise ValueError("Medium.sponge_damping must be two 1D arrays (along x, along y)")
+        sponge_damping = (
+            _read_only_float32("Medium.sponge_damping[0]", sponge_damping[0], (cells_x,)),
+            _read_only_float32("Medium.sponge_damping[1]", sponge_damping[1], (cells_y,)),
+        )
+        if min(profile.min() for profile in sponge_damping) < 0.0:
+            raise ValueError("Medium.sponge_damping must be ≥ 0 1/s")
         if coefficient.min() < 0.0 or coefficient.max() > 1.0:
             raise ValueError(
                 "Medium.coefficient (1/n²) must lie in [0, 1]: n < 1 would make waves faster "
@@ -97,6 +122,7 @@ class Medium:
             object.__setattr__(self, "visible_size", visible_size)
         object.__setattr__(self, "coefficient", coefficient)
         object.__setattr__(self, "damping", damping)
+        object.__setattr__(self, "sponge_damping", sponge_damping)
         object.__setattr__(self, "origin", origin)
 
     @classmethod
@@ -106,6 +132,7 @@ class Medium:
         return cls(
             coefficient=rasterized.coefficient,
             damping=rasterized.damping,
+            sponge_damping=rasterized.sponge_damping,
             cell_size=layout.cell_size,
             intensity_time_constant=intensity_time_constant(design_wavelength),
             origin=(
@@ -137,13 +164,41 @@ class Medium:
         """C = c²Δt²/dx² = 0.33844 / n² [-] per cell, float32, exactly as the solver uses it."""
         return (COURANT_SQUARED * self.coefficient.astype(np.float64)).astype(np.float32)
 
-    def half_damping(self) -> np.ndarray:
-        """d = σΔt/2 [-] per cell, float32, exactly as the solver uses it."""
+    @property
+    def has_absorbing_material(self) -> bool:
+        """Whether any cell has an absorbing Material's damping (the Sponge Layer aside)."""
+        return bool(self.damping.any())
+
+    def material_half_damping(self) -> np.ndarray:
+        """The absorbing Materials' part of d = σΔt/2 [-] per cell, float32, as the solver
+        loads it."""
         return (self.damping.astype(np.float64) * (self.time_step / 2.0)).astype(np.float32)
 
+    def sponge_half_damping(self) -> tuple[np.ndarray, np.ndarray]:
+        """The Sponge Layer's part of d = σΔt/2 [-], one float32 array per axis (per column ix,
+        per row iy), as the solver loads it."""
+        return tuple(
+            (profile.astype(np.float64) * (self.time_step / 2.0)).astype(np.float32)
+            for profile in self.sponge_damping
+        )
+
+    def half_damping_at(self, cell_x: np.ndarray, cell_y: np.ndarray) -> np.ndarray:
+        """d = σΔt/2 [-] at the cells (cell_x[i], cell_y[i]), float32, exactly as the solver
+        computes it: (d_x[ix] + d_y[iy]) + d_material[ix, iy], rounded to float32 at each sum."""
+        sponge_x, sponge_y = self.sponge_half_damping()
+        material = self.material_half_damping()
+        return (sponge_x[cell_x] + sponge_y[cell_y]) + material[cell_x, cell_y]
+
+    def half_damping(self) -> np.ndarray:
+        """d = σΔt/2 [-] for every cell, float32, exactly as the solver computes it
+        (``half_damping_at``)."""
+        sponge_x, sponge_y = self.sponge_half_damping()
+        return (sponge_x[:, None] + sponge_y[None, :]) + self.material_half_damping()
+
     def intensity_rate(self) -> float:
-        """Δt/τ_I [-], the weight of each new u² in the Intensity moving average."""
-        return self.time_step / self.intensity_time_constant
+        """2Δt/τ_I [-], the weight of each new u² in the Intensity moving average, which is
+        updated every second step (SPEC §3.6, ``scheme.updates_intensity``)."""
+        return INTENSITY_UPDATE_INTERVAL * self.time_step / self.intensity_time_constant
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)

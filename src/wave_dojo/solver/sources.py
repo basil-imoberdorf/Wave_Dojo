@@ -518,7 +518,13 @@ def grid_source(source: Source, medium: Medium, design_wavelength: float) -> Gri
         raise TypeError(f"unknown Source shape {type(shape).__name__}")
 
     # drop reflective cells (u must stay 0 there) and divide by (1 + σΔt/2) per cell
-    half_damping = medium.damping[cell_x, cell_y].astype(np.float64) * (time_step / 2.0)  # [-]
+    sponge_x, sponge_y = medium.sponge_damping
+    damping = (
+        medium.damping[cell_x, cell_y].astype(np.float64)
+        + sponge_x[cell_x].astype(np.float64)
+        + sponge_y[cell_y].astype(np.float64)
+    )  # [1/s] absorbing Materials plus Sponge Layer (Sources are clipped at the visible Scene)
+    half_damping = damping * (time_step / 2.0)  # [-]
     transparent = medium.coefficient[cell_x, cell_y] > 0.0
     strength = strength / (1.0 + half_damping)
     return GridSource(

@@ -170,7 +170,9 @@ def main() -> None:
     calibration = measure_machine(arch.name)
     print(f"calibration ({time.perf_counter() - start:.1f} s):")
     print(
-        f"    {calibration.cell_update_rate / 1e9:.2f} G cell-updates/s, minimum step time "
+        f"    {calibration.cell_update_rate / 1e9:.2f} G cell-updates/s "
+        f"({calibration.absorbing_cell_update_rate / 1e9:.2f} with an absorbing Material), "
+        f"minimum step time "
         f"{calibration.minimum_step_time * 1e6:.0f} µs, Checkpoint save "
         f"{calibration.checkpoint_save_rate / 1e9:.2f} GB/s, load "
         f"{calibration.checkpoint_load_rate / 1e9:.2f} GB/s, rasterize "

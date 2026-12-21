@@ -10,11 +10,12 @@ rasterizing or touching the GPU.
 - **Checkpoint memory:** 12 bytes per cell per Checkpoint (``checkpoints.CheckpointPlan``).
 - **Precompute time:** rasterization + the time of every step + Checkpoints × time to save one,
   from the ``MachineCalibration``. A step costs the cells of its active region
-  (``active_cells_per_step``), which is known in advance for a run from rest. Kernel
+  (``active_cells_per_step``), which is known in advance for a run from rest, at the measured
+  throughput with or without an absorbing Material (``has_absorbing_material``). Kernel
   compilation (about 1 s when the grid shape changes) is not included.
 - **Longest seek:** loading a Checkpoint plus the longest recompute from it. SPEC §4.1 warns
   above 0.5 s.
-- **Cells per wavelength** in the densest Material, λ / (n_max dx). SPEC §3.3 warns below 12.
+- **Cells per wavelength** in the densest Material, λ / (n_max dx). SPEC §3.3 warns below 6.
 """
 
 import ctypes
@@ -96,6 +97,16 @@ def maximum_refractive_index(scene: Scene) -> float:
     return max([1.0, *indices])
 
 
+def has_absorbing_material(scene: Scene) -> bool:
+    """Whether any placed Optical Element is absorbing, so that the step kernel reads the
+    damping field and runs about 1.17× slower (WP1.13). Elements hidden under others or outside
+    the visible Scene count too, which errs on the slow side."""
+    return any(
+        element.material.kind is MaterialKind.ABSORBING
+        for element in scene.placed_optical_elements()
+    )
+
+
 def cells_per_wavelength(scene: Scene) -> float:
     """Cells per wavelength [-] in the densest Material, λ / (n_max dx) (SPEC §3.3)."""
     return scene.design_wavelength / (maximum_refractive_index(scene) * scene.cell_size)
@@ -175,16 +186,19 @@ def _longest_recompute_time(plan: CheckpointPlan, step_times: np.ndarray) -> flo
     return float(np.max(elapsed[ends] - elapsed[starts]))
 
 
-def minimum_checkpoint_interval(calibration: MachineCalibration | None, cell_count: int) -> int:
-    """The shortest worthwhile Checkpoint interval [-] on this machine (module docstring).
-    Without a calibration: 1, which leaves the interval to the budget alone (SPEC §4.1)."""
+def minimum_checkpoint_interval(
+    calibration: MachineCalibration | None, cell_count: int, absorbing: bool = False
+) -> int:
+    """The shortest worthwhile Checkpoint interval [-] on this machine (module docstring), for
+    a Scene with or without an absorbing Material. Without a calibration: 1, which leaves the
+    interval to the budget alone (SPEC §4.1)."""
     if calibration is None:
         return 1
     recompute_time = min(
         calibration.checkpoint_save_time(cell_count) / CHECKPOINT_SAVE_SHARE,
         CHECKPOINT_RECOMPUTE_CAP,
     )  # [s]
-    return max(1, math.ceil(recompute_time / calibration.step_time(cell_count)))
+    return max(1, math.ceil(recompute_time / calibration.step_time(cell_count, absorbing)))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -237,12 +251,13 @@ def estimate_precompute(
     layout = grid_layout(scene)
     cell_count = layout.cell_count  # [-]
     time_step = stable_time_step(scene.cell_size)  # [s]
+    absorbing = has_absorbing_material(scene)
     budget = checkpoint_budget(project.simulation, total_memory)  # [byte]
     plan = plan_checkpoints(
         total_steps(project.simulation.duration, time_step),
         cell_count,
         budget,
-        minimum_checkpoint_interval(calibration, cell_count),
+        minimum_checkpoint_interval(calibration, cell_count, absorbing),
     )
     resolution = cells_per_wavelength(scene)  # [-]
 
@@ -263,7 +278,7 @@ def estimate_precompute(
     longest_seek_time = None
     if calibration is not None:
         step_times = calibration.step_times(
-            active_cells_per_step(scene, layout, plan.total_steps)
+            active_cells_per_step(scene, layout, plan.total_steps), absorbing
         )  # [s]
         precompute_time = (
             calibration.rasterize_time(cell_count)

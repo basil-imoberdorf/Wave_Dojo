@@ -13,10 +13,13 @@ cell gets:
 
 Then the Edges are applied: the outermost row of cells at a reflective Edge becomes reflective,
 the fields are padded with a Sponge Layer at each absorbing Edge by copying the values at the
-Edge outward, the Sponge Layer damping σ_max (d/W)² is added (d = distance from the cell centre
-to the visible Scene, W = layer width), and the outermost row of each Sponge Layer is made
-reflective. On a periodic axis nothing is added. The solver can therefore wrap every index
-periodically: on a non-periodic axis the wrapped neighbour sits next to a reflective cell.
+Edge outward, and the outermost row of each Sponge Layer is made reflective. The Sponge Layer
+damping σ_max (d/W)² (d = distance from the cell centre to the visible Scene, W = layer width)
+is not added to the damping array: d² is a sum of one term per axis, so it is returned as two
+profiles, one value per column and one per row (``RasterizedScene.sponge_damping``), which the
+solver adds itself (WP1.13). ``RasterizedScene.total_damping`` gives the sum. On a periodic
+axis nothing is added. The solver can therefore wrap every index periodically: on a
+non-periodic axis the wrapped neighbour sits next to a reflective cell.
 
 Overlaps: two elements overlap when at least one sample lies inside both. Each overlapping pair
 is reported once, with the overlap area measured on the samples.
@@ -78,9 +81,19 @@ class RasterizedScene:
     layout: GridLayout
     coefficient: np.ndarray  # [-] float32, c²/c₀² = 1/n²; 0 in reflective cells
     reflective_mask: np.ndarray  # bool, True where u is held at 0
-    damping: np.ndarray  # [1/s] float32, σ of absorbing Materials plus the Sponge Layer
+    damping: np.ndarray  # [1/s] float32, σ of absorbing Materials (copied into Sponge Layers)
+    # [1/s] float32, the Sponge Layer's σ per column ix and per row iy: cell (ix, iy) adds both
+    sponge_damping: tuple[np.ndarray, np.ndarray]
     overlaps: tuple[Overlap, ...]
     sponge_damping_max: float  # [1/s] σ_max used for the Sponge Layer
+
+    def total_damping(self) -> np.ndarray:
+        """σ [1/s] per cell, float32: the absorbing Materials plus the Sponge Layer, 0 in
+        reflective cells. For tests and inspection; the solver adds the parts itself."""
+        sponge_x, sponge_y = self.sponge_damping
+        total = self.damping + (sponge_x[:, None] + sponge_y[None, :])  # [1/s]
+        total[self.reflective_mask] = 0.0
+        return total
 
 
 @dataclass(frozen=True)
@@ -143,7 +156,7 @@ def _rasterize(scene: Scene, sponge_damping_max: float | None, rasterize_visible
         sponge_damping_max = default_sponge_damping_max(scene.design_wavelength)  # [1/s]
     layout = grid_layout(scene)
     coefficient, reflective_mask, damping, overlaps = rasterize_visible(scene, layout)
-    coefficient, reflective_mask, damping = _apply_edges(
+    coefficient, reflective_mask, damping, sponge_damping = _apply_edges(
         layout, coefficient, reflective_mask, damping, sponge_damping_max
     )
     return RasterizedScene(
@@ -151,6 +164,7 @@ def _rasterize(scene: Scene, sponge_damping_max: float | None, rasterize_visible
         coefficient=coefficient,
         reflective_mask=reflective_mask,
         damping=damping,
+        sponge_damping=sponge_damping,
         overlaps=overlaps,
         sponge_damping_max=sponge_damping_max,
     )
@@ -566,6 +580,8 @@ def _record_overlaps(masks, upper_owner, slice_x, slice_y, inside, overlap_sampl
 
 
 def _apply_edges(layout, coefficient, reflective_mask, damping, sponge_damping_max):
+    """Edge rows, Sponge Layer padding and the Sponge Layer's damping profiles (module
+    docstring). Returns (coefficient, reflective_mask, damping, sponge_damping)."""
     edge_rows = _edge_rows(layout)
 
     # 1. a reflective Edge holds u = 0 on the outermost row of visible cells
@@ -582,13 +598,13 @@ def _apply_edges(layout, coefficient, reflective_mask, damping, sponge_damping_m
     reflective_mask = np.pad(reflective_mask, padding, mode="edge")
     damping = np.pad(damping, padding, mode="edge")
 
-    # 3. add σ_max (d/W)², with d the distance from the cell centre to the visible Scene. In a
-    # corner d² is the sum of the squared depths along x and y. d = 0 in the visible Scene, so
-    # only the Sponge Layers are touched (adding 0 would change nothing, but costs time).
-    for region in _sponge_regions(layout):
-        damping[region] += (sponge_damping_max * _sponge_depth_squared(layout, region)).astype(
-            np.float32
-        )
+    # 3. σ_max (d/W)², with d the distance from the cell centre to the visible Scene. In a corner
+    # d² is the sum of the squared depths along x and y, so σ is one term per column plus one per
+    # row, and the solver needs no 2D array for it (WP1.13)
+    sponge_damping = tuple(
+        (sponge_damping_max * depth_squared).astype(np.float32)
+        for depth_squared in _sponge_depth_squared_per_axis(layout)
+    )  # [1/s]
 
     # 4. every Edge of a non-periodic axis ends in a reflective row: the outer end of its Sponge
     # Layer, or (already set in step 1) the Edge itself
@@ -597,7 +613,7 @@ def _apply_edges(layout, coefficient, reflective_mask, damping, sponge_damping_m
 
     coefficient[reflective_mask] = 0.0
     damping[reflective_mask] = 0.0
-    return coefficient, reflective_mask, damping
+    return coefficient, reflective_mask, damping, sponge_damping
 
 
 def _edge_rows(layout: GridLayout) -> list[tuple[int, int, EdgeKind]]:
@@ -627,32 +643,14 @@ def _relative_depth_squared(sponge_cells_low: int, visible_cells: int, sponge_ce
     return ((depth_low + depth_high) / width) ** 2
 
 
-def _sponge_depth_squared(layout: GridLayout, region=(slice(None), slice(None))) -> np.ndarray:
-    """(d / W)² [-] for the padded cells in region (two slices), d being the distance to the
-    visible Scene."""
-    along_x = _relative_depth_squared(
-        layout.sponge_cells_left, layout.visible_cells_x, layout.sponge_cells_right
+def _sponge_depth_squared_per_axis(layout: GridLayout) -> tuple[np.ndarray, np.ndarray]:
+    """(d_x / W)² [-] per column and (d_y / W)² [-] per row of the padded grid, d_x and d_y
+    being the depths into the Sponge Layers along x and y (0 in the visible Scene)."""
+    return (
+        _relative_depth_squared(
+            layout.sponge_cells_left, layout.visible_cells_x, layout.sponge_cells_right
+        ),
+        _relative_depth_squared(
+            layout.sponge_cells_bottom, layout.visible_cells_y, layout.sponge_cells_top
+        ),
     )
-    along_y = _relative_depth_squared(
-        layout.sponge_cells_bottom, layout.visible_cells_y, layout.sponge_cells_top
-    )
-    region_x, region_y = region
-    return along_x[region_x][:, None] + along_y[region_y][None, :]
-
-
-def _sponge_regions(layout: GridLayout) -> list[tuple[slice, slice]]:
-    """Regions (two slices) of the padded grid that together cover every Sponge Layer cell once:
-    the left and right layers over the full height, the bottom and top ones between them."""
-    visible_x, _ = layout.visible_slices
-    cells_x, cells_y = layout.padded_shape
-    regions = [
-        (slice(0, layout.sponge_cells_left), slice(0, cells_y)),
-        (slice(visible_x.stop, cells_x), slice(0, cells_y)),
-        (visible_x, slice(0, layout.sponge_cells_bottom)),
-        (visible_x, slice(cells_y - layout.sponge_cells_top, cells_y)),
-    ]
-    return [
-        (region_x, region_y)
-        for region_x, region_y in regions
-        if region_x.stop > region_x.start and region_y.stop > region_y.start
-    ]

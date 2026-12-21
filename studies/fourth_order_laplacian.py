@@ -408,11 +408,13 @@ def steady_axial_intensity(
 
     wavelength = scene.design_wavelength
     cell_size = scene.cell_size
-    medium = Medium.from_rasterized(rasterize(scene), wavelength)
+    rasterized = rasterize(scene)
+    medium = Medium.from_rasterized(rasterized, wavelength)
     courant = stencil.courant_number  # [-]
     time_step = courant * cell_size / SPEED_OF_LIGHT  # [s]
     step_coefficient = courant**2 * medium.coefficient.astype(np.float64)  # [-] C
-    half_damping = medium.damping.astype(np.float64) * time_step / 2  # [-] d
+    # Materials plus Sponge Layer (since WP1.13 the Medium keeps the Sponge Layer apart)
+    half_damping = rasterized.total_damping().astype(np.float64) * time_step / 2  # [-] d
 
     line = grid_source(scene.sources[0], medium, wavelength)
     assert not np.any(line.delay), "a Line Source has no delays"

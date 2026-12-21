@@ -75,7 +75,9 @@ def test_nonzero_box_finds_the_outermost_values_and_counts_negative_zero():
     arrays = [np.zeros((200, 150), dtype=np.float32) for _ in range(3)]
     assert nonzero_box(arrays) is None
     arrays[0][70, 20] = 1.0
-    arrays[1][199, 60] = 1e-42  # denormal
+    # the smallest denormal, set as bits: once Taichi runs in the process, the CPU flushes
+    # denormals to zero, and assigning 1e-42 would store +0.0
+    arrays[1].view(np.uint32)[199, 60] = 1
     arrays[2][90, 149] = -0.0
     assert nonzero_box(arrays) == CellBox(70, 200, 20, 150)
 
@@ -91,7 +93,11 @@ def test_the_box_holds_the_reference_step_s_values_on_every_kind_of_axis():
     box = CellBox(5, 6, 3, 4)
     for step in range(12):
         state = reference_step(
-            *state, medium.step_coefficient(), medium.half_damping(), medium.intensity_rate()
+            *state,
+            medium.step_coefficient(),
+            medium.half_damping(),
+            medium.intensity_rate(),
+            step_number=step,
         )
         box = advanced_box(box, step, 1, [], medium.shape, closed)
         occupied = np.argwhere((state[0] != 0) | (state[1] != 0) | (state[2] != 0))

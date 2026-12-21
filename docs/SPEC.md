@@ -76,6 +76,7 @@ The **Material Library** holds named transparent Materials with Sellmeier coeffi
 - **Periodic** is set per axis (x and/or y). Both Edges of a periodic axis connect to each other.
 - On a non-periodic axis, each Edge is **reflective** (u = 0 on the outermost row of cells) or **absorbing**.
 - An absorbing Edge gets a **Sponge Layer** outside the visible Scene: a damping profile σ(d) = σ_max (d / W)², where d is the distance from the cell centre to the visible Scene (in a corner, d² is the sum of the squared depths along x and y) and the width W is 4 vacuum Design Wavelengths, rounded up to whole cells. Material values at the Edge are copied outward into the layer, so an element touching the Edge doesn't end abruptly in vacuum.
+- The damping σ_max (d/W)² is a sum of one term per axis, (d_x² + d_y²)/W². The solver therefore takes it as one profile per column and one per row and adds them per cell, instead of reading a 2D field (WP1.13). Only absorbing Materials need a 2D damping field, and the step kernel reads it only when the Scene has one.
 - **σ_max = ω** (the Design Wavelength's angular frequency), tuned in WP1.7 with `studies/sponge_layer_reflection.py` and confirmed for the fourth-order Laplacian in WP1.15 (its optimum moved to 0.95 ω, which reflects 1% less). Two reflections compete: the wave that crosses the layer and returns from its reflective outer row (weaker as σ_max rises), and the reflection from the damping gradient itself (stronger as σ_max rises). σ_max = ω minimizes the worst case over 0–45°. Reflected amplitude at the Design Wavelength, at the default 10 cells per wavelength (it barely changes from 6 to 20):
 
   | Angle of incidence | 0° | 45° | 60° | 70° | 80° |
@@ -121,8 +122,9 @@ A Line Source emits in **both** directions (±x). Emission in one direction only
 
 ### 3.6 Intensity
 
-The Intensity view shows the exponential moving average of u², updated every step:
-I ← I + (Δt / τ_I) (u² − I), with τ_I = 2 Periods. The step from n to n + 1 uses the new value u^(n+1), so I^n always includes u^n. I is part of the solver state and of every Checkpoint.
+The Intensity view shows the exponential moving average of u², updated **every second step**: the step from n to n + 1 updates it when n + 1 is even, I ← I + (2Δt / τ_I) ((u^(n+1))² − I), with τ_I = 2 Periods. Other steps leave I alone. So I^n includes u^n at every even n. I is part of the solver state and of every Checkpoint.
+
+Updating every second step saves 8 of the step kernel's 28 bytes per cell-update on every other step (WP1.13). τ_I spans about 34 steps at the default resolution, so the average barely changes: on a steady Continuous Wave its mean agrees with the every-step version within 6·10⁻⁵ (2·10⁻³ at 6 cells per wavelength). Step by step the two differ by up to 1.6% of the mean (3.2% at 6 cells per wavelength), because a held value can't follow the every-step version's ±4% ripple at twice the wave frequency.
 
 ## 4. Architecture
 
@@ -164,9 +166,9 @@ app services                        Precompute, playback clock, estimates, comma
 
 - GPU memory ≈ 5 float32 fields per cell, including the Sponge Layer. Taichi 1.7.4 allocates in 32 MiB blocks and takes one extra block, so the estimate is the fields rounded up to whole blocks, plus one (measured: 128 MiB at 2048², where the bare fields take 80 MiB). The CUDA context (about 135 MiB per process) is not included.
 - Checkpoint memory = 12 bytes per cell per Checkpoint.
-- Precompute time = rasterization + the sum of the times per step + Checkpoints × time to save one. The time of a step is the larger of active cells (§3.3) / measured throughput and the measured launch cost of one step (which limits small grids and small active regions). The active cells per step are known in advance, from the positions and start times of the Sources. Kernel compilation after a change of grid shape (about 1 s at 2048²) is not included.
+- Precompute time = rasterization + the sum of the times per step + Checkpoints × time to save one. The time of a step is the larger of active cells (§3.3) / measured throughput (with or without an absorbing Material, §3.4) and the measured launch cost of one step (which limits small grids and small active regions). The active cells per step are known in advance, from the positions and start times of the Sources. Kernel compilation after a change of grid shape (about 1 s at 2048²) is not included.
 - Longest seek = time to load a Checkpoint + the longest recompute between two Checkpoints, with the same times per step.
-- The speeds are measured once per machine (a 2048² grid with Sources, a tiny grid, Checkpoint save and load, and rasterizing a typical Scene; about 4 s) and cached in the user's local cache folder. Measured against the estimate (WP1.12), a Precompute takes 4–8% longer at 2048², up to about 15% longer at 1024², and 20–33% longer at 4096², partly because the GPU steps more slowly per cell there.
+- The speeds are measured once per machine (a 2048² grid with Sources, with and without an absorbing Material, a tiny grid, Checkpoint save and load, and rasterizing a typical Scene; about 6 s) and cached in the user's local cache folder. Measured against the estimate (WP1.13), a Precompute takes 5–10% longer at 2048², 10–19% longer at 1024², and 51–68% longer at 4096², because the GPU steps much more slowly per cell there (§8).
 
 ## 5. Data model and Project file
 
@@ -257,7 +259,7 @@ These automated tests must pass before M1 is complete. Scenes are built in code,
 
 ## 8. Performance targets (RTX 2070 SUPER, 8 GB VRAM, 16 GB RAM)
 
-- **Solver:** at least 12 G cell-updates/s at 2048² with the full medium. The fourth-order kernel measured 12.6–13.3 G/s, 0.96–0.98× the 5-point kernel's (WP1.15): both move 28 bytes per cell-update, and the extra neighbour and reflectivity reads come from the cache. The bare 5-point stencil measured 29 G/s, and the extra coefficient and damping reads cost memory bandwidth.
+- **Solver:** at least 12 G cell-updates/s at 2048² with the full medium. The step kernel is bound by memory bandwidth, so its speed follows the bytes it moves per cell-update: 16 for u^n, u^(n−1), C and u^(n+1), plus 8 for the Intensity on every second step (§3.6), plus 4 for the damping field in Scenes with an absorbing Material (§3.4). Measured (WP1.13): 17.7 G/s without an absorbing Material (20 bytes on average) and 15.1 G/s with one (24 bytes), against 13.2 G/s when every step moved 28 bytes. The neighbour and reflectivity reads of the fourth-order stencil come from the cache (WP1.15). The bare 5-point stencil (12 bytes) measured 29 G/s. **Above about 3000² the kernel is no longer bound by these bytes:** without an absorbing Material it measured 14.1 G/s at 3072² and 10.7–10.9 G/s at 4096², the same as with 28 bytes (10.9), and 9.5 G/s with an absorbing Material. The cause is not known yet.
 - **Playback:** 60 Frames per second at 2048² and default speed. 4096² is the stretch goal.
 - **Rasterization:** under 0.2 s at 2048² and under 1 s at 4096² for any Scene, warm (WP1.11). The first call in a process takes about 0.5 s more (importing Numba, loading its cached kernel), which the worker does when it starts.
 - **Seeking:** under 0.5 s with the default Checkpoint budget.

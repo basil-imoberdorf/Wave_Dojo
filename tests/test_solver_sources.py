@@ -186,6 +186,7 @@ def test_each_step_with_sources_matches_the_reference(mixed_solver, start_step):
             medium.half_damping(),
             medium.intensity_rate(),
             source_increment(sources, before.step_number, medium.shape),
+            step_number=before.step_number,
         )
         worst_field = max(worst_field, np.abs(after.field - field).max())
         worst_intensity = max(worst_intensity, np.abs(after.intensity - intensity).max())
@@ -274,6 +275,7 @@ def test_more_sources_than_the_initial_capacity(taichi_gpu):
                 medium.half_damping(),
                 medium.intensity_rate(),
                 source_increment(solver.sources, step_number, solver.shape),
+                step_number=step_number,
             )
         assert len(solver.sources) == 9
     np.testing.assert_allclose(field, arrays[0], atol=1e-4 * np.abs(arrays[0]).max())
@@ -498,3 +500,73 @@ def test_focused_gaussian_beam_peaks_within_10_percent_of_the_focus_distance(
     )
     assert peak_distance == pytest.approx(focus, rel=0.10)
     assert amplitude.max() > 1.5  # it really focuses
+
+
+# ============================================
+# ACCEPTANCE: INTENSITY EVERY SECOND STEP (WP1.13)
+# ============================================
+
+
+# measured 2026-12-21: largest step difference 3.17% at 6, 1.63% at 10 cells per wavelength
+@pytest.mark.parametrize(("cells_per_wavelength", "step_limit"), [(6, 0.04), (10, 0.02)])
+def test_intensity_every_second_step_matches_the_every_step_moving_average(
+    taichi_gpu, cells_per_wavelength, step_limit
+):
+    """A steady Continuous Wave plane wave: the solver's Intensity, updated every second step
+    with twice the weight (SPEC §3.6), against the every-step moving average I ← I + (Δt/τ_I)
+    (u² − I) computed on the host from the same u at every step.
+
+    Their means over two Periods agree within 1% (WP1.13 acceptance; measured 6·10⁻⁵ at 10 and
+    2·10⁻³ at 6 cells per wavelength). Step by step they differ by up to 1.6% at 10 and 3.2% at
+    6 cells per wavelength: on the steps that don't update, the solver holds a value the
+    every-step average has already moved on from, and that move is up to (Δt/τ_I) u² per step.
+    No scheme that updates every second step can avoid it. The every-step average itself
+    ripples by ±4% of its mean at twice the wave frequency."""
+    cell_size = WAVELENGTH / cells_per_wavelength  # [m]
+    width = 12 * WAVELENGTH  # [m]
+    height = 1 * WAVELENGTH  # [m]
+    source_x = 3 * WAVELENGTH  # [m]
+    source = Source(
+        pose=Pose(x=source_x, y=height / 2),
+        amplitude=1.0,
+        shape=LineSource(length=height),
+        time_signal=continuous_wave(),
+    )
+    edges = Edges(periodic_y=True, left=EdgeKind.ABSORBING, right=EdgeKind.ABSORBING)
+    with loaded_solver(scene_with([source], width, height, cell_size, edges)) as solver:
+        cells_x = np.array(
+            [
+                cell_of(solver, (source_x + distance * WAVELENGTH, 0.3 * height))[0]
+                for distance in (2.0, 4.3, 6.6)
+            ]
+        )
+        cell_y = cell_of(solver, (source_x, 0.3 * height))[1]
+        every_step_rate = solver.medium.intensity_rate() / 2  # [-] Δt/τ_I
+        steps_per_period = 2 * math.pi / solver.sources[0].phase_per_step  # [-]
+        compared_steps = round(2 * steps_per_period)
+        total_steps = round(25 * steps_per_period)  # ramp 3 Periods, then ≫ τ_I = 2 Periods
+        every_step = np.zeros(cells_x.size)  # [u²]
+        every_step_values = []
+        solver_values = []
+        for step in range(total_steps):
+            solver.step(1)
+            state = solver.get_state()
+            value = state.field[cells_x, cell_y].astype(np.float64)  # [u] u^(n+1)
+            every_step += every_step_rate * (value**2 - every_step)
+            if step >= total_steps - compared_steps:
+                every_step_values.append(every_step.copy())
+                solver_values.append(state.intensity[cells_x, cell_y].astype(np.float64))
+    every_step_values = np.array(every_step_values)  # [u²] (step, cell)
+    solver_values = np.array(solver_values)  # [u²]
+    every_step_mean = every_step_values.mean(axis=0)  # [u²]
+    mean_error = np.abs(solver_values.mean(axis=0) / every_step_mean - 1)  # [-]
+    step_error = np.abs(solver_values - every_step_values).max(axis=0) / every_step_mean  # [-]
+    ripple = (every_step_values.max(axis=0) - every_step_values.min(axis=0)) / every_step_mean
+    print(
+        f"{cells_per_wavelength} cells per wavelength: mean I {np.round(every_step_mean, 4)}, "
+        f"error of the mean {mean_error.max():.1e}, largest step difference "
+        f"{step_error.max():.2%}, ripple of the every-step average {ripple.max():.1%}"
+    )
+    np.testing.assert_allclose(every_step_mean, 0.5, rtol=0.03)  # a plane wave of amplitude 1
+    assert mean_error.max() < 0.01
+    assert step_error.max() < step_limit

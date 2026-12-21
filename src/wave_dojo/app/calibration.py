@@ -2,16 +2,17 @@
 (SPEC §4.2).
 
 The Precompute time and seek time estimates, and the shortest worthwhile Checkpoint interval,
-come from five measured numbers (``MachineCalibration``):
+come from six measured numbers (``MachineCalibration``):
 
 - the step throughput in cell-updates/s on a 2048² grid with the full medium and Sources, and
-  every cell active,
+  every cell active: once with an absorbing Material, once without. Without one, the step
+  kernel doesn't read the damping field and runs about 1.17× faster (WP1.13),
 - the shortest time per step, on a tiny grid with a Source. It is the launch cost, which limits
   small grids and small active regions,
 - the speed of saving and loading a Checkpoint (``get_state``, ``set_state``) in bytes/s,
 - the rasterization speed in cells/s, on a typical Scene, warm (WP1.11).
 
-``measure_machine`` takes about 5 s, most of it compiling kernels for its two grids. It needs
+``measure_machine`` takes about 6 s, most of it compiling kernels for its two grids. It needs
 Taichi, so it must run on the thread that initialized Taichi. The rest of this module is pure
 Python: the dataclass and its JSON cache, keyed by Taichi backend and machine name. A cache from
 another machine, backend or ``CALIBRATION_VERSION`` is ignored.
@@ -24,14 +25,14 @@ import statistics
 import sys
 import time
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import numpy as np
 
 from wave_dojo.app.checkpoints import CHECKPOINT_BYTES_PER_CELL
 
-CALIBRATION_VERSION = 4  # [-] bump when the measurement or the solver changes in speed
+CALIBRATION_VERSION = 5  # [-] bump when the measurement or the solver changes in speed
 CALIBRATION_GRID_CELLS = 2048  # [-] padded edge of the calibration grid (SPEC §8 target size)
 LAUNCH_GRID_CELLS = 64  # [-] edge of the tiny grid that measures the launch cost
 _TIMED_RUN_DURATION = 0.3  # [s] wall-clock time of each timed stepping run
@@ -43,7 +44,8 @@ _CHUNK_STEPS = 64  # [-] steps between synchronizations while timing
 class MachineCalibration:
     """Measured speeds of this machine, and the time models built on them."""
 
-    cell_update_rate: float  # [1/s] cell-updates per second on a 2048² grid
+    cell_update_rate: float  # [1/s] cell-updates per second on a 2048² grid, no absorbing Material
+    absorbing_cell_update_rate: float  # [1/s] the same with an absorbing Material
     minimum_step_time: float  # [s] time per step on a tiny grid (launch cost)
     checkpoint_save_rate: float  # [byte/s] get_state
     checkpoint_load_rate: float  # [byte/s] set_state
@@ -52,14 +54,19 @@ class MachineCalibration:
     machine: str  # platform.node()
     calibration_version: int = CALIBRATION_VERSION
 
-    def step_time(self, cell_count: int) -> float:
-        """Wall-clock time [s] of one step that computes cell_count cells. Launches are queued,
-        so the GPU time and the launch time overlap: the larger one counts."""
-        return max(self.minimum_step_time, cell_count / self.cell_update_rate)
+    def update_rate(self, absorbing: bool = False) -> float:
+        """Cell-updates per second [1/s] with or without an absorbing Material in the Scene."""
+        return self.absorbing_cell_update_rate if absorbing else self.cell_update_rate
 
-    def step_times(self, cell_counts: np.ndarray) -> np.ndarray:
+    def step_time(self, cell_count: int, absorbing: bool = False) -> float:
+        """Wall-clock time [s] of one step that computes cell_count cells, averaged over a step
+        that updates the Intensity and one that doesn't. Launches are queued, so the GPU time
+        and the launch time overlap: the larger one counts."""
+        return max(self.minimum_step_time, cell_count / self.update_rate(absorbing))
+
+    def step_times(self, cell_counts: np.ndarray, absorbing: bool = False) -> np.ndarray:
         """``step_time`` [s] for an array of cell counts [-], one per step."""
-        return np.maximum(self.minimum_step_time, cell_counts / self.cell_update_rate)
+        return np.maximum(self.minimum_step_time, cell_counts / self.update_rate(absorbing))
 
     def checkpoint_save_time(self, cell_count: int) -> float:
         """Time [s] to save one Checkpoint of cell_count cells."""
@@ -237,7 +244,7 @@ def _median_time(action: Callable[[], object], repeats: int = 3) -> float:
 
 
 def measure_machine(backend: str, solver_factory=None) -> MachineCalibration:
-    """Measure this machine (about 5 s). Run it on the thread that initialized Taichi.
+    """Measure this machine (about 6 s). Run it on the thread that initialized Taichi.
 
     Args:
         backend: the Taichi arch name the result is cached under, e.g. "cuda".
@@ -261,11 +268,20 @@ def measure_machine(backend: str, solver_factory=None) -> MachineCalibration:
     checkpoint_bytes = CHECKPOINT_BYTES_PER_CELL * cell_count  # [byte]
 
     with solver_factory(medium) as solver:
-        solver.load_sources(scene.sources, scene.design_wavelength)
-        _activate_every_cell(solver)
-        solver.step(4)  # compiles both ping-pong instances of the kernel with Sources
-        solver.synchronize()
-        step_rate = statistics.median(timed_step_rate(solver) for _ in range(_TIMED_RUNS))
+        step_rates = {}
+        # the Scene has an absorbing stop. Without it (same grid, so no new memory) the kernel
+        # doesn't read the damping field. The stop is last, so its state is the one saved
+        for absorbing in (False, True):
+            solver.load_medium(
+                medium if absorbing else replace(medium, damping=np.zeros(medium.shape))
+            )
+            solver.load_sources(scene.sources, scene.design_wavelength)
+            _activate_every_cell(solver)
+            solver.step(4)  # compiles both ping-pong instances of the kernel with Sources
+            solver.synchronize()
+            step_rates[absorbing] = statistics.median(
+                timed_step_rate(solver) for _ in range(_TIMED_RUNS)
+            )
         state = solver.get_state()
         save_time = _median_time(solver.get_state)  # [s]
 
@@ -299,7 +315,8 @@ def measure_machine(backend: str, solver_factory=None) -> MachineCalibration:
         tiny_step_rate = statistics.median(timed_step_rate(tiny_solver) for _ in range(_TIMED_RUNS))
 
     return MachineCalibration(
-        cell_update_rate=step_rate * cell_count,
+        cell_update_rate=step_rates[False] * cell_count,
+        absorbing_cell_update_rate=step_rates[True] * cell_count,
         minimum_step_time=1.0 / tiny_step_rate,
         checkpoint_save_rate=checkpoint_bytes / save_time,
         checkpoint_load_rate=checkpoint_bytes / load_time,

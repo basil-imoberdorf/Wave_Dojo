@@ -1,17 +1,19 @@
-"""TaichiSolver against the NumPy reference step, state handling and sample_line (WP1.5)."""
+"""TaichiSolver against the NumPy reference step, state handling and sample_line (WP1.5), and
+the kernel variants of WP1.13 (Intensity every second step, damping field only when needed)."""
 
 import numpy as np
 import pytest
 
-from wave_dojo.solver import Medium, Quantity, SolverState, reference_step
+from wave_dojo.solver import Medium, Quantity, SolverState, reference_step, updates_intensity
 from wave_dojo.solver.taichi_solver import TaichiSolver
 
 CELL_SIZE = 100e-9  # [m]
 
 
-def random_medium(shape=(48, 40), seed=0) -> Medium:
+def random_medium(shape=(48, 40), seed=0, absorbing=True, sponge=False) -> Medium:
     """Random 1/n², a reflective block, reflective layers one cell thick (where the stencil
-    leaves out ±2 neighbours, SPEC §3.3), a damped band and reflective outer rows along x."""
+    leaves out ±2 neighbours, SPEC §3.3), reflective outer rows along x, and optionally a damped
+    band of absorbing Material and Sponge Layer profiles along both axes."""
     generator = np.random.default_rng(seed)
     coefficient = generator.uniform(1 / 4.0, 1.0, shape)  # [-] n between 1 and 2
     coefficient[[0, -1], :] = 0.0  # x is a closed axis, y wraps around
@@ -23,11 +25,20 @@ def random_medium(shape=(48, 40), seed=0) -> Medium:
         coefficient[34 + index : 35 + index, 4 + index : 5 + index] = 0.0  # diagonal staircase
     coefficient[12:13, 6:7] = 0.0  # a single cell
     damping = np.zeros(shape)  # [1/s]
-    damping[:, -8:] = np.linspace(0.0, 3e15, 8)  # a damping ramp, d up to about 0.34
-    damping[coefficient == 0] = 0.0
+    if absorbing:
+        damping[:, -8:] = np.linspace(0.0, 3e15, 8)  # a damping ramp, d up to about 0.34
+        damping[coefficient == 0] = 0.0
+    sponge_damping = None
+    if sponge:
+        sponge_x = np.zeros(shape[0])  # [1/s]
+        sponge_x[:6] = np.linspace(2e15, 0.0, 6)  # σ_max (d/W)²-like, not exactly
+        sponge_y = np.zeros(shape[1])  # [1/s]
+        sponge_y[-7:] = np.linspace(0.0, 1.7e15, 7) ** 2 / 1.7e15  # overlaps the absorbing band
+        sponge_damping = (sponge_x, sponge_y)
     return Medium(
         coefficient=coefficient,
         damping=damping,
+        sponge_damping=sponge_damping,
         cell_size=CELL_SIZE,
         intensity_time_constant=4e-15,  # [s] Δt/τ_I ≈ 0.056
         origin=(-3 * CELL_SIZE, -2 * CELL_SIZE),
@@ -56,15 +67,21 @@ def solver(taichi_gpu):
 # ============================================
 
 
-def test_steps_match_the_numpy_reference(solver):
-    medium = solver.medium
-    state = random_state(medium)
-    solver.set_state(state)
-    solver.step(7)  # odd, so the ping-pong buffers end swapped
-    result = solver.get_state()
+@pytest.mark.parametrize("start_step", [0, 1])
+@pytest.mark.parametrize(
+    ("absorbing", "sponge"), [(True, False), (False, True), (True, True), (False, False)]
+)
+def test_steps_match_the_numpy_reference(taichi_gpu, start_step, absorbing, sponge):
+    """Both Intensity parities, and the kernels with and without the damping field."""
+    medium = random_medium(absorbing=absorbing, sponge=sponge)
+    state = random_state(medium, step_number=start_step)
+    with TaichiSolver(medium) as gpu_solver:
+        gpu_solver.set_state(state)
+        gpu_solver.step(7)  # odd, so the ping-pong buffers end swapped
+        result = gpu_solver.get_state()
 
     field, previous_field, intensity = state.field, state.previous_field, state.intensity
-    for _ in range(7):
+    for step_number in range(state.step_number, state.step_number + 7):
         field, previous_field, intensity = reference_step(
             field,
             previous_field,
@@ -72,12 +89,59 @@ def test_steps_match_the_numpy_reference(solver):
             medium.step_coefficient(),
             medium.half_damping(),
             medium.intensity_rate(),
+            step_number=step_number,
         )
     scale = np.abs(field).max()  # [u]
-    assert result.step_number == 7
+    assert result.step_number == start_step + 7
     np.testing.assert_allclose(result.field, field, rtol=0, atol=1e-5 * scale)
     np.testing.assert_allclose(result.previous_field, previous_field, rtol=0, atol=1e-5 * scale)
     np.testing.assert_allclose(result.intensity, intensity, rtol=0, atol=1e-5 * intensity.max())
+
+
+@pytest.mark.parametrize("start_step", [0, 1, 6, 9])
+def test_only_steps_to_an_even_step_number_update_the_intensity(solver, start_step):
+    """SPEC §3.6: I^(n+1) = I^n unless n + 1 is even, after any set_state."""
+    state = random_state(solver.medium, step_number=start_step)
+    solver.set_state(state)
+    intensities = [state.intensity]
+    for _ in range(4):
+        solver.step(1)
+        intensities.append(solver.get_state().intensity)
+    for offset in range(4):
+        changed = not np.array_equal(intensities[offset], intensities[offset + 1])
+        assert changed == updates_intensity(start_step + offset)
+        assert changed == ((start_step + offset + 1) % 2 == 0)
+
+
+def test_with_and_without_the_damping_field_the_bits_are_the_same(taichi_gpu):
+    """Without an absorbing Material the kernel doesn't read d_m. Reading it, all zeros, adds
+    +0.0 to the Sponge Layer's d and so changes no bit (WP1.13)."""
+    medium = random_medium(absorbing=False, sponge=True)
+    assert not medium.has_absorbing_material
+    states = []
+    for force_read in (False, True):
+        with TaichiSolver(medium) as gpu_solver:
+            gpu_solver._reads_damping = force_read  # white-box: pick the kernel variant
+            gpu_solver.set_state(random_state(medium, step_number=3))
+            gpu_solver.step(11)
+            states.append(gpu_solver.get_state())
+    assert states[0].is_identical_to(states[1])
+
+
+def test_the_medium_s_half_damping_is_the_sum_the_kernel_computes():
+    medium = random_medium(absorbing=True, sponge=True)
+    sponge_x, sponge_y = medium.sponge_half_damping()
+    material = medium.material_half_damping()
+    expected = (sponge_x[:, None] + sponge_y[None, :]) + material
+    assert expected.dtype == np.float32
+    assert np.array_equal(medium.half_damping(), expected)
+    cell_x = np.array([0, 3, 47, 20])
+    cell_y = np.array([39, 0, 35, 12])
+    assert np.array_equal(medium.half_damping_at(cell_x, cell_y), expected[cell_x, cell_y])
+    total = medium.damping.astype(np.float64)
+    total += medium.sponge_damping[0][:, None].astype(np.float64)
+    total += medium.sponge_damping[1][None, :].astype(np.float64)
+    np.testing.assert_allclose(medium.half_damping(), total * medium.time_step / 2, rtol=1e-6)
 
 
 @pytest.mark.parametrize("wall", ["column", "diagonal"])
@@ -191,6 +255,7 @@ def test_load_medium_resets_the_state_and_uses_the_new_values(taichi_gpu):
                 medium.step_coefficient(),
                 medium.half_damping(),
                 medium.intensity_rate(),
+                step_number=state.step_number,
             )
             np.testing.assert_allclose(gpu_solver.get_state().field, expected, atol=1e-5)
 

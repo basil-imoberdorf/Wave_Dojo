@@ -173,7 +173,8 @@ def test_medium_derived_fields_are_dimensionless_step_factors():
     medium = uniform_medium(coefficient=1 / 2.25, damping=damping)
     np.testing.assert_allclose(medium.step_coefficient(), COURANT_SQUARED / 2.25, rtol=1e-7)
     np.testing.assert_allclose(medium.half_damping(), damping * medium.time_step / 2, rtol=1e-7)
-    assert medium.intensity_rate() == pytest.approx(medium.time_step / 1e-14)
+    # the Intensity is updated every second step, with twice the weight (SPEC §3.6)
+    assert medium.intensity_rate() == pytest.approx(2 * medium.time_step / 1e-14)
 
 
 def test_medium_from_rasterized_scene_places_the_origin_outside_the_sponge_layer():
@@ -309,9 +310,15 @@ def test_a_reflective_layer_one_cell_thick_seals_exactly():
         field = np.exp(-((ix - centre[0]) ** 2 + (iy - centre[1]) ** 2) / 4.0) * inside  # [u]
         previous_field = field.copy()
         intensity = np.zeros(shape)
-        for _ in range(400):
+        for step_number in range(400):
             field, previous_field, intensity = reference_step(
-                field, previous_field, intensity, step_coefficient, np.zeros(shape), 0.05
+                field,
+                previous_field,
+                intensity,
+                step_coefficient,
+                np.zeros(shape),
+                0.05,
+                step_number=step_number,
             )
         assert np.abs(field[inside]).max() > 0.01  # the wave is still there
         assert np.all(field[~inside] == 0.0), wall
@@ -327,9 +334,15 @@ def test_reference_step_conserves_the_discrete_energy_with_thin_reflective_layer
     intensity = np.zeros(shape)
     no_damping = np.zeros(shape)
     initial_energy = discrete_energy(field, previous_field, step_coefficient)
-    for _ in range(500):
+    for step_number in range(500):
         field, previous_field, intensity = reference_step(
-            field, previous_field, intensity, step_coefficient, no_damping, 0.05
+            field,
+            previous_field,
+            intensity,
+            step_coefficient,
+            no_damping,
+            0.05,
+            step_number=step_number,
         )
     assert initial_energy > 0
     assert discrete_energy(field, previous_field, step_coefficient) == pytest.approx(
@@ -347,9 +360,15 @@ def test_reference_step_conserves_the_discrete_energy_without_damping():
     intensity = np.zeros(shape)
     no_damping = np.zeros(shape)
     initial_energy = discrete_energy(field, previous_field, step_coefficient)
-    for _ in range(500):
+    for step_number in range(500):
         field, previous_field, intensity = reference_step(
-            field, previous_field, intensity, step_coefficient, no_damping, 0.05
+            field,
+            previous_field,
+            intensity,
+            step_coefficient,
+            no_damping,
+            0.05,
+            step_number=step_number,
         )
     final_energy = discrete_energy(field, previous_field, step_coefficient)
     assert initial_energy > 0
@@ -365,9 +384,15 @@ def test_reference_step_loses_energy_with_damping():
     intensity = np.zeros(shape)
     half_damping = np.full(shape, 0.05)  # [-]
     energies = [discrete_energy(field, previous_field, step_coefficient)]
-    for _ in range(50):
+    for step_number in range(50):
         field, previous_field, intensity = reference_step(
-            field, previous_field, intensity, step_coefficient, half_damping, 0.05
+            field,
+            previous_field,
+            intensity,
+            step_coefficient,
+            half_damping,
+            0.05,
+            step_number=step_number,
         )
         energies.append(discrete_energy(field, previous_field, step_coefficient))
     assert np.all(np.diff(energies) < 0)

@@ -688,7 +688,7 @@ Goal: a Project file can be loaded, Precomputed and played back in a minimal win
   - **Tests:** 17 new (408 in total), all passed: 395 in three parallel groups, then the 13 marked `performance` alone.
 
 ### WP1.13: Faster stepping II: fewer bytes per cell-update
-- [ ] **Status**
+- [x] **Status**: done 2026-12-21. 1.34× at 2048² without absorbing Material, no gain at 4096² (see *Notes*)
 - **Depends on:** WP1.12 (the same kernel), and so on WP1.15.
 - **Why:** the byte count predicts the stepping speed: the bare stencil (12 bytes) ran at 29 G/s, about 350 GB/s, and the full kernel (28 bytes) at 13.3 G/s, about 370 GB/s. The Intensity costs 8 bytes per update and the damping read 4. Both changes below shift the results slightly, unlike WP1.12, so they get a package of their own with SPEC updates.
 - **Deliverables:**
@@ -699,6 +699,47 @@ Goal: a Project file can be loaded, Precomputed and played back in a minimal win
   - V1–V6 and the example smoke checks pass. V4 (Sponge Layer reflection) is unchanged within measurement.
   - The Intensity of a steady Continuous Wave plane wave matches the every-step version within 1%.
   - Throughput at 2048² reported. Expected about 1.3× for Scenes without absorbing Materials: 20 bytes per update on average instead of 28.
+- **Notes:**
+  - **Built:**
+    - `scheme.py`: `updates_intensity(n)` (the step from n updates I when n + 1 is even, so I^n includes u^n at even n), `INTENSITY_UPDATE_INTERVAL` = 2. **`reference_step` now needs `step_number=` (keyword)** to know the parity.
+    - **`Medium.damping` changed meaning: absorbing Materials only.** The Sponge Layer is `Medium.sponge_damping`, one σ profile per column and one per row (σ_max(d/W)² is (d_x² + d_y²)/W², a sum of one term per axis). `half_damping()` / `half_damping_at()` give the per-cell d exactly as the kernel computes it, (d_x[ix] + d_y[iy]) + d_m in float32. `material_half_damping()`, `sponge_half_damping()`, `has_absorbing_material`. `intensity_rate()` is now 2Δt/τ_I.
+    - `RasterizedScene.damping` likewise holds the absorbing Materials only; `sponge_damping` holds the profiles, `total_damping()` the sum (for tests and inspection).
+    - Kernel: two compile-time flags (`ti.static`). `update_intensity` is **tied to the ping-pong order**: u^n sits in the first buffer exactly when n is even (`_set_buffer_roles` in `reset` and `set_state`; steps skipped by the active region now swap too). So the two instances that exist anyway are the two Intensity variants: no step-number argument, still 4 compiled kernels per Scene. `read_damping` = the Medium has an absorbing Material (in the launcher key). The Source loop corrects the Intensity only on updating steps.
+    - Calibration: throughput measured with and without the absorbing stop (same grid, `load_medium` with the damping zeroed), `MachineCalibration.absorbing_cell_update_rate`, `update_rate(absorbing)`. Estimates use `has_absorbing_material(scene)` (any absorbing Optical Element, also hidden ones). `CALIBRATION_VERSION` = 5. Calibration takes 6.7 s.
+    - `bench_solver.py --stops absorbing none`; `bench_precompute.py` prints both rates. The throughput test gained a case without absorbing Material.
+  - **Deviations:**
+    - **Sponge Layer damping looked up, not computed from the cell index.** Two 1D fields d_x, d_y (a few KB, from the cache) need no kernel argument (12 µs each) and no recompiling per Scene. Leaving the lookups out of the kernel measured no faster (2048²: 16.0 against 17.7 G/s, within the run-to-run spread).
+    - **"Intensity within 1%" holds for the mean, not step by step.** Steady Continuous Wave plane wave against the every-step average computed on the host from the same u: means agree within 6·10⁻⁵ at 10 cells/λ and 1.6·10⁻³ at 6. Step by step they differ by up to 1.63% (10 cells/λ) and 3.17% (6): on a step that doesn't update, I holds a value the every-step average has already moved on from (by up to (Δt/τ_I)u² per step, against its ±4% ripple). Any every-second-step update has this. The test asserts the mean within 1% and the steps within 2% / 4%.
+    - Also tried on paper (NumPy, scalar EMA): updating with (u^n)² + (u^(n+1))² (free, u^n is loaded anyway) matches the every-step version to 0.07% on updating steps but 3% on held steps, worse overall. Not used.
+  - **Measured** (RTX 2070 SUPER):
+    - **Throughput**, `bench_solver.py`, old (WP1.12 commit) and new alternated, two rounds, medians of 5 runs:
+
+      | Grid | Old (28 bytes) | New, no absorbing Material (20) | New, absorbing stop (24) |
+      |---|---|---|---|
+      | 2048², no Sources | 13.25 / 13.22 | 17.70 / 17.74 (**1.34×**) | 15.08 / 15.06 (1.14×) |
+      | 2048², with Sources | 13.08 / 13.06 | 17.43 / 17.46 (1.33×) | 14.87 / 14.85 (1.14×) |
+      | 3072², no Sources | – | 14.13 | – |
+      | 4096², no Sources | 10.92 | 10.67, 10.87 (**no gain**) | 9.51 (**0.87×**) |
+
+      The throughput test: 17.7 G/s without absorbing Material, 14.2 / 14.9 with the damped band (no Sources / with). 2048² over 8,000 steps still 17.6, so the 4096² drop is not heat or clocks.
+    - **Warm Precompute**, `bench_precompute.py`, old → new, two rounds (4096²: one):
+
+      | Scene | 1024² | 2048² | 4096² |
+      |---|---|---|---|
+      | Lens | 0.33 → 0.33, 0.32 → 0.32 s | 2.02 → 1.51, 1.77 → 1.39 s (**−21 … −25%**) | 19.7 → 19.6 s |
+      | Double slit | 0.36 → 0.37, 0.34 → 0.33 s | 2.10 → 1.59, 1.94 → 1.50 s (−23 … −24%) | 21.1 → 21.4 s |
+      | Calibration Scene (absorbing stop) | 0.50 → 0.48, 0.48 → 0.48 s | 1.30 → 1.20, 1.28 → 1.14 s (−8 … −11%) | 6.8 → 7.5 s |
+
+      At 1024² the launch limits the step (WP1.12), so fewer bytes change nothing there.
+    - **Estimates** (measured warm against estimated): 1024² +10 … +19%, 2048² +5 … +10%, **4096² +51 … +68%** (before +26 … +35%): the calibration at 2048² now promises a speed-up that 4096² doesn't get. Longest seek at 4096² estimated 0.70–0.74 s, measured up to 1.26 s.
+    - V3 −6.00% of f, peak 6.21 A; V4 5.89·10⁻⁴ (0°), 8.73·10⁻⁴ (45°); V5 drift 4.5·10⁻⁷: V3 and V4 the same as WP1.15's to the printed digits.
+    - Cancelling 3–17 ms. GUI stall during a Precompute 0.14–0.17 s (WP1.12: 0.16–0.17). **Once 0.37 s**, failing the 0.25 s limit: the first run after the kernel source changed, so Taichi's offline cache was empty and the new kernels compiled. Passed in every later run. Expect this once after any kernel change.
+  - **Fixed in passing:** `test_nonzero_box_finds_the_outermost_values_and_counts_negative_zero` failed whenever a Taichi test ran earlier in the same process (also on the WP1.12 commit): Taichi switches the CPU to flush denormals, so assigning 1e-42 stored +0.0. It now writes the denormal's bits. `studies/fourth_order_laplacian.py` uses `total_damping()` (its prototype has no Sponge Layer profiles). The estimates docstring said the resolution warning starts below 12 (it's 6).
+  - **For later packages:**
+    - **Above about 3000² the step kernel is not bound by DRAM bytes** (SPEC §8). At 4096² it ran at 10.9 G/s with 28 bytes and 10.7–10.9 with 20, and with an absorbing Material 9.5, slower than before. Cause unknown: not the grid being a power of two (3072² is in between), not clocks. Candidates: how Taichi's struct-for schedules the 2D loop (block size, the rows in flight against the ±2-row stencil), L2 or TLB reuse. Worth its own study before 4096² (the stretch goal) matters, and the estimates there need a calibration at a second size (now 51–68% optimistic, so WP1.12's 20% criterion fails worse at 4096²).
+    - Reflective cells inside a Sponge Layer now have d > 0 (the profiles don't know the mask). Harmless: C = 0 and u = 0 there keep u^(n+1) = +0.0.
+    - A `Medium` built by hand with `damping` now means absorbing Materials only; pass `sponge_damping` for a Sponge Layer.
+  - **Tests:** 17 new (425 in total), all passed: 411 in one run, then the 14 marked `performance` alone.
 
 ### WP1.14: Study: fourth-order Laplacian
 - [x] **Status**: done 2026-12-21. **Go**, accepted by the user the same day ([ADR 0005](adr/0005-fourth-order-laplacian.md)), implemented in WP1.15

@@ -60,6 +60,7 @@ def worker() -> None:
 
     calibration = MachineCalibration(
         cell_update_rate=12e9,
+        absorbing_cell_update_rate=10e9,
         minimum_step_time=150e-6,
         checkpoint_save_rate=2e9,
         checkpoint_load_rate=3e9,

@@ -181,17 +181,36 @@ def test_sponge_damping_profile():
     """σ = σ_max (d/W)², d measured from the visible Scene to the cell centre."""
     fields = rasterize(make_scene(edges=MIXED_EDGES), sponge_damping_max=1e15)
     layout = fields.layout
+    total_damping = fields.total_damping()
     first_visible_x = layout.visible_slices[0].start
     first_visible_y = layout.visible_slices[1].start
     middle_y = first_visible_y + 60
-    right_sponge = fields.damping[first_visible_x + 200 :, middle_y].astype(np.float64)
+    right_sponge = total_damping[first_visible_x + 200 :, middle_y].astype(np.float64)
     depth = np.arange(SPONGE_CELLS) + 0.5  # [cells]
     expected = 1e15 * (depth / SPONGE_CELLS) ** 2
     expected[-1] = 0.0  # the outermost row is reflective
     np.testing.assert_allclose(right_sponge, expected, rtol=1e-6)
-    assert not fields.damping[layout.visible_slices].any()
-    corner = fields.damping[first_visible_x + 200 + 9, first_visible_y - 1 - 19]
+    assert not total_damping[layout.visible_slices].any()
+    corner = total_damping[first_visible_x + 200 + 9, first_visible_y - 1 - 19]
     assert corner == pytest.approx(1e15 * (9.5**2 + 19.5**2) / SPONGE_CELLS**2, rel=1e-6)
+
+
+def test_sponge_damping_is_one_profile_per_axis_and_not_in_the_damping_array():
+    """WP1.13: the solver adds σ_x[ix] + σ_y[iy] itself, so the 2D array holds Materials only."""
+    fields = rasterize(make_scene(edges=MIXED_EDGES), sponge_damping_max=1e15)
+    layout = fields.layout
+    sponge_x, sponge_y = fields.sponge_damping
+    assert sponge_x.dtype == sponge_y.dtype == np.float32
+    assert (sponge_x.size, sponge_y.size) == layout.padded_shape
+    assert not fields.damping.any()  # no absorbing Material in this Scene
+    visible_x, visible_y = layout.visible_slices
+    assert not sponge_x[visible_x].any() and not sponge_y[visible_y].any()
+    assert not sponge_x[: visible_x.start].any()  # the left Edge is reflective (MIXED_EDGES)
+    assert sponge_x[visible_x.stop :].min() > 0
+    depth = np.arange(SPONGE_CELLS) + 0.5  # [cells]
+    np.testing.assert_allclose(
+        sponge_y[: visible_y.start], 1e15 * (depth[::-1] / SPONGE_CELLS) ** 2, rtol=1e-6
+    )
 
 
 def test_material_values_are_copied_into_the_sponge_layer():
