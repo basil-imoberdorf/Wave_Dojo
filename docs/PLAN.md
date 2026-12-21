@@ -330,7 +330,7 @@ Goal: a Project file can be loaded, Precomputed and played back in a minimal win
     | 6λ | 0.70 | 2.6e-4 | 9.7e-4 | 0.23% | 20% |
     | 8λ | 0.60 | 1.2e-4 | 4.7e-4 | 0.22% | 12% |
 
-    W = 6λ would cost 50% more padding cells, for example 2208² → 2288² at 2048² visible and 20 cells per wavelength (+7% cells). It needs a SPEC §3.4 change, so it is left as an open question in SPEC §9 for the user to decide. **Where it shows:** a Source close to an absorbing Edge, or a wide beam running along one, sends part of its wave in at grazing angles.
+    W = 6λ would cost 50% more padding cells, for example 2208² → 2288² at 2048² visible and 20 cells per wavelength (+7% cells). It needs a SPEC §3.4 change. **Decided 2026-12-21: keep W = 4λ** until grazing reflections are visible in practice (open question in SPEC §9). **Where it shows:** a Source close to an absorbing Edge, or a wide beam running along one, sends part of its wave in at grazing angles.
   - **For WP1.9:** Scenes and Projects can rely on absorbing Edges for anything that hits them at less than about 60°.
   - **For WP1.10 and the in-app help (M2):** with a high Gain, grazing reflections from absorbing Edges become visible. Say so in the help text.
   - **For WP1.6's tests:** σ_max did not change, so the V2, focus and point-amplitude tests are unaffected. They were re-run and pass.

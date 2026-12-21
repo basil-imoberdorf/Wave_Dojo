@@ -259,7 +259,7 @@ These automated tests must pass before M1 is complete. Scenes are built in code,
 Decide these when they become relevant, not before:
 
 - **One-direction Line Sources.** A soft Line Source also emits backwards, toward the setup's rear. A total-field/scattered-field style injection would emit forward only. Revisit after M1 shows whether the backward wave is a nuisance.
-- **Sponge Layer at grazing incidence.** With W = 4λ the reflection is 5% at 70° and 33% at 80° (§3.4). A wider layer helps most: W = 6λ with σ_max = 0.7ω reflects 0.2% at 70° and 20% at 80°, for 50% more padding cells. A PML would remove the problem but is a deliberate omission (ADR 0003). Revisit if reflections from Edges are visible in practice.
+- **Sponge Layer at grazing incidence.** With W = 4λ the reflection is 5% at 70° and 33% at 80° (§3.4). A wider layer helps most: W = 6λ with σ_max = 0.7ω reflects 0.2% at 70° and 20% at 80°, for 50% more padding cells. A PML would remove the problem but is a deliberate omission (ADR 0003). Decided 2026-12-21: keep W = 4λ for now. Revisit if reflections from Edges are visible in practice.
 - **Absorbing Optical Elements.** A sharp jump in σ partly reflects waves. Consider an optional internal ramp if this looks wrong.
 - **Lateral offset (decenter) on an Optical Axis.** Currently not supported. Every attached element sits exactly on the axis.
 - **slanCM licence.** Check before publishing the code, and credit the source.
