@@ -586,7 +586,7 @@ Goal: a Project file can be loaded, Precomputed and played back in a minimal win
 
 ### WP1.12: Faster stepping I: skip the cells the wave hasn't reached, several steps per launch
 - [ ] **Status**
-- **Depends on:** WP1.8. Independent of WP1.11.
+- **Depends on:** WP1.8. Independent of WP1.11. **Do WP1.15 first** (fourth-order Laplacian, WP1.14): it changes the kernel and the examples. With the 9-point stencil the active region grows by **two** cells per step, and the measurements below must be repeated at the new default resolution.
 - **Why:** where a Precompute's time goes (Lens example, 2048², 3,871 steps, measured 2026-12-21 after WP1.10):
 
   | Phase | First run in a process | Later runs |
@@ -616,7 +616,7 @@ Goal: a Project file can be loaded, Precomputed and played back in a minimal win
 
 ### WP1.13: Faster stepping II: fewer bytes per cell-update
 - [ ] **Status**
-- **Depends on:** WP1.12 (the same kernel).
+- **Depends on:** WP1.12 (the same kernel), and so on WP1.15.
 - **Why:** the byte count predicts the stepping speed: the bare stencil (12 bytes) ran at 29 G/s, about 350 GB/s, and the full kernel (28 bytes) at 13.3 G/s, about 370 GB/s. The Intensity costs 8 bytes per update and the damping read 4. Both changes below shift the results slightly, unlike WP1.12, so they get a package of their own with SPEC updates.
 - **Deliverables:**
   1. **Intensity every second step** (SPEC §3.6): on even steps I ← I + (2Δt/τ_I)((u^(n+1))² − I), on odd steps I is left alone. The display barely changes: τ_I = 2 Periods is about 60 steps. Update the NumPy reference step and SPEC §3.6, which currently says every step, and that I^n includes u^n.
@@ -628,7 +628,7 @@ Goal: a Project file can be loaded, Precomputed and played back in a minimal win
   - Throughput at 2048² reported. Expected about 1.3× for Scenes without absorbing Materials: 20 bytes per update on average instead of 28.
 
 ### WP1.14: Study: fourth-order Laplacian
-- [ ] **Status**
+- [x] **Status**: done 2026-12-21. **Go** ([ADR 0005](adr/0005-fourth-order-laplacian.md)), implemented in WP1.15
 - **Depends on:** nothing. NumPy only, so it can run any time. Better soon: if it says go, the default resolution changes, and WP1.12/WP1.13 carry over to the new stencil.
 - **Why:** `studies/fourth_order_dispersion.py` (bulk dispersion, leapfrog time in both cases; the fourth-order stencil's Courant limit is √(3/8) instead of 1/√2):
 
@@ -647,8 +647,76 @@ Goal: a Project file can be loaded, Precomputed and played back in a minimal win
   3. leakage through a reflective layer against its thickness;
   4. the cost per cell-update (bytes moved; a Taichi prototype if cheap).
 - **Acceptance:** a go/no-go with numbers: for each stencil, the resolution that puts the V3 focus within a chosen distance of the exact-physics peak, and the resulting speed ratio. If go: an ADR, and an implementation package planned with the SPEC changes (§3.3, the Courant number, Sources, Sponge Layer, V1–V6).
+- **Notes:**
+  - **Built:** `studies/fourth_order_laplacian.py`, five parts that run on their own (`uv run python studies/fourth_order_laplacian.py [dispersion lens mirror leakage cost]`, about 4 min in total). It contains all of `studies/fourth_order_dispersion.py` (part `dispersion`), which was therefore deleted.
+  - **Deviation: the Lens and mirror runs use a Taichi prototype kernel on the GPU, not NumPy on small grids.** V3 needs Fresnel number 10 at NA 0.25, so its Scene is 200 × 100 λ, which NumPy can't run at 30 cells/λ. A smaller Lens would have needed its own reference and wouldn't be comparable with V3. The prototype (`make_step_kernel`, `PrototypeSolver`) is the real kernel with the stencil as a compile-time choice. It uses the real rasterizer, Sponge Layer and `grid_source` cells. **Check of the harness:** its 2nd-order run gives V3 −7.59% at 18 cells/λ, exactly the production solver's number (WP1.9). The leakage part is NumPy, as planned.
+  - **Bulk dispersion** (part `dispersion`, units of 10⁻³ of c; anisotropy = fastest − slowest direction):
 
-**M1 done when:** all of WP1.1–WP1.14 are ticked, V1–V6 pass, and the plano-convex example plays back smoothly at 2048².
+    | cells/λ, medium | 2nd: phase / aniso / group | 4th: phase / aniso / group |
+    |---|---|---|
+    | 10, vacuum | 9.2 / 8.4 / 27.8 | 5.4 / 0.6 / 16.1 |
+    | 20, vacuum | 2.3 / 2.1 / 6.8 | 1.4 / 0.04 / 4.1 |
+    | 10, n = 1.5 | 29.8 / 18.6 / 90.0 | 4.6 / 3.1 / 11.8 |
+    | 20, n = 1.5 | 7.4 / 4.6 / 22.3 | 1.3 / 0.2 / 3.9 |
+
+    The fourth-order stencil's remaining error is leapfrog's time error. It is nearly isotropic and about equal in glass and vacuum, so it rescales the wavelength but barely bends light. The group-velocity error is about 3× the phase error for both stencils (it delays Pulses).
+  - **V3 Lens focus** (part `lens`). Peak − exact-physics peak (−3.77% of f), in % of f:
+
+    | cells/λ | 6 | 8 | 10 | 12 | 15 | 18 | 20 | 24 | 30 |
+    |---|---|---|---|---|---|---|---|---|---|
+    | 2nd order | | | | −8.28 | −5.38 | −3.81 | −3.14 | −2.25 | −1.50 |
+    | 4th order | −9.46 | −3.39 | −1.55 | −0.87 | −0.48 | −0.33 | | −0.23 | |
+
+    Both converge to the same −0.2% residual (it comes from the setup, not the grid; WP1.9 extrapolated −3.98% against −3.77%). Resolution for the tolerance, and speed (cell-updates ∝ N³/ν, times the measured throughput ratio 0.97):
+
+    | \|peak − exact\| ≤ | 2nd order | 4th order | Speed-up |
+    |---|---|---|---|
+    | 3.14% (today, 20 cells/λ) | 20.0 | 8.2 | 12.2× |
+    | 2% | 25.6 | 9.4 | 17.0× |
+    | 1% | 38.2 (extrapolated as a + b/N²) | 11.5 | 30.5× |
+  - **Curved Mirror focus** (part `mirror`, not in the plan, added because a lower resolution makes the staircased mirrors rougher and could have eaten the gain): concave mirror, f = 60λ, NA 0.33, 1λ thick, compared with the finest run (4th order, 32 cells/λ). The incident wave of the soft Line Source is subtracted with a second run without the mirror, so only the reflected wave counts. This removes the λ/2 standing-wave fringes and the 4th-order Source's approximate amplitude.
+
+    | | 2nd, 20 | 2nd, 32 | 4th, 8 | 4th, 10 | 4th, 12 | 4th, 16 | 4th, 24 |
+    |---|---|---|---|---|---|---|---|
+    | peak − finest peak [% of f] | +1.62 | +0.60 | +1.74 | +0.91 | +0.75 | +0.55 | −0.03 |
+    | peak amplitude / finest | 1.002 | 1.001 | 0.961 | 0.983 | 0.989 | 0.996 | 0.998 |
+    | RMS error of axial \|U\|², ±0.3 f | 5.7% | 2.0% | 7.7% | 4.2% | 3.0% | 1.3% | 0.2% |
+
+    At 10 cells/λ the fourth-order mirror focus is as good as today's at 20, with 2% less peak amplitude (staircase scattering). At 8 the roughness starts to show.
+  - **Leakage** (part `leakage`): peak amplitude behind a reflective layer m cells thick, over the incident peak, 4th order. The 2nd-order stencil gives 0 within rounding everywhere.
+
+    | Layer | 10 cells/λ, 0° | 45.6° | 65.4° | 20 cells/λ, 0° | 45.6° | diagonal staircase, 10 cells/λ |
+    |---|---|---|---|---|---|---|
+    | m = 1 | 7.9% | 4.8% | 1.5% | 4.3% | 2.6% | 6.1% |
+    | m = 2, 3 | < 10⁻¹⁰ | < 10⁻¹⁴ | < 10⁻¹⁴ | < 10⁻¹⁰ | < 10⁻¹⁴ | < 10⁻¹⁰ |
+
+    The angles are rounded so that k_y fits the periodic grid. Measurement pitfall, fixed: the dispersed reflected wave wraps around the periodic grid, so the leaked wave is measured in a window that ends at 0.8 of the ring.
+  - **Cost** (part `cost`, 2048², full Medium, no Sources): 2nd order 13.5, 4th order 13.2 G cell-updates/s (a second run: 12.2 and 11.9, the GPU's clock state varies; the ratio was 0.97 both times). Both move 28 bytes per cell-update; the extra neighbours come from the cache.
+  - **Decision: go, default 10 cells per vacuum wavelength** ([ADR 0005](adr/0005-fourth-order-laplacian.md)): V3 1.55% off instead of today's 3.14%, mirrors as good as today, 6.7× faster than today's 20 cells/λ, 4× less GPU and Checkpoint memory. ADR 0003's consequence is amended.
+  - **For WP1.15:**
+    - The prototype's Source scaling (2nd-order strengths × C₄/C₂) is not a normalization: the V3 peak amplitude came out 5.6–6.1 A (6.2 A with the 2nd-order stencil), lower at coarse grids. WP1.15 needs the real lattice factor.
+    - Recommended leakage fix: in the kernel, drop the ±2 neighbour where the ±1 neighbour between them is reflective (reads C at four neighbours, from the cache). The operator stays symmetric, so V5's energy is still conserved, one reflective outer row still suffices, and the 1-cell diagonal staircase is sealed too. Not prototyped.
+    - At 8 cells/λ vacuum (5.3 in glass) V3 is 3.4% off, about today's V3 test case at the warning threshold (3.8%). That suggests a warning threshold near 5–6 cells per wavelength in the densest Material.
+
+### WP1.15: Fourth-order Laplacian
+- [ ] **Status**
+- **Depends on:** WP1.14 ([ADR 0005](adr/0005-fourth-order-laplacian.md)). **Do it before WP1.12 and WP1.13**, which change the same kernel and measure against the example Projects, which this package changes.
+- **Why:** WP1.14 notes. The same V3 focus accuracy for about 12× less work, or twice the accuracy for about 6.7× less at the new default of 10 cells per vacuum wavelength.
+- **Deliverables:**
+  1. **SPEC first:** §3.3 (the 9-point stencil, the rule at reflective cells, Δt = 0.95 √(3/8) dx / c₀, the resolution warning threshold), §3.4 (the re-tuned Sponge Layer), §3.5 (normalization), §7 (V1, V3, V5 wording), §8 (throughput target).
+  2. **Scheme** (`solver/scheme.py`): Courant constants, `stable_time_step`, `discrete_angular_frequency` (symbol s + s²/3), `discrete_energy` (the potential term of the new operator, with the reflective rule), and `reference_step`.
+  3. **Kernel** (`taichi_solver._leapfrog_cell`): the 9-point stencil. A reflective layer must not leak: drop the ±2 neighbour where the ±1 neighbour is reflective (WP1.14 notes), or an equivalent rule. Any rule must keep the operator symmetric.
+  4. **Sources** (`solver/sources.py`): the Line Source and Gaussian Beam lattice factor and the Point Source far-field factor from the new symbol.
+  5. **Sponge Layer:** extend `studies/sponge_layer_reflection.py` to the five-point-wide operator, re-tune σ_max (and check W = 4λ) at 10 cells/λ, then V4.
+  6. **Default resolution 10 cells/λ:** the resolution warning threshold, `examples/make_examples.py` (decide whether the examples keep their setups on 1024² or grow to stay 2048²; the M1 criterion asks for smooth playback at 2048²), the estimates' calibration (bump `CALIBRATION_VERSION`), and the benchmarks.
+- **Acceptance:**
+  - V1–V6 pass. V3 runs at the new warning threshold, and its regression guard is updated from the measured value.
+  - A reflective layer one cell thick, along an axis and along the diagonal, lets through less than 10⁻⁶ of the amplitude (NumPy reference and GPU kernel).
+  - The GPU kernel matches the NumPy reference step, as now.
+  - Line Source and Point Source amplitudes within the existing tolerances (SPEC §3.5).
+  - Throughput at 2048² at least 0.9× the 5-point kernel's. Report the example Precompute times before and after.
+
+**M1 done when:** all of WP1.1–WP1.15 are ticked, V1–V6 pass, and the plano-convex example plays back smoothly at 2048².
 
 ---
 

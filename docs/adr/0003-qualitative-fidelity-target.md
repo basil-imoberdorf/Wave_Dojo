@@ -4,4 +4,4 @@ Wave Dojo exists to build intuition, so the picture must be physically right but
 
 ## Consequences
 
-- Higher-order stencils and PML are deliberate omissions, not oversights. Each can be added behind the solver or boundary interface (ADR 0001) if the purpose ever changes.
+- Higher-order stencils and PML are deliberate omissions, not oversights. (Amended by [ADR 0005](0005-fourth-order-laplacian.md): the solver switches to a fourth-order Laplacian, because it gives the same picture for far less work. The fidelity target itself stands.) Each can be added behind the solver or boundary interface (ADR 0001) if the purpose ever changes.
