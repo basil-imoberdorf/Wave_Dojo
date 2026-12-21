@@ -5,7 +5,7 @@ This is a solo project. GitHub is used only as remote storage (backup and sync),
 ## Rules
 
 - **Never** create GitHub issues, pull requests or labels for this repo, and never call `gh issue`, `gh pr` or `gh label`.
-- Planning lives in the repo: `docs/SPEC.md` describes what the application is, and `docs/PLAN.md` holds the work packages per milestone with their acceptance criteria and status.
+- Planning lives in the repo: `docs/SPEC.md` describes what the application is, and `docs/PLAN.md` holds the work packages per milestone with their acceptance criteria and status. Finished milestones' packages are archived in `docs/plan/M<n>.md`.
 
 ## When a skill says "publish to the issue tracker"
 

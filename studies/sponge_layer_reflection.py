@@ -5,7 +5,7 @@ Computes the exact reflection coefficient of the discrete scheme at an absorbing
 frequency domain, so σ_max, the angle, the frequency, the resolution and the layer width can be
 swept in seconds. The GPU test V4 (``tests/test_solver_validation.py``) measures the same thing in
 the time domain with a Pulse Gaussian Beam and agrees (WP1.7 and WP1.15 notes in
-``docs/PLAN.md``).
+``docs/plan/M1.md``).
 
 Method: a time-harmonic plane wave u_j^n = U_j exp(i (k_y m − Ω n)) of the damped leapfrog
 (``wave_dojo.solver.scheme``), cell j counted along the Edge normal and m along the Edge, turns

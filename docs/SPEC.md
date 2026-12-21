@@ -1,6 +1,6 @@
 # Wave Dojo: Specification
 
-What Wave Dojo is and how it behaves. This document changes rarely. Work packages and progress live in `docs/PLAN.md`. Domain terms (capitalised) are defined in `GLOSSARY.md`, and the reasoning behind major decisions is in `docs/adr/`.
+What Wave Dojo is and how it behaves. This document changes rarely. Work packages and progress live in `docs/PLAN.md`, and the packages of finished milestones, with the notes and measurements that references like "(WP1.12)" point to, in `docs/plan/`. Domain terms (capitalised) are defined in `GLOSSARY.md`, and the reasoning behind major decisions is in `docs/adr/`.
 
 ## 1. Purpose and scope
 

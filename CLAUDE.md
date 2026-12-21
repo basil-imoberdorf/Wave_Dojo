@@ -1,6 +1,6 @@
 ## Working on Wave Dojo
 
-- The design is in `docs/SPEC.md`, the work packages in `docs/PLAN.md`, the domain terms in `GLOSSARY.md`, and decisions in `docs/adr/`. Use the glossary's terms in code, tests and comments.
+- The design is in `docs/SPEC.md`, the work packages in `docs/PLAN.md` (finished milestones archived in `docs/plan/`), the domain terms in `GLOSSARY.md`, and decisions in `docs/adr/`. Use the glossary's terms in code, tests and comments.
 - **One work package per session.** Each work package in `docs/PLAN.md` starts in a fresh session. Read the plan's working rules first, work only on the package you were given, and end with the handoff: tick the status, add *Notes* (what was built, deviations, measured numbers, warnings for the next package), and commit.
 - If you find a work package becoming too large or the spec turning out wrong, stop and tell the user before widening the scope.
 

@@ -3,7 +3,7 @@
 Build 2D optical setups (lenses, mirrors, prisms, sources) and watch scalar waves travel through them, simulated on the GPU with Taichi.
 
 - Design: [docs/SPEC.md](docs/SPEC.md)
-- Work packages and progress: [docs/PLAN.md](docs/PLAN.md)
+- Work packages and progress: [docs/PLAN.md](docs/PLAN.md), finished milestones in [docs/plan/](docs/plan/)
 - Domain terms: [GLOSSARY.md](GLOSSARY.md)
 - Decisions: [docs/adr/](docs/adr/)
 
