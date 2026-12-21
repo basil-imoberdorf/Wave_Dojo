@@ -46,7 +46,13 @@ EXAMPLE_NAMES = tuple(GENERATOR.EXAMPLES)
 
 def test_every_example_file_comes_from_the_generator():
     assert {path.stem for path in EXAMPLES_FOLDER.glob("*.json")} == set(EXAMPLE_NAMES)
-    assert set(EXAMPLE_NAMES) == {"plano_convex_lens", "double_slit", "prism", "concave_mirror"}
+    assert set(EXAMPLE_NAMES) == {
+        "plano_convex_lens",
+        "plano_convex_lens_2048",
+        "double_slit",
+        "prism",
+        "concave_mirror",
+    }
 
 
 @pytest.mark.parametrize("name", EXAMPLE_NAMES)
@@ -58,9 +64,9 @@ def test_example_file_matches_its_generator(name):
 
 @pytest.fixture(scope="module")
 def simulation(taichi_gpu):
-    """One Simulation for all examples: they share the grid shape, so the fields and kernels
-    are reused. A fixed system RAM (budget 1 GiB) keeps the Checkpoint plan the same on every
-    machine."""
+    """One Simulation for all examples: all but the 2048² Lens share the grid shape, so the
+    fields and kernels are reused. A fixed system RAM (budget 1 GiB) keeps the Checkpoint plan the
+    same on every machine."""
     shared = Simulation(total_memory=4 * 2**30)
     yield shared
     shared.close()

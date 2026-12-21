@@ -35,7 +35,7 @@ Goal: a Project file can be loaded, Precomputed and played back in a minimal win
 | WP1.15 Fourth-order Laplacian | done | 3.1–3.8× faster example Precomputes, V3 twice as accurate |
 | WP1.16 Study: throughput at 4096² | open, optional | below |
 
-**M1 done 2026-12-22.** The plano-convex example at 2048² (20 cells/λ) plays back well (checked by the user). Feedback for M2: the time slider must jump to where it's clicked, the dark theme must cover the whole window, and a new Scene should be three times as wide as high (SPEC §5, §6).
+**M1 done 2026-12-22.** The plano-convex example at 2048² (20 cells/λ, now `examples/plano_convex_lens_2048.json`) plays back well (checked by the user). Its smoke check in `tests/test_examples.py` was added without being run on the GPU: WP1.16 was changing the solver in the same checkout. The next full test run covers it. Feedback for M2: the time slider must jump to where it's clicked, the dark theme must cover the whole window, and a new Scene should be three times as wide as high (SPEC §5, §6).
 
 ### Open items
 

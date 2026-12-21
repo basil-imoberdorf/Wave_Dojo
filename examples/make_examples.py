@@ -13,8 +13,12 @@ Every example uses a 1024² visible grid at the default 10 cells per vacuum wave
 N-BK7, above the resolution warning of 6; ADR 0005), absorbing Edges, and a Design Wavelength of
 550 nm (green). The Scenes are 102.4 wavelengths across, as they were on 2048² at 20 cells per
 wavelength with the 5-point Laplacian (decided 2026-12-21).
+
+``plano_convex_lens_2048`` is the plano-convex Lens with half the cell size: 2048² visible at
+20 cells per vacuum wavelength, M1's playback check at the larger size (SPEC §8).
 """
 
+import dataclasses
 import math
 from pathlib import Path
 
@@ -115,6 +119,14 @@ def plano_convex_lens() -> Project:
     )
     focal_plane = Probe(pose=Pose(x=paraxial_focus_x, y=centre_y), length=wavelengths(20))
     return project(scene([lens], [plane_wave], [focal_plane]), duration_periods=130)
+
+
+def plano_convex_lens_2048() -> Project:
+    """The same Lens and Scene on 2048² visible cells: half the cell size, 20 cells per
+    vacuum wavelength."""
+    base = plano_convex_lens()
+    scene_ = dataclasses.replace(base.scene, cell_size=CELL_SIZE / 2)
+    return dataclasses.replace(base, scene=scene_)
 
 
 # ============================================
@@ -232,6 +244,7 @@ def concave_mirror() -> Project:
 
 EXAMPLES = {
     "plano_convex_lens": plano_convex_lens,
+    "plano_convex_lens_2048": plano_convex_lens_2048,
     "double_slit": double_slit,
     "prism": prism,
     "concave_mirror": concave_mirror,
