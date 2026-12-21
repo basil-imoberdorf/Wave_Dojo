@@ -8,9 +8,10 @@ rasterizing or touching the GPU.
   CUDA (WP1.8 notes): at 2048² the bare fields are 80 MiB, but Taichi takes 128 MiB.
   The CUDA context itself (about 135 MiB per process) is not included.
 - **Checkpoint memory:** 12 bytes per cell per Checkpoint (``checkpoints.CheckpointPlan``).
-- **Precompute time:** rasterization + steps × time per step + Checkpoints × time to save one,
-  from the ``MachineCalibration``. Kernel compilation (about 2 s when the grid shape changes)
-  is not included.
+- **Precompute time:** rasterization + the time of every step + Checkpoints × time to save one,
+  from the ``MachineCalibration``. A step costs the cells of its active region
+  (``active_cells_per_step``), which is known in advance for a run from rest. Kernel
+  compilation (about 1 s when the grid shape changes) is not included.
 - **Longest seek:** loading a Checkpoint plus the longest recompute from it. SPEC §4.1 warns
   above 0.5 s.
 - **Cells per wavelength** in the densest Material, λ / (n_max dx). SPEC §3.3 warns below 12.
@@ -22,12 +23,15 @@ import os
 import sys
 from dataclasses import dataclass
 
+import numpy as np
+
 from wave_dojo.app.calibration import MachineCalibration
 from wave_dojo.app.checkpoints import CheckpointPlan, plan_checkpoints
-from wave_dojo.model import MaterialKind, Project, Scene, SimulationSettings
+from wave_dojo.model import MaterialKind, PointSource, Project, Scene, SimulationSettings, Source
 from wave_dojo.raster import GridLayout, grid_layout
 from wave_dojo.raster.layout import BYTES_PER_FLOAT32, GPU_FIELDS_PER_CELL
 from wave_dojo.solver import stable_time_step
+from wave_dojo.solver.active_region import CellBox, SourceCells, advanced_box
 
 DEFAULT_CHECKPOINT_BUDGET_SHARE = 0.25  # [-] share of system RAM (SPEC §4.1)
 SEEK_TIME_LIMIT = 0.5  # [s] longest acceptable seek (SPEC §4.1, §8)
@@ -103,6 +107,72 @@ def gpu_memory_estimate(layout: GridLayout) -> int:
     field_bytes = GPU_FIELDS_PER_CELL * BYTES_PER_FLOAT32 * layout.cell_count  # [byte]
     blocks = math.ceil(field_bytes / TAICHI_ALLOCATION_BLOCK) + 1  # [-]
     return blocks * TAICHI_ALLOCATION_BLOCK
+
+
+def _source_cells(source: Source, layout: GridLayout, time_step: float) -> SourceCells | None:
+    """Where and when a Source starts to write, from its geometry alone: at most two cells more
+    each way than the cells the solver rasterizes. None if it lies outside the visible Scene."""
+    half_length = 0.0 if isinstance(source.shape, PointSource) else source.shape.length / 2.0  # [m]
+    pose = source.pose
+    bounds = []
+    padded_x, padded_y = layout.padded_shape
+    for centre, direction, visible_cells, sponge_cells, padded_cells in (
+        (pose.x, math.sin(pose.angle), layout.visible_cells_x, layout.sponge_cells_left, padded_x),
+        (
+            pose.y,
+            math.cos(pose.angle),
+            layout.visible_cells_y,
+            layout.sponge_cells_bottom,
+            padded_y,
+        ),
+    ):
+        reach = half_length * abs(direction)  # [m] the line runs along the Source's local y
+        start = math.floor((centre - reach) / layout.cell_size) - 1  # [-] visible cells
+        stop = math.floor((centre + reach) / layout.cell_size) + 2  # [-] bilinear spread: ±1
+        if stop <= 0 or start >= visible_cells:
+            return None
+        # a point at the visible Scene's edge spreads one cell into the Sponge Layer
+        start = max(start, -1) + sponge_cells
+        stop = min(stop, visible_cells + 1) + sponge_cells
+        bounds += [max(start, 0), min(stop, padded_cells)]
+    first_step = max(0, math.ceil(source.start_time / time_step) - 1)  # [-] as the solver does
+    return SourceCells(CellBox(*bounds), first_step)
+
+
+def active_cells_per_step(scene: Scene, layout: GridLayout, step_count: int) -> np.ndarray:
+    """Cells [-] the solver computes at each of the first step_count steps of a run from rest:
+    the active region around the Sources (``solver/active_region.py``)."""
+    shape = layout.padded_shape
+    closed_axes = (not layout.periodic_x, not layout.periodic_y)
+    time_step = stable_time_step(scene.cell_size)  # [s]
+    sources = [
+        cells
+        for source in scene.sources
+        if (cells := _source_cells(source, layout, time_step)) is not None
+    ]
+    counts = np.zeros(step_count)
+    if not sources:
+        return counts
+    last_start = max(source.first_step for source in sources)  # [-]
+    box = None
+    for step in range(min(source.first_step for source in sources), step_count):
+        next_box = advanced_box(box, step, 1, sources, shape, closed_axes)
+        if next_box == box and (step > last_start or box.cell_count == layout.cell_count):
+            counts[step:] = box.cell_count  # it has stopped growing
+            break
+        box = next_box
+        counts[step] = box.cell_count
+    return counts
+
+
+def _longest_recompute_time(plan: CheckpointPlan, step_times: np.ndarray) -> float:
+    """The longest time [s] to step from a Checkpoint (or from rest) to the step just before the
+    next one, or to the end."""
+    elapsed = np.concatenate([[0.0], np.cumsum(step_times)])  # [s] until each step
+    interval = plan.total_steps + 1 if plan.interval is None else plan.interval  # [-]
+    starts = np.arange(0, plan.total_steps + 1, interval)
+    ends = np.minimum(starts + interval - 1, plan.total_steps)
+    return float(np.max(elapsed[ends] - elapsed[starts]))
 
 
 def minimum_checkpoint_interval(calibration: MachineCalibration | None, cell_count: int) -> int:
@@ -192,14 +262,16 @@ def estimate_precompute(
     precompute_time = None
     longest_seek_time = None
     if calibration is not None:
-        step_time = calibration.step_time(cell_count)  # [s]
+        step_times = calibration.step_times(
+            active_cells_per_step(scene, layout, plan.total_steps)
+        )  # [s]
         precompute_time = (
             calibration.rasterize_time(cell_count)
-            + plan.total_steps * step_time
+            + float(step_times.sum())
             + plan.checkpoint_count * calibration.checkpoint_save_time(cell_count)
         )
-        longest_seek_time = (
-            calibration.checkpoint_load_time(cell_count) + plan.longest_recompute * step_time
+        longest_seek_time = calibration.checkpoint_load_time(cell_count) + _longest_recompute_time(
+            plan, step_times
         )
         if longest_seek_time > SEEK_TIME_LIMIT:
             warnings.append(

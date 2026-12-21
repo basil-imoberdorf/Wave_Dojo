@@ -4,9 +4,10 @@
 The Precompute time and seek time estimates, and the shortest worthwhile Checkpoint interval,
 come from five measured numbers (``MachineCalibration``):
 
-- the step throughput in cell-updates/s on a 2048² grid with the full medium and Sources,
-- the shortest time per step, on a tiny grid. It is the Python launch cost, which limits small
-  grids,
+- the step throughput in cell-updates/s on a 2048² grid with the full medium and Sources, and
+  every cell active,
+- the shortest time per step, on a tiny grid with a Source. It is the launch cost, which limits
+  small grids and small active regions,
 - the speed of saving and loading a Checkpoint (``get_state``, ``set_state``) in bytes/s,
 - the rasterization speed in cells/s, on a typical Scene, warm (WP1.11).
 
@@ -26,9 +27,11 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+import numpy as np
+
 from wave_dojo.app.checkpoints import CHECKPOINT_BYTES_PER_CELL
 
-CALIBRATION_VERSION = 3  # [-] bump when the measurement or the solver changes in speed
+CALIBRATION_VERSION = 4  # [-] bump when the measurement or the solver changes in speed
 CALIBRATION_GRID_CELLS = 2048  # [-] padded edge of the calibration grid (SPEC §8 target size)
 LAUNCH_GRID_CELLS = 64  # [-] edge of the tiny grid that measures the launch cost
 _TIMED_RUN_DURATION = 0.3  # [s] wall-clock time of each timed stepping run
@@ -50,9 +53,13 @@ class MachineCalibration:
     calibration_version: int = CALIBRATION_VERSION
 
     def step_time(self, cell_count: int) -> float:
-        """Wall-clock time [s] of one step on a grid of cell_count cells. Launches are queued,
-        so the GPU time and the Python launch time overlap: the larger one counts."""
+        """Wall-clock time [s] of one step that computes cell_count cells. Launches are queued,
+        so the GPU time and the launch time overlap: the larger one counts."""
         return max(self.minimum_step_time, cell_count / self.cell_update_rate)
+
+    def step_times(self, cell_counts: np.ndarray) -> np.ndarray:
+        """``step_time`` [s] for an array of cell counts [-], one per step."""
+        return np.maximum(self.minimum_step_time, cell_counts / self.cell_update_rate)
 
     def checkpoint_save_time(self, cell_count: int) -> float:
         """Time [s] to save one Checkpoint of cell_count cells."""
@@ -203,6 +210,22 @@ def timed_step_rate(solver, run_duration: float = _TIMED_RUN_DURATION) -> float:
             return steps / elapsed
 
 
+def _activate_every_cell(solver) -> None:
+    """Give every cell a non-zero Intensity, so the solver's active region (WP1.12) covers the
+    whole grid and a timed step computes all of it."""
+    from wave_dojo.solver import SolverState
+
+    at_rest = SolverState.zeros(solver.shape)
+    solver.set_state(
+        SolverState(
+            step_number=0,
+            field=at_rest.field,
+            previous_field=at_rest.previous_field,
+            intensity=np.full(solver.shape, 1e-20, dtype=np.float32),  # [u²] negligible
+        )
+    )
+
+
 def _median_time(action: Callable[[], object], repeats: int = 3) -> float:
     """Median wall-clock time [s] of an action."""
     times = []
@@ -220,8 +243,7 @@ def measure_machine(backend: str, solver_factory=None) -> MachineCalibration:
         backend: the Taichi arch name the result is cached under, e.g. "cuda".
         solver_factory: makes a Solver from a Medium; default ``TaichiSolver``.
     """
-    import numpy as np
-
+    from wave_dojo.model import ContinuousWave, PointSource, Pose, Source
     from wave_dojo.raster import rasterize
     from wave_dojo.solver import Medium
 
@@ -240,6 +262,7 @@ def measure_machine(backend: str, solver_factory=None) -> MachineCalibration:
 
     with solver_factory(medium) as solver:
         solver.load_sources(scene.sources, scene.design_wavelength)
+        _activate_every_cell(solver)
         solver.step(4)  # compiles both ping-pong instances of the kernel with Sources
         solver.synchronize()
         step_rate = statistics.median(timed_step_rate(solver) for _ in range(_TIMED_RUNS))
@@ -262,7 +285,15 @@ def measure_machine(backend: str, solver_factory=None) -> MachineCalibration:
         cell_size=medium.cell_size,
         intensity_time_constant=medium.intensity_time_constant,
     )
+    tiny_centre = LAUNCH_GRID_CELLS / 2 * medium.cell_size  # [m]
+    tiny_source = Source(
+        pose=Pose(x=tiny_centre, y=tiny_centre),
+        amplitude=1.0,
+        shape=PointSource(),
+        time_signal=ContinuousWave.with_default_ramp(scene.design_wavelength),
+    )  # a step with Sources takes one more GPU task, about 25 µs
     with solver_factory(tiny_medium) as tiny_solver:
+        tiny_solver.load_sources([tiny_source], scene.design_wavelength)
         tiny_solver.step(4)
         tiny_solver.synchronize()
         tiny_step_rate = statistics.median(timed_step_rate(tiny_solver) for _ in range(_TIMED_RUNS))

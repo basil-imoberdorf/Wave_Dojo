@@ -1,7 +1,8 @@
 """Precompute, Checkpoints and seeking against their estimates (WP1.8, SPEC §4.1, §4.2, §8).
 
 Measures this machine's calibration, then for each visible grid size runs a Precompute of a
-typical Scene (the calibration Scene's layout, scaled) twice: cold (compiling) and warm. It
+Scene twice: cold (compiling) and warm. The Scenes are the calibration Scene's layout, scaled at
+the same cell size, and the example Projects, with the cell size changed at the same extent. It
 reports:
 
 - the estimates (GPU memory, Checkpoint plan and memory, Precompute time, longest seek),
@@ -10,25 +11,37 @@ reports:
 - the longest simulation for which seeking stays under 0.5 s with the default budget.
 
 Usage:
-    uv run python benchmarks/bench_precompute.py [--sizes 2048 4096] [--periods 200]
+    uv run python benchmarks/bench_precompute.py [--sizes 1024 2048 4096]
+        [--periods 200] [--scenes calibration plano_convex_lens double_slit]
 
 Arguments:
-    --sizes    visible grid edge lengths in cells (int), default 2048 4096
-    --periods  simulated duration in Periods (float), default 200
+    --sizes    visible grid edge lengths in cells (int), default 1024 2048 4096
+    --periods  simulated duration of the calibration Scene in Periods (float), default 200
+    --scenes   "calibration" or names of example Projects (str), default as shown
 """
 
 import argparse
 import dataclasses
 import statistics
 import time
+from pathlib import Path
 
 from wave_dojo.app import Simulation, measure_machine, system_memory
 from wave_dojo.app.calibration import calibration_project
 from wave_dojo.app.estimates import SEEK_TIME_LIMIT
 from wave_dojo.model import SPEED_OF_LIGHT, Project, Scene, SimulationSettings
+from wave_dojo.model.project_json import load_project
 from wave_dojo.solver.taichi_solver import initialize_taichi
 
 MIB = 2**20  # [byte]
+EXAMPLES_FOLDER = Path(__file__).resolve().parents[1] / "examples"
+
+
+def example_project(name: str, visible_cells: int) -> Project:
+    """An example Project with its cell size changed to give visible_cells across its width."""
+    project = load_project(EXAMPLES_FOLDER / f"{name}.json")
+    scene = dataclasses.replace(project.scene, cell_size=project.scene.width / visible_cells)
+    return dataclasses.replace(project, scene=scene)
 
 
 def scaled_project(visible_cells: int, periods: float) -> Project:
@@ -102,8 +115,9 @@ def longest_quick_seek_periods(project: Project, simulation: Simulation) -> floa
     return low
 
 
-def benchmark_size(simulation: Simulation, visible_cells: int, periods: float) -> None:
-    project = scaled_project(visible_cells, periods)
+def benchmark_project(
+    simulation: Simulation, name: str, visible_cells: int, project: Project
+) -> None:
     estimate = simulation.estimate(project)
     plan = estimate.checkpoint_plan
     cold = simulation.precompute(project)
@@ -115,7 +129,10 @@ def benchmark_size(simulation: Simulation, visible_cells: int, periods: float) -
         simulation.solver.synchronize()
         seek_times.append(time.perf_counter() - start)
     cells_x, cells_y = estimate.layout.padded_shape
-    print(f"{visible_cells}² visible ({cells_x}×{cells_y} padded), {estimate.total_steps} steps:")
+    print(
+        f"{name}, {visible_cells}² visible ({cells_x}×{cells_y} padded), "
+        f"{estimate.total_steps} steps:"
+    )
     print(
         f"    GPU memory estimate {estimate.gpu_memory / MIB:.0f} MiB; Checkpoints: interval "
         f"{plan.interval}, {plan.checkpoint_count} × {plan.bytes_per_checkpoint / MIB:.0f} MiB = "
@@ -141,8 +158,11 @@ def benchmark_size(simulation: Simulation, visible_cells: int, periods: float) -
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--sizes", type=int, nargs="+", default=[2048, 4096])
+    parser.add_argument("--sizes", type=int, nargs="+", default=[1024, 2048, 4096])
     parser.add_argument("--periods", type=float, default=200.0)
+    parser.add_argument(
+        "--scenes", nargs="+", default=["calibration", "plano_convex_lens", "double_slit"]
+    )
     arguments = parser.parse_args()
 
     arch = initialize_taichi()
@@ -159,7 +179,12 @@ def main() -> None:
     print(f"system RAM {system_memory() / 2**30:.1f} GiB")
     simulation = Simulation(calibration=calibration)
     for visible_cells in arguments.sizes:
-        benchmark_size(simulation, visible_cells, arguments.periods)
+        for name in arguments.scenes:
+            if name == "calibration":
+                project = scaled_project(visible_cells, arguments.periods)
+            else:
+                project = example_project(name, visible_cells)
+            benchmark_project(simulation, name, visible_cells, project)
     simulation.close()
 
 

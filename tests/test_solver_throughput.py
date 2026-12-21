@@ -69,8 +69,10 @@ def test_full_medium_reaches_12_g_cell_updates_per_second_at_2048(taichi_gpu, wi
         state = SolverState.zeros(shape)
         field = state.field.copy()
         field[1000:1048, 1000:1048] = 1.0
+        # a non-zero Intensity everywhere makes every cell active (WP1.12), so all are computed
+        intensity = np.full(shape, 1e-20)  # [u²]
         solver.set_state(
-            SolverState(step_number=0, field=field, previous_field=field, intensity=state.intensity)
+            SolverState(step_number=0, field=field, previous_field=field, intensity=intensity)
         )
         if with_sources:
             solver.load_sources(always_active_sources(), DESIGN_WAVELENGTH)

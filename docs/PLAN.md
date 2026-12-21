@@ -618,7 +618,7 @@ Goal: a Project file can be loaded, Precomputed and played back in a minimal win
   - **Test suite:** 54 new tests (391 in total). `test_raster_kernel.py` 48 (about 3 s), `test_raster_speed.py` 6 (marker `performance`, about 4 s), `raster_checks.py` helper. Final full run, machine idle: **391 passed** (145 s). An earlier idle run had 389 passed and 2 failed, and both passed alone, run several times. The failures came from load: the viewer's Precompute stall (0.34 s in the full run, 0.15–0.16 s alone; WP1.10 measured 115–160 ms), and `test_the_gpu_memory_estimate_holds_at_2048`, which takes the difference of two device-wide nvidia-smi readings (189 and 284 MiB in two runs, 127–128 MiB in five others; idle device memory drifts by ±30 MiB). An earlier full run while another session was also running tests failed the 2048² Precompute and seek estimates (stepping about 40% slow); both pass alone (estimated 2.94 s against 2.99 and 3.01 s measured; seek 0.257 against 0.251 s).
 
 ### WP1.12: Faster stepping I: skip the cells the wave hasn't reached, several steps per launch
-- [ ] **Status**
+- [x] **Status**: done 2026-12-21. Several steps per launch was replaced by cheaper single launches (see *Deviation*)
 - **Depends on:** WP1.8. Independent of WP1.11. **Do WP1.15 first** (fourth-order Laplacian, WP1.14): it changes the kernel and the examples. With the 9-point stencil the active region grows by **two** cells per step, and the measurements below must be repeated at the new default resolution.
 - **Why:** where a Precompute's time goes (Lens example, 2048², 3,871 steps, measured 2026-12-21 after WP1.10):
 
@@ -646,6 +646,46 @@ Goal: a Project file can be loaded, Precomputed and played back in a minimal win
   - All existing tests pass unchanged, V1–V6 included.
   - The warm Precompute of the Lens example is at least 20% faster than 2.07 s. Report all benchmark numbers.
   - Estimates still within 20%. Cancelling still within 0.2 s, and the GUI stalls no longer than before (WP1.10).
+- **Notes:**
+  - **Built:**
+    - `solver/active_region.py` (pure Python): `CellBox`, `advanced_box` (two cells per step, plus the Sources that have started), `closed_axes`, `nonzero_box`. Glossary term **Active region**, SPEC §3.3.
+    - `taichi_solver.py`: both step kernels take the box, packed into one 60-bit integer (`_pack_box`), and skip cells outside it. At most 32,767 cells per axis. `_KernelLauncher` launches the compiled kernels.
+    - `set_state` finds the box by scanning the arrays inward from the edges: 1.3 ms for a full 2208² state, 13 ms at worst. So `SolverState` doesn't carry it.
+    - Estimates: `active_cells_per_step(scene, layout, steps)` counts the cells from the Scene alone, and the times are summed per step. The calibration times a grid with every cell active, and the tiny grid now has a Source. `CALIBRATION_VERSION` = 4.
+    - `bench_precompute.py`: `--scenes`, with the Lens and double-slit examples, at 1024², 2048² and 4096² by default.
+  - **Deviation: no kernel with several steps per launch.** It was built and measured, then dropped:
+
+    | Steps per launch | Step time, tiny box, no Sources | First launch without / with Sources (no cache) | Longest GIL hold without / with Sources |
+    |---|---|---|---|
+    | 1 (as before) | 155 µs | 0.2 / 0.35 s | 0.13 / 0.17 s |
+    | 4 | – | 0.8 / 1.6 s | 0.38 / 0.74 s |
+    | 8 | 42 µs | 1.4 / 2.9 s | 0.70 / 1.56 s |
+    | 16 | – | 3.3 / 8.1 s | 1.6 / 5.2 s |
+
+    From k = 4 on, compiling would freeze the GUI for longer than the 0.25 s its test allows. (Whether Taichi launches such a kernel as one CUDA graph was not checked.)
+  - **Instead: launching without Taichi's Python wrapper.** The wrapper took more than half of the launch cost. `_KernelLauncher` looks up the compiled kernel once and then makes the same C++ calls. Step time without Sources: 155 → 79 µs with a small box, 97 µs with the whole 1104² grid (its GPU time is about 93 µs). With Sources about 210 → 119 µs. No extra compiling, and every step runs the same kernel, so how a run is split into chunks can't change its bits.
+    **It uses internals of Taichi 1.7.4** (`Kernel.ensure_compiled`, `compiled_kernels`, `Program.compile_kernel`, `launch_kernel`). Check it before any Taichi upgrade. Calling the kernel the normal way always works as a fallback.
+  - **Bit identity:** 96 states over the 4 examples, with irregular step counts, are identical to the WP1.15 commit's. New tests compare against whole-grid stepping: example Precomputes and seeks, late Sources with every combination of periodic axes, and arbitrary localized states including −0.0.
+  - **Measured**, warm Precompute, old (WP1.11 commit) and new alternated, first round of two on a quiet machine (4096²: one round, one run each):
+
+    | Scene | 1024² | 2048² | 4096² |
+    |---|---|---|---|
+    | Lens | 0.55 → 0.31 s (−44%) | 1.99 → 1.79 s (−10%) | 20.6 → 19.4 s (−6%) |
+    | Double slit | 0.59 → 0.34 s (−42%) | 2.14 → 1.97 s (−8%) | 23.6 → 21.7 s (−8%) |
+    | Calibration Scene | 0.84 → 0.46 s (−45%) | 1.45 → 1.29 s (−11%) | 8.8 → 6.8 s (−23%) |
+
+    The second round was slower for both versions (Lens 0.60 → 0.34 and 2.17 → 1.93 s).
+  - **The 20% target is met at 1024², the examples' size, but not at 2048²** (1.79 s is 14% below the 2.07 s above, which was the 5-point scheme with 3,871 steps instead of 4,470).
+  - **The active region saves less than hoped.** The box grows 2 cells per step on each side, 3.4 times faster than light (0.58 cells per step), so it covers the grid after about a fifth of the Lens run. On average 89% of the cells are active. A tighter box can't be bit-exact. Most of the gain at 1024² comes from the launches.
+  - **Other acceptance numbers:** cancelling 3–23 ms. GUI stall during a Precompute 164–173 ms (old code, same session: 159–161 ms). Longest seek at 2048² 0.27 s. 62.5 Frames per second. Throughput 12.5 G cell-updates/s with every cell active.
+  - **Estimates:** measured 4–8% above the estimate at 2048² and −2 … +16% at 1024² (before: +10 … +47%), with one outlier of +29% (prism, second round). **At 4096² still 20–33% optimistic**, as before (+24 … +33%), so the 20% criterion fails there. The seek estimate is up to 38% low at 4096² on the examples (measured 1.15–1.34 s).
+  - **Changed test:** `test_solver_throughput.py` (and `bench_solver.py`) now start with a tiny Intensity everywhere. Otherwise they would time a partly empty grid and report too high a throughput.
+  - **For WP1.13:**
+    - Keep the kernels' loops as `for ix, iy in field` with the box as an `if`. In a `ti.ndrange` loop Taichi keeps `intensity[ix, iy] += …` as an atomic add, which rounds differently.
+    - Each scalar kernel argument costs about 12 µs per step and each extra top-level loop or loop bound read from the GPU about 17 µs, which matters at 1024².
+    - At 2048² and above the GPU limits the speed again, so fewer bytes per update is the way to go there.
+    - Any benchmark that starts from rest or from a small bump now skips cells. Fill the Intensity first.
+  - **Tests:** 17 new (408 in total), all passed: 395 in three parallel groups, then the 13 marked `performance` alone.
 
 ### WP1.13: Faster stepping II: fewer bytes per cell-update
 - [ ] **Status**

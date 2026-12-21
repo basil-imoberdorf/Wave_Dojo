@@ -107,6 +107,10 @@ _Avoid_: Bake, render, solve
 A saved copy of the complete solver state at one time step, from which playback can recompute any later moment.
 _Avoid_: Snapshot, keyframe, frame
 
+**Active region**:
+The box of grid cells the waves can have reached so far. Outside it the field and the Intensity are exactly 0, so the solver skips those cells.
+_Avoid_: Bounding box, light cone, wavefront
+
 **Frame**:
 One displayed image of the Field view or Intensity view. Frames are computed for display and never stored.
 _Avoid_: Time step (a Frame usually spans several)

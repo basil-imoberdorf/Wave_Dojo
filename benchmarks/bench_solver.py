@@ -147,14 +147,15 @@ def report_rates(label: str, rates: list[float], padded_cells: int) -> None:
 
 
 def initial_state(medium: Medium) -> SolverState:
-    """A Gaussian bump near the left, zero in reflective cells."""
+    """A Gaussian bump near the left, zero in reflective cells. The Intensity is non-zero
+    everywhere, so the active region (WP1.12) is the whole grid and every cell is computed."""
     cells_x, cells_y = medium.shape
     ix = np.arange(cells_x)[:, None]
     iy = np.arange(cells_y)[None, :]
     bump = np.exp(-((ix - cells_x / 8) ** 2 + (iy - cells_y / 2) ** 2) / (2 * 5.0**2))
     field = (bump * ~medium.reflective_mask).astype(np.float32)
     return SolverState(
-        step_number=0, field=field, previous_field=field, intensity=np.zeros_like(field)
+        step_number=0, field=field, previous_field=field, intensity=np.full_like(field, 1e-20)
     )
 
 

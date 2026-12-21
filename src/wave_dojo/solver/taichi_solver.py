@@ -22,6 +22,16 @@ Taichi fields rather than ndarrays: fields measured 13.5 G cell-updates/s at 204
 12.3 (WP1.5 notes). The price is that each new set of fields compiles its kernels again (about
 1 s). Loading a Medium of the same shape therefore reuses the fields.
 
+**Active region (WP1.12).** Only the cells in a box outside which u^n, u^(n−1) and I are still
+exactly 0 are computed (``active_region.py``). The kernels loop over the whole grid and skip the
+other cells before touching the fields: threads are cheap, memory traffic is not. A box as loop
+bounds would add a GPU task per step (about 17 µs), and Taichi would no longer see that each
+thread owns its cell, so ``+=`` would become an atomic add, with other rounding.
+
+**Launching (WP1.12).** On grids below about 1,100² a step is bound by its launch, not by the GPU.
+Taichi's Python wrapper takes more than half of that, so ``_KernelLauncher`` calls the compiled
+kernel directly. Each scalar argument costs about 12 µs, so the box travels as one integer.
+
 Sources (WP1.6) are injected by a second top-level loop in the same kernel launch,
 ``_leapfrog_step_with_sources``, which runs after the stencil loop has finished: it adds
 Δt² f^n / (1 + d) to u^(n+1) in each Source cell and corrects that cell's Intensity. A separate
@@ -52,6 +62,13 @@ from taichi.lang import impl
 from taichi.lang.util import to_numpy_type
 
 from wave_dojo.model import Source
+from wave_dojo.solver.active_region import (
+    CellBox,
+    SourceCells,
+    advanced_box,
+    closed_axes,
+    nonzero_box,
+)
 from wave_dojo.solver.interface import Medium, Quantity, Solver, SolverState
 from wave_dojo.solver.rendering import (
     ViewRectangle,
@@ -108,6 +125,29 @@ def shutdown_taichi() -> None:
 
 _PHASE_UNIT = 2.0 * math.pi / PHASE_FIXED_POINT_STEPS  # [rad] one fixed-point phase step
 _TWO_PI = 2.0 * math.pi  # [rad]
+_BOX_BITS = 15  # [-] bits per bound of a packed box
+_BOX_MASK = (1 << _BOX_BITS) - 1
+MAXIMUM_GRID_CELLS = _BOX_MASK  # [-] per axis
+
+
+def _pack_box(box: CellBox) -> int:
+    """The four bounds of a box in one 60-bit integer, for ``_in_box``."""
+    return (
+        box.x_start
+        | box.x_stop << _BOX_BITS
+        | box.y_start << 2 * _BOX_BITS
+        | box.y_stop << 3 * _BOX_BITS
+    )
+
+
+@ti.func
+def _in_box(packed_box, ix, iy):
+    """Whether a cell lies in a box packed by ``_pack_box``."""
+    x_start = ti.cast(packed_box & _BOX_MASK, ti.i32)
+    x_stop = ti.cast((packed_box >> _BOX_BITS) & _BOX_MASK, ti.i32)
+    y_start = ti.cast((packed_box >> (2 * _BOX_BITS)) & _BOX_MASK, ti.i32)
+    y_stop = ti.cast((packed_box >> (3 * _BOX_BITS)) & _BOX_MASK, ti.i32)
+    return ix >= x_start and ix < x_stop and iy >= y_start and iy < y_stop
 
 
 @ti.func
@@ -160,19 +200,22 @@ def _leapfrog_step(
     step_coefficient: ti.template(),
     half_damping: ti.template(),
     intensity_rate: ti.f32,
+    active_box: ti.i64,
 ):
     """One time step without Sources: reads u^n from field and u^(n−1) from previous_field,
-    writes u^(n+1) into previous_field and updates the Intensity in place."""
+    writes u^(n+1) into previous_field and updates the Intensity in place. Cells outside
+    active_box (packed) are and stay 0, and are skipped."""
     for ix, iy in field:
-        next_value = _next_value(
-            field[ix, iy],
-            previous_field[ix, iy],
-            step_coefficient[ix, iy],
-            half_damping[ix, iy],
-            _laplacian(field, step_coefficient, ix, iy),
-        )  # [u] u^(n+1)
-        previous_field[ix, iy] = next_value  # only this thread reads or writes this cell
-        intensity[ix, iy] += intensity_rate * (next_value * next_value - intensity[ix, iy])
+        if _in_box(active_box, ix, iy):
+            next_value = _next_value(
+                field[ix, iy],
+                previous_field[ix, iy],
+                step_coefficient[ix, iy],
+                half_damping[ix, iy],
+                _laplacian(field, step_coefficient, ix, iy),
+            )  # [u] u^(n+1)
+            previous_field[ix, iy] = next_value  # only this thread reads or writes this cell
+            intensity[ix, iy] += intensity_rate * (next_value * next_value - intensity[ix, iy])
 
 
 @ti.func
@@ -210,6 +253,7 @@ def _leapfrog_step_with_sources(
     step_coefficient: ti.template(),
     half_damping: ti.template(),
     intensity_rate: ti.f32,
+    active_box: ti.i64,
     sources: ti.template(),
     step_number: ti.i32,
 ):
@@ -220,16 +264,20 @@ def _leapfrog_step_with_sources(
     in order). Each of its threads owns one cell and sums that cell's entries in a fixed order.
     """
     for ix, iy in field:
-        next_value = _next_value(
-            field[ix, iy],
-            previous_field[ix, iy],
-            step_coefficient[ix, iy],
-            half_damping[ix, iy],
-            _laplacian(field, step_coefficient, ix, iy),
-        )  # [u] u^(n+1)
-        previous_field[ix, iy] = next_value  # only this thread reads or writes this cell
-        intensity[ix, iy] += intensity_rate * (next_value * next_value - intensity[ix, iy])
-    for segment in range(sources.segment_count[None]):
+        if _in_box(active_box, ix, iy):
+            next_value = _next_value(
+                field[ix, iy],
+                previous_field[ix, iy],
+                step_coefficient[ix, iy],
+                half_damping[ix, iy],
+                _laplacian(field, step_coefficient, ix, iy),
+            )  # [u] u^(n+1)
+            previous_field[ix, iy] = next_value  # only this thread reads or writes this cell
+            intensity[ix, iy] += intensity_rate * (next_value * next_value - intensity[ix, iy])
+    # a fixed range: a bound read from the GPU would add a task per step
+    for segment in range(sources.entry_capacity):
+        if segment >= sources.segment_count[None]:
+            continue
         ix = sources.segment_x[segment]
         iy = sources.segment_y[segment]
         total = 0.0  # [u]
@@ -349,6 +397,49 @@ def _render(
             index = ti.cast(scaled * ti.cast(table_size - 1, ti.f32) + 0.5, ti.i32)
             colour = table[ti.min(ti.max(index, 0), table_size - 1)]  # a NaN can't index outside
         output[row, column] = colour
+
+
+class _KernelLauncher:
+    """Launches one compiled kernel without Taichi's Python wrapper.
+
+    The wrapper checks every argument, looks up the compiled kernel and its GPU code, and takes
+    about 85 µs of the 155 µs per launch. Here the lookups happen once. What remains is what the
+    wrapper ends with (``Kernel.launch_kernel``): a new launch context, the scalar arguments and
+    the launch.
+
+    **It relies on internals of Taichi 1.7.4**, the version pinned in pyproject.toml. Check it
+    when upgrading: replacing a call by ``kernel(*templates, *scalars)`` is always correct.
+
+    A launcher belongs to the fields it was made for. Drop it when they are freed.
+    """
+
+    def __init__(self, kernel, *arguments) -> None:
+        """Compile the kernel for these arguments. Fields and other template arguments stay
+        fixed; the values of the scalars only serve as examples."""
+        primal = kernel._primal
+        compiled = primal.compiled_kernels[primal.ensure_compiled(*arguments)]
+        self._program = impl.get_runtime().prog
+        self._code = self._program.compile_kernel(
+            self._program.config(), self._program.get_device_caps(), compiled
+        )
+        self._make_context = compiled.make_launch_context
+        self._launch = self._program.launch_kernel
+        scalar_types = [
+            argument.annotation
+            for argument in primal.arguments
+            if argument.annotation in (ti.f32, ti.i32, ti.i64)
+        ]
+        self._is_float = tuple(scalar_type == ti.f32 for scalar_type in scalar_types)
+
+    def __call__(self, *scalars) -> None:
+        """Queue one launch with the kernel's scalar arguments, in their order."""
+        context = self._make_context()
+        for index, (is_float, value) in enumerate(zip(self._is_float, scalars, strict=True)):
+            if is_float:
+                context.set_arg_float((index,), value)
+            else:
+                context.set_arg_int((index,), value)
+        self._launch(self._code, context)
 
 
 # ============================================
@@ -523,6 +614,9 @@ class TaichiSolver(Solver):
         self._source_buffer: _SourceBuffer | None = None
         self._grid_sources: tuple[GridSource, ...] = ()
         self._source_windows: tuple[tuple[int, int | None], ...] = ()
+        self._source_cells: tuple[SourceCells, ...] = ()
+        self._active_box: CellBox | None = None  # outside it u^n, u^(n−1) and I are all +0.0
+        self._launchers: dict[tuple[bool, bool], _KernelLauncher] = {}
         self.load_medium(medium)
 
     # --------------------------------------------
@@ -531,6 +625,8 @@ class TaichiSolver(Solver):
 
     def _allocate(self, shape: tuple[int, int]) -> None:
         """Five float32 fields of the grid shape in a tree of their own, so close() frees them."""
+        if max(shape) > MAXIMUM_GRID_CELLS:
+            raise ValueError(f"the grid {shape} has more than {MAXIMUM_GRID_CELLS} cells per axis")
         builder = ti.FieldsBuilder()
         fields = [ti.field(ti.f32) for _ in range(5)]
         for grid_field in fields:
@@ -543,8 +639,10 @@ class TaichiSolver(Solver):
             self._step_coefficient,
             self._half_damping,
         ) = fields
+        self._first_buffer = self._field  # tells the two ping-pong orders apart
 
     def _free(self) -> None:
+        self._launchers.clear()
         if self._snode_tree is not None:
             self._snode_tree.destroy()
             self._snode_tree = None
@@ -559,6 +657,7 @@ class TaichiSolver(Solver):
         self._half_damping.from_numpy(medium.half_damping())
         self._medium = medium
         self._reflective_mask = medium.reflective_mask
+        self._closed_axes = closed_axes(self._reflective_mask)
         self._intensity_rate = medium.intensity_rate()  # [-]
         self._clear_sources()
         self.reset()
@@ -566,6 +665,7 @@ class TaichiSolver(Solver):
     def _clear_sources(self) -> None:
         self._grid_sources = ()
         self._source_windows = ()
+        self._source_cells = ()
 
     def load_sources(self, sources: Sequence[Source], design_wavelength: float) -> None:
         self._check_open()
@@ -576,6 +676,7 @@ class TaichiSolver(Solver):
         if self._source_buffer is None or not self._source_buffer.fits(
             len(grid_sources), entry_count
         ):
+            self._launchers.clear()
             if self._source_buffer is not None:
                 self._source_buffer.destroy()
             self._source_buffer = _SourceBuffer(
@@ -584,8 +685,23 @@ class TaichiSolver(Solver):
             )
         self._source_buffer.upload(grid_sources, self.shape[1])
         self._grid_sources = grid_sources
-        self._source_windows = tuple(
-            window for source in grid_sources if (window := source.active_steps()) is not None
+        active_sources = [
+            (source, window)
+            for source in grid_sources
+            if (window := source.active_steps()) is not None
+        ]
+        self._source_windows = tuple(window for _, window in active_sources)
+        self._source_cells = tuple(
+            SourceCells(
+                CellBox(
+                    int(source.cell_x.min()),
+                    int(source.cell_x.max()) + 1,
+                    int(source.cell_y.min()),
+                    int(source.cell_y.max()) + 1,
+                ),
+                window[0],
+            )
+            for source, window in active_sources
         )
 
     @property
@@ -632,6 +748,7 @@ class TaichiSolver(Solver):
         self._previous_field.fill(0.0)
         self._intensity.fill(0.0)
         self._step_number = 0
+        self._active_box = None
 
     def get_state(self) -> SolverState:
         self._check_open()
@@ -655,6 +772,7 @@ class TaichiSolver(Solver):
         self._previous_field.from_numpy(state.previous_field)
         self._intensity.from_numpy(state.intensity)
         self._step_number = state.step_number
+        self._active_box = nonzero_box((state.field, state.previous_field, state.intensity))
 
     # --------------------------------------------
     # Time stepping
@@ -664,32 +782,49 @@ class TaichiSolver(Solver):
         self._check_open()
         if not isinstance(count, int) or count < 0:
             raise ValueError(f"step count must be an integer ≥ 0, got {count!r}")
-        step_number = self._step_number
         for _ in range(count):
-            if self._source_windows and self._sources_active(step_number):
-                _leapfrog_step_with_sources(
-                    self._field,
-                    self._previous_field,
-                    self._intensity,
-                    self._step_coefficient,
-                    self._half_damping,
-                    self._intensity_rate,
-                    self._source_buffer,
-                    step_number,
+            self._active_box = advanced_box(
+                self._active_box,
+                self._step_number,
+                1,
+                self._source_cells,
+                self.shape,
+                self._closed_axes,
+            )
+            if self._active_box is not None:  # None: everything is and stays 0
+                packed_box = _pack_box(self._active_box)
+                if self._sources_active(self._step_number):
+                    self._launcher(with_sources=True)(
+                        self._intensity_rate, packed_box, self._step_number
+                    )
+                else:
+                    self._launcher(with_sources=False)(self._intensity_rate, packed_box)
+                # u^(n+1) now sits in the previous-field buffer: swap the roles
+                self._field, self._previous_field = self._previous_field, self._field
+            self._step_number += 1
+
+    def _launcher(self, with_sources: bool) -> _KernelLauncher:
+        """The step kernel for the current order of the field buffers, compiled on first use."""
+        key = (with_sources, self._field is self._first_buffer)
+        launcher = self._launchers.get(key)
+        if launcher is None:
+            arguments = (
+                self._field,
+                self._previous_field,
+                self._intensity,
+                self._step_coefficient,
+                self._half_damping,
+                self._intensity_rate,
+                0,  # the packed box
+            )
+            if with_sources:
+                launcher = _KernelLauncher(
+                    _leapfrog_step_with_sources, *arguments, self._source_buffer, 0
                 )
             else:
-                _leapfrog_step(
-                    self._field,
-                    self._previous_field,
-                    self._intensity,
-                    self._step_coefficient,
-                    self._half_damping,
-                    self._intensity_rate,
-                )
-            # u^(n+1) now sits in the previous-field buffer: swap the roles
-            self._field, self._previous_field = self._previous_field, self._field
-            step_number += 1
-        self._step_number = step_number
+                launcher = _KernelLauncher(_leapfrog_step, *arguments)
+            self._launchers[key] = launcher
+        return launcher
 
     def synchronize(self) -> None:
         """Wait for the GPU. Taichi queues kernel launches, so ``step`` returns early.
