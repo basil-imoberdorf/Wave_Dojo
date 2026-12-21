@@ -49,7 +49,7 @@ $$u_{tt} = c(\mathbf{x})^2 \, \nabla^2 u \;-\; \sigma(\mathbf{x})\, u_t \;+\; f(
 
 The space outside all Optical Elements is vacuum (n = 1). When Optical Elements overlap, the one **lower in the Project tree** wins. Overlaps are allowed (cemented doublets, cutting holes with an "air" element), but the Scene marks each overlap with a warning icon.
 
-The **Material Library** holds named transparent Materials with Sellmeier coefficients (initially N-BK7, N-SF11, fused silica, CaF₂) and a "Custom n" entry. Until M4, n is evaluated only at the Design Wavelength. The coefficients must come from a cited primary source (manufacturer datasheet), recorded next to the data.
+The **Material Library** holds named transparent Materials with Sellmeier coefficients (initially N-BK7, N-SF11, fused silica, CaF₂) and a "Custom n" entry. Custom n must be at least 1: a smaller n makes waves faster than in vacuum, and the automatic time step (§3.3) is only stable up to the vacuum speed of light. Until M4, n is evaluated only at the Design Wavelength. The coefficients must come from a cited primary source (manufacturer datasheet), recorded next to the data.
 
 ### 3.3 Discretization
 
@@ -160,8 +160,18 @@ Project
 Geometry conventions:
 
 - **Lens:** the local origin is midway between the two vertices on the axis, local +x is the direction light travels, and the vertices sit at ∓t/2. The radius sign follows optics convention: R > 0 when the centre of curvature lies on the +x side. A biconvex lens has R₁ > 0 and R₂ < 0, and a flat surface has R = ∞.
-- **Optical Axis:** each attached element's position is the axis origin plus the running sum, along the axis, of Gaps and element thicknesses. Its rotation is the axis angle. A Gap is measured from the rear vertex of the previous element to the front vertex of this one, and the first Gap is measured from the axis origin. For a Basic Shape, its local x-extent counts as its thickness.
-- **Material:** a reference to a Material Library entry. Custom n and absorbing σ are stored inline.
+- **Curved Mirror:** the same frame as a Lens. The front surface (vertex at −t/2, radius R) is the reflecting one, and the rear surface is the front surface shifted by t along x, so the axial thickness is t everywhere. A mirror that is concave toward light arriving from −x has R < 0.
+- **Basic Shape:** rectangle (width along local x, height along local y), circle and ellipse (semi-axes along local x and y) are centred on the local origin. Polygon vertices are given in the local frame and must not cross themselves.
+- **Probe:** a segment of the given length along local y, centred on the Probe's position, like a Line Source.
+- **Optical Axis:** each attached element's position is the axis origin plus the running sum, along the axis, of Gaps and element thicknesses. Its rotation is the axis angle. A Gap is measured from the rear vertex of the previous element to the front vertex of this one, and the first Gap is measured from the axis origin. Gaps are ≥ 0. For a Basic Shape, its local x-extent counts as its thickness, and its smallest local x is placed at the front. Attached elements store no Pose of their own: it is derived from the axis.
+- **Material:** a reference to a Material Library entry. Custom n and absorbing σ are stored inline. A Lens needs a transparent Material and a Curved Mirror a reflective one. A Basic Shape takes any Material.
+
+File encoding:
+
+- Strict JSON. An infinite radius or focus distance is stored as `null`. Choices between kinds (element, geometry, Material, Source shape, time signal) are objects with a `"type"` key.
+- Time signal parameters (ramp time, envelope width) and the start time are stored in s like everything else. The defaults of 3 and 2 Periods are converted when a Source is created, so changing the Design Wavelength later does not rescale them.
+- `checkpoint_budget` may be `null`, meaning the default of 25% of the system RAM of the machine running the Precompute.
+- Loading is strict: unknown keys, missing required keys, wrong types and invalid values are rejected with a message naming the place in the file. Keys with a default may be omitted.
 
 ## 6. User interface (M2 onward)
 

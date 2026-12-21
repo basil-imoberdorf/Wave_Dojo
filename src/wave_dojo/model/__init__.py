@@ -1,0 +1,87 @@
+"""The Wave Dojo model: Project, Scene, Optical Elements, Sources, Probes and settings (SPEC §5).
+
+Pure Python, with no Taichi, Qt or NumPy. All model objects are immutable (frozen dataclasses)
+and validate themselves on construction, raising ProjectError for impossible states. Change one
+with ``dataclasses.replace``. JSON save and load are in ``wave_dojo.model.project_json``.
+"""
+
+from wave_dojo.model.common import SPEED_OF_LIGHT, Pose, ProjectError
+from wave_dojo.model.elements import (
+    AxisEntry,
+    BasicShape,
+    Circle,
+    CurvedMirror,
+    Ellipse,
+    Lens,
+    OpticalAxis,
+    Polygon,
+    Rectangle,
+    surface_sag,
+)
+from wave_dojo.model.material_library import MATERIAL_LIBRARY_NAMES
+from wave_dojo.model.materials import (
+    AbsorbingMaterial,
+    CustomIndexMaterial,
+    LibraryMaterial,
+    MaterialKind,
+    ReflectiveMaterial,
+)
+from wave_dojo.model.project import (
+    DisplaySettings,
+    FieldColormap,
+    IntensityColormap,
+    Project,
+    ScaleMode,
+    SimulationSettings,
+)
+from wave_dojo.model.scene import EdgeKind, Edges, Probe, Scene
+from wave_dojo.model.sources import (
+    ContinuousWave,
+    GaussianBeam,
+    LineSource,
+    PointSource,
+    Pulse,
+    Source,
+    WavePacket,
+    period,
+)
+
+__all__ = [
+    "MATERIAL_LIBRARY_NAMES",
+    "SPEED_OF_LIGHT",
+    "AbsorbingMaterial",
+    "AxisEntry",
+    "BasicShape",
+    "Circle",
+    "ContinuousWave",
+    "CurvedMirror",
+    "CustomIndexMaterial",
+    "DisplaySettings",
+    "EdgeKind",
+    "Edges",
+    "Ellipse",
+    "FieldColormap",
+    "GaussianBeam",
+    "IntensityColormap",
+    "Lens",
+    "LibraryMaterial",
+    "LineSource",
+    "MaterialKind",
+    "OpticalAxis",
+    "PointSource",
+    "Polygon",
+    "Pose",
+    "Probe",
+    "Project",
+    "ProjectError",
+    "Pulse",
+    "Rectangle",
+    "ReflectiveMaterial",
+    "ScaleMode",
+    "Scene",
+    "SimulationSettings",
+    "Source",
+    "WavePacket",
+    "period",
+    "surface_sag",
+]

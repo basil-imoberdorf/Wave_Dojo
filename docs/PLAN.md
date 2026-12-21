@@ -45,7 +45,7 @@ Goal: a Project file can be loaded, Precomputed and played back in a minimal win
   - `reference/` keeps the original prototype scripts unchanged and is excluded from ruff.
 
 ### WP1.2: Data model and Project JSON
-- [ ] **Status**
+- [x] **Status**: done 2026-12-21
 - **Depends on:** WP1.1
 - **Deliverables:**
   - Classes for Project, Scene, Edges, Optical Elements (Lens, Curved Mirror, Basic Shape, Optical Axis with Gaps), Sources, Probes, and Simulation and Display settings (SPEC §5)
@@ -56,6 +56,28 @@ Goal: a Project file can be loaded, Precomputed and played back in a minimal win
   - Impossible states are rejected: a periodic axis with a per-Edge setting, a negative size, or an unknown Material.
   - Positions of elements on an Optical Axis are derived correctly from the Gaps, including rotated axes.
   - No imports of Taichi or Qt in the model.
+- **Notes:**
+  - Package `src/wave_dojo/model/`: `common.py` (Pose, ProjectError, validation rules, `SPEED_OF_LIGHT`), `materials.py`, `material_library.py`, `elements.py`, `sources.py`, `scene.py`, `project.py`, `project_json.py`. Everything public is re-exported from `wave_dojo.model`, except the JSON functions, which live in `wave_dojo.model.project_json`.
+  - All model classes are **frozen, keyword-only stdlib dataclasses** (no new dependency). They validate themselves in `__post_init__`, so an impossible object can't be built in code either. Sequences are stored as tuples (lists are accepted and converted). Change an object with `dataclasses.replace`. This should suit the M2 command layer: an undo step can just keep the old object.
+  - `type X = A | B` aliases can't be used with `isinstance`. Each union therefore also has a tuple such as `OPTICAL_ELEMENT_TYPES` or `MATERIAL_TYPES`.
+  - Pure Python, with no NumPy either. `tests/test_model_imports.py` checks in a fresh interpreter that neither Taichi nor Qt gets imported.
+  - **Spec gaps filled in SPEC §3.2 and §5** (not contradictions):
+    - Curved Mirror frame: same as a Lens. The front surface is the reflecting one, and the rear is the front shifted by t.
+    - Probe: segment along local y.
+    - Basic Shape conventions.
+    - Gaps ≥ 0.
+    - Custom n ≥ 1, because the time step assumes nothing is faster than vacuum.
+    - Lens needs a transparent Material, Curved Mirror a reflective one.
+    - File encoding rules.
+  - **Attached elements have `pose=None`.** Top-level elements must have a Pose, attached ones must not. `Scene.placed_optical_elements()` returns the flat tree-order list, with every Optical Axis expanded and every Pose set. **WP1.4 should rasterize from that list.**
+  - Lens validation rejects |R| < clear_aperture/2 and negative edge thickness (surfaces crossing inside the aperture). `surface_sag(R, h)` and `Lens.edge_thickness` are there for WP1.4 to reuse. Infinite radii are normalized to `+inf`, because `-inf` would not survive the `null` round trip.
+  - Time signal parameters are stored in **s**, as SPEC §2 requires. `ContinuousWave.with_default_ramp(λ)` and `Pulse.with_default_width(λ)` give the 3- and 2-Period defaults. Consequence: changing the Design Wavelength later doesn't rescale them. The M2 editor must decide whether to rescale them when λ changes.
+  - `SimulationSettings.checkpoint_budget = None` means 25% of system RAM, resolved by app services (WP1.8), so a file doesn't carry one machine's RAM size.
+  - Source amplitude may be negative (antiphase), so WP1.10's A_max must use `abs`.
+  - **For WP1.3:** `material_library.py` currently holds only `MATERIAL_LIBRARY_NAMES = ("N-BK7", "N-SF11", "Fused silica", "CaF2")`. These strings are the keys stored in files. Add the Sellmeier data there and keep the names, or bump `FORMAT_VERSION`.
+  - Not in the model, on purpose: Sponge Layer width (derived: 4 λ), element names (overlap warnings in WP1.4 can use the index in `placed_optical_elements()`), Optical Axis length.
+  - `FORMAT_VERSION = 1`. A newer version is rejected with "written by a newer version of Wave Dojo". There are no migrations yet.
+  - Tests: 81 new (84 in total), run in about 1.5 s.
 
 ### WP1.3: Material Library
 - [ ] **Status**

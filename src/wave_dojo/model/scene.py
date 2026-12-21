@@ -1,0 +1,155 @@
+"""The Scene: extent, grid, Design Wavelength, Edges, and everything placed in it (SPEC §5)."""
+
+from dataclasses import dataclass, field
+from enum import StrEnum
+from typing import Self
+
+from wave_dojo.model.common import (
+    Pose,
+    ProjectError,
+    boolean,
+    check_fields,
+    enum_member,
+    instance_of,
+    optional,
+    positive,
+    tuple_of,
+)
+from wave_dojo.model.elements import (
+    OPTICAL_ELEMENT_TYPES,
+    AttachableElement,
+    OpticalAxis,
+    OpticalElement,
+)
+from wave_dojo.model.sources import Source
+
+
+class EdgeKind(StrEnum):
+    REFLECTIVE = "reflective"
+    ABSORBING = "absorbing"
+
+
+_optional_edge_kind = optional(enum_member(EdgeKind))
+
+
+@dataclass(frozen=True, kw_only=True)
+class Edges:
+    """Boundary conditions of the four Edges (SPEC §3.4).
+
+    On a periodic axis both Edges connect to each other and have no setting of their own (None).
+    On a non-periodic axis each Edge is reflective or absorbing.
+    """
+
+    periodic_x: bool = False
+    periodic_y: bool = False
+    left: EdgeKind | None = None
+    right: EdgeKind | None = None
+    bottom: EdgeKind | None = None
+    top: EdgeKind | None = None
+
+    def __post_init__(self) -> None:
+        check_fields(
+            self,
+            {
+                "periodic_x": boolean,
+                "periodic_y": boolean,
+                "left": _optional_edge_kind,
+                "right": _optional_edge_kind,
+                "bottom": _optional_edge_kind,
+                "top": _optional_edge_kind,
+            },
+        )
+        for axis_name, periodic, edge_names in (
+            ("x", self.periodic_x, ("left", "right")),
+            ("y", self.periodic_y, ("bottom", "top")),
+        ):
+            for edge_name in edge_names:
+                kind = getattr(self, edge_name)
+                if periodic and kind is not None:
+                    raise ProjectError(
+                        f"Edges.{edge_name} must be None because the {axis_name} axis is "
+                        "periodic: both of its Edges connect to each other"
+                    )
+                if not periodic and kind is None:
+                    raise ProjectError(
+                        f"Edges.{edge_name} needs a kind (reflective or absorbing) because the "
+                        f"{axis_name} axis is not periodic"
+                    )
+
+    @classmethod
+    def uniform(cls, kind: EdgeKind) -> Self:
+        """No periodic axis, and all four Edges of the same kind."""
+        return cls(left=kind, right=kind, bottom=kind, top=kind)
+
+
+@dataclass(frozen=True, kw_only=True)
+class Probe:
+    """A line segment along local y, centred on the Probe's position, that measures the wave."""
+
+    pose: Pose
+    length: float  # [m]
+
+    def __post_init__(self) -> None:
+        check_fields(self, {"pose": instance_of(Pose, "a Pose"), "length": positive})
+
+    def endpoints(self) -> tuple[tuple[float, float], tuple[float, float]]:
+        """Scene coordinates [m] of the start (local y = -length/2) and end of the segment."""
+        return (self.pose.to_scene(0.0, -self.length / 2), self.pose.to_scene(0.0, self.length / 2))
+
+
+@dataclass(frozen=True, kw_only=True)
+class Scene:
+    """The simulation domain and everything placed in it.
+
+    The visible Scene spans [0, width] × [0, height] with the origin at the bottom-left corner.
+    Optical Elements are in tree order: where two overlap, the later one wins.
+    """
+
+    width: float  # [m]
+    height: float  # [m]
+    cell_size: float  # [m] dx, the same for both axes
+    design_wavelength: float  # [m] in vacuum
+    edges: Edges = field(default_factory=lambda: Edges.uniform(EdgeKind.ABSORBING))
+    optical_elements: tuple[OpticalElement, ...] = ()
+    sources: tuple[Source, ...] = ()
+    probes: tuple[Probe, ...] = ()
+
+    def __post_init__(self) -> None:
+        check_fields(
+            self,
+            {
+                "width": positive,
+                "height": positive,
+                "cell_size": positive,
+                "design_wavelength": positive,
+                "edges": instance_of(Edges, "an Edges"),
+                "optical_elements": tuple_of(
+                    OPTICAL_ELEMENT_TYPES,
+                    "a Lens, CurvedMirror, BasicShape or OpticalAxis",
+                ),
+                "sources": tuple_of(Source, "a Source"),
+                "probes": tuple_of(Probe, "a Probe"),
+            },
+        )
+        if min(self.width, self.height) < self.cell_size:
+            raise ProjectError(
+                f"Scene must be at least one cell wide and high: width {self.width!r} m and "
+                f"height {self.height!r} m, cell_size {self.cell_size!r} m"
+            )
+        for index, element in enumerate(self.optical_elements):
+            if element.pose is None:
+                raise ProjectError(
+                    f"Scene.optical_elements[{index}] ({type(element).__name__}) needs a Pose. "
+                    "Only elements on an Optical Axis are positioned without one."
+                )
+
+    def placed_optical_elements(self) -> tuple[AttachableElement, ...]:
+        """Every Optical Element in tree order, with each Optical Axis replaced by its attached
+        elements, all with a Pose."""
+        placed = []
+        for element in self.optical_elements:
+            if isinstance(element, OpticalAxis):
+                placed.extend(element.placed_elements())
+            else:
+                placed.append(element)
+        return tuple(placed)

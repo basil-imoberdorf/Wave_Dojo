@@ -1,0 +1,318 @@
+"""Project JSON: save and load round trip, strict JSON, and clear errors for bad files (WP1.2)."""
+
+import json
+import math
+
+import pytest
+
+from wave_dojo.model import (
+    AbsorbingMaterial,
+    AxisEntry,
+    BasicShape,
+    Circle,
+    ContinuousWave,
+    CurvedMirror,
+    CustomIndexMaterial,
+    DisplaySettings,
+    EdgeKind,
+    Edges,
+    Ellipse,
+    FieldColormap,
+    GaussianBeam,
+    IntensityColormap,
+    Lens,
+    LibraryMaterial,
+    LineSource,
+    OpticalAxis,
+    PointSource,
+    Polygon,
+    Pose,
+    Probe,
+    Project,
+    ProjectError,
+    Pulse,
+    Rectangle,
+    ReflectiveMaterial,
+    ScaleMode,
+    Scene,
+    SimulationSettings,
+    Source,
+    WavePacket,
+)
+from wave_dojo.model.project_json import (
+    FORMAT_VERSION,
+    load_project,
+    project_from_dict,
+    project_from_json,
+    project_to_dict,
+    project_to_json,
+    save_project,
+)
+
+DESIGN_WAVELENGTH = 500e-9  # [m]
+
+
+@pytest.fixture
+def full_project() -> Project:
+    """A Project that uses every element, geometry, Material, Source shape and time signal."""
+    bk7 = LibraryMaterial(name="N-BK7")
+    plano_convex = Lens(
+        radius_1=12.3e-6,
+        radius_2=math.inf,
+        centre_thickness=2.1e-6,
+        clear_aperture=8e-6,
+        material=bk7,
+    )
+    axis = OpticalAxis(
+        pose=Pose(3e-6, 10e-6, math.radians(10.0)),
+        entries=[
+            AxisEntry(gap=2e-6, element=plano_convex),
+            AxisEntry(
+                gap=1e-6,
+                element=BasicShape(
+                    geometry=Rectangle(width=1e-6, height=6e-6),
+                    material=CustomIndexMaterial(refractive_index=1.7),
+                ),
+            ),
+        ],
+    )
+    scene = Scene(
+        width=40e-6,
+        height=20e-6,
+        cell_size=25e-9,
+        design_wavelength=DESIGN_WAVELENGTH,
+        edges=Edges(periodic_y=True, left=EdgeKind.ABSORBING, right=EdgeKind.REFLECTIVE),
+        optical_elements=[
+            BasicShape(
+                pose=Pose(30e-6, 5e-6, 0.25),
+                geometry=Polygon(vertices=[(0.0, 0.0), (4e-6, 0.0), (2e-6, 3.4641e-6)]),
+                material=LibraryMaterial(name="N-SF11"),
+            ),
+            axis,
+            CurvedMirror(
+                pose=Pose(35e-6, 15e-6, math.pi),
+                radius=-30e-6,
+                clear_aperture=8e-6,
+                thickness=0.5e-6,
+            ),
+            BasicShape(
+                pose=Pose(20e-6, 2e-6),
+                geometry=Ellipse(semi_axis_x=2e-6, semi_axis_y=1e-6),
+                material=AbsorbingMaterial(damping=3.2e14),
+            ),
+            BasicShape(
+                pose=Pose(10e-6, 2e-6),
+                geometry=Circle(radius=0.7e-6),
+                material=ReflectiveMaterial(),
+            ),
+        ],
+        sources=[
+            Source(
+                pose=Pose(1e-6, 10e-6),
+                amplitude=1.0,
+                shape=GaussianBeam(waist=2e-6, focus_distance=15e-6),
+                time_signal=ContinuousWave.with_default_ramp(DESIGN_WAVELENGTH),
+            ),
+            Source(
+                pose=Pose(1e-6, 4e-6, -0.1),
+                amplitude=0.5,
+                shape=LineSource(length=3e-6),
+                time_signal=Pulse.with_default_width(DESIGN_WAVELENGTH),
+                start_time=1.7e-14,
+            ),
+            Source(
+                pose=Pose(5e-6, 18e-6),
+                amplitude=-2.0,
+                shape=PointSource(),
+                time_signal=WavePacket(),
+            ),
+            Source(
+                pose=Pose(5e-6, 16e-6),
+                amplitude=1.0,
+                shape=GaussianBeam(waist=1e-6),
+                time_signal=WavePacket(),
+            ),
+        ],
+        probes=[Probe(pose=Pose(25e-6, 10e-6, 0.1), length=10e-6)],
+    )
+    return Project(
+        scene=scene,
+        simulation=SimulationSettings(
+            duration=1.234e-13, checkpoint_budget=4_000_000_000, auto_precompute=False
+        ),
+        display=DisplaySettings(
+            field_colormap=FieldColormap.RED_WHITE_BLUE,
+            intensity_colormap=IntensityColormap.VIRIDIS,
+            gain=2.5,
+            scale_mode=ScaleMode.AUTO,
+            playback_speed=0.25,
+            intensity_view_visible=False,
+        ),
+    )
+
+
+def minimal_project_dict() -> dict:
+    return {
+        "format_version": FORMAT_VERSION,
+        "scene": {
+            "width": 20e-6,
+            "height": 10e-6,
+            "cell_size": 25e-9,
+            "design_wavelength": 500e-9,
+        },
+        "simulation": {"duration": 1e-13},
+    }
+
+
+# ============================================
+# Round trip
+# ============================================
+
+
+def test_save_then_load_returns_an_identical_project(full_project, tmp_path):
+    path = tmp_path / "setup.json"
+    save_project(full_project, path)
+    assert load_project(path) == full_project
+
+
+def test_round_trip_is_stable(full_project):
+    text = project_to_json(full_project)
+    assert project_to_json(project_from_json(text)) == text
+
+
+def test_file_is_strict_json_with_format_version(full_project):
+    def reject_constant(name):
+        raise AssertionError(f"non-standard JSON constant {name}")
+
+    data = json.loads(project_to_json(full_project), parse_constant=reject_constant)
+    assert data["format_version"] == FORMAT_VERSION
+    lens = data["scene"]["optical_elements"][1]["entries"][0]["element"]
+    assert lens["radius_2"] is None  # flat surface
+    assert "pose" not in lens  # attached elements are positioned by their Gap
+
+
+def test_minimal_file_gets_defaults():
+    project = project_from_dict(minimal_project_dict())
+    assert project.scene.edges == Edges.uniform(EdgeKind.ABSORBING)
+    assert project.display == DisplaySettings()
+    assert project.simulation.checkpoint_budget is None
+    assert project.simulation.auto_precompute is True
+
+
+def test_integer_numbers_are_accepted():
+    data = minimal_project_dict()
+    data["display"] = {"gain": 2}
+    assert project_from_dict(data).display.gain == 2.0
+
+
+def test_saving_does_not_leave_a_temporary_file(full_project, tmp_path):
+    save_project(full_project, tmp_path / "setup.json")
+    assert [path.name for path in tmp_path.iterdir()] == ["setup.json"]
+
+
+def test_dict_form_matches_saved_file(full_project, tmp_path):
+    path = tmp_path / "setup.json"
+    save_project(full_project, path)
+    assert json.loads(path.read_text(encoding="utf-8")) == project_to_dict(full_project)
+
+
+# ============================================
+# Errors name the place in the file
+# ============================================
+
+
+def test_missing_key_is_reported_with_its_path():
+    data = minimal_project_dict()
+    del data["scene"]["cell_size"]
+    with pytest.raises(ProjectError, match=r"scene: missing required key 'cell_size'"):
+        project_from_dict(data)
+
+
+def test_unknown_key_is_reported():
+    data = minimal_project_dict()
+    data["scene"]["cellsize"] = 1e-9
+    with pytest.raises(ProjectError, match=r"scene: unknown key 'cellsize'"):
+        project_from_dict(data)
+
+
+def test_wrong_type_is_reported():
+    data = minimal_project_dict()
+    data["scene"]["width"] = "20 um"
+    with pytest.raises(ProjectError, match=r"scene\.width: expected a number, got string"):
+        project_from_dict(data)
+
+
+def test_boolean_is_not_a_number():
+    data = minimal_project_dict()
+    data["scene"]["width"] = True
+    with pytest.raises(ProjectError, match=r"scene\.width: expected a number"):
+        project_from_dict(data)
+
+
+def test_invalid_value_is_reported_with_its_path():
+    data = minimal_project_dict()
+    data["scene"]["optical_elements"] = [
+        {
+            "type": "basic_shape",
+            "pose": {"x": 0.0, "y": 0.0, "angle": 0.0},
+            "geometry": {"type": "circle", "radius": -1e-6},
+            "material": {"type": "reflective"},
+        }
+    ]
+    with pytest.raises(
+        ProjectError, match=r"scene\.optical_elements\[0\]\.geometry: Circle\.radius must be > 0"
+    ):
+        project_from_dict(data)
+
+
+def test_unknown_material_in_file_is_reported():
+    data = minimal_project_dict()
+    data["scene"]["optical_elements"] = [
+        {
+            "type": "basic_shape",
+            "pose": {"x": 0.0, "y": 0.0, "angle": 0.0},
+            "geometry": {"type": "circle", "radius": 1e-6},
+            "material": {"type": "library", "name": "unobtainium"},
+        }
+    ]
+    with pytest.raises(ProjectError, match=r"material: Unknown Material 'unobtainium'"):
+        project_from_dict(data)
+
+
+def test_unknown_element_type_is_reported():
+    data = minimal_project_dict()
+    data["scene"]["optical_elements"] = [{"type": "lense"}]
+    with pytest.raises(ProjectError, match=r"optical_elements\[0\]\.type: unknown.*'lense'.*lens"):
+        project_from_dict(data)
+
+
+def test_periodic_axis_with_edge_setting_in_file_is_rejected():
+    data = minimal_project_dict()
+    data["scene"]["edges"] = {"periodic_x": True, "left": "absorbing"}
+    with pytest.raises(ProjectError, match=r"scene\.edges: Edges\.left.*periodic"):
+        project_from_dict(data)
+
+
+def test_newer_format_version_is_rejected():
+    data = minimal_project_dict()
+    data["format_version"] = FORMAT_VERSION + 1
+    with pytest.raises(ProjectError, match="newer version of Wave Dojo"):
+        project_from_dict(data)
+
+
+def test_missing_format_version_is_rejected():
+    data = minimal_project_dict()
+    del data["format_version"]
+    with pytest.raises(ProjectError, match="format_version"):
+        project_from_dict(data)
+
+
+def test_non_standard_json_constants_are_rejected():
+    text = json.dumps(minimal_project_dict()).replace("2e-05", "Infinity")
+    with pytest.raises(ProjectError, match="Infinity"):
+        project_from_json(text)
+
+
+def test_invalid_json_is_reported():
+    with pytest.raises(ProjectError, match="not valid JSON"):
+        project_from_json("{ not json")
