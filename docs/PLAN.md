@@ -99,7 +99,7 @@ Goal: a Project file can be loaded, Precomputed and played back in a minimal win
   - Tests: 28 new (112 in total), run in about 1.4 s.
 
 ### WP1.4: Rasterization (Scene → grid fields)
-- [ ] **Status**
+- [x] **Status**: done 2026-12-21
 - **Depends on:** WP1.2, WP1.3
 - **Deliverables:**
   - Geometry for Lens, Curved Mirror and Basic Shapes in their local frames, transformed by Pose
@@ -112,6 +112,41 @@ Goal: a Project file can be loaded, Precomputed and played back in a minimal win
   - A Lens rasterized at two sub-cell offsets gives the same total 1/n².
   - Overlap order is respected, and an overlap is reported.
   - The padded size matches the memory estimate.
+- **Notes:**
+  - Package `src/wave_dojo/raster/` (pure Python and NumPy, checked by `tests/test_model_imports.py`):
+    - `geometry.py`: local bounding boxes and vectorized inside tests per shape.
+    - `layout.py`: `GridLayout` and `grid_layout(scene)`, which give the grid size without rasterizing, plus the Sponge Layer σ_max default.
+    - `rasterize.py`: `rasterize(scene, sponge_damping_max=None) -> RasterizedScene`, holding `coefficient`, `reflective_mask`, `damping`, `overlaps`, `layout` and `sponge_damping_max`.
+  - **Arrays are indexed [ix, iy]** (x first, as Taichi fields are) and always cover the padded grid. `layout.visible_slices` cuts out the visible Scene. Padded cell (ix, iy) starts at Scene x = (ix − sponge_cells_left)·dx, and the same for y.
+  - **For WP1.5: `coefficient` is the dimensionless c²/c₀² = 1/n²**, not c² in m²/s². Multiply it by the scalar (c₀Δt/dx)² = 0.95²/2 = 0.45125. `damping` is σ in 1/s, float32.
+  - **Deviation:** `reflective_mask` is `bool`, not float32. The rasterizer guarantees `reflective_mask == (coefficient == 0)` (n ≥ 1 everywhere else) and σ = 0 in reflective cells. So the WP1.5 tip (coefficient 0, u starts at 0) works as it is, and the solver needs no mask field on the GPU. That matches the "5 float32 fields" memory estimate.
+  - **For WP1.5: the walls are in the mask.** The outermost row on every non-periodic axis is reflective: the reflective Edge itself, or the outer end of a Sponge Layer. The step kernel can therefore wrap every neighbour index (`(i + 1) % n`) with no boundary branch, whether the axis is periodic or not. A periodic axis has neither padding nor wall rows. SPEC §3.4 was updated.
+  - **For WP1.6:** a Source inside a reflective cell would break the "u stays 0" invariant. Either skip reflective cells when injecting, or reject such a Scene.
+  - **For WP1.7:** `default_sponge_damping_max(λ)` = `SPONGE_DAMPING_MAX_PER_ANGULAR_FREQUENCY` × ω, provisionally 1.0 × ω. The round trip through the layer damps a wave by exp(−σ_max W/(3c₀)) ≈ 2e-4. Gradient reflection is not accounted for. Tune that constant, or pass `sponge_damping_max` explicitly while sweeping. In corners σ adds up along x and y (d is the Euclidean distance to the visible Scene), so it reaches up to 2σ_max.
+  - **For WP1.8:** `grid_layout(scene).gpu_memory_estimate()` = 5 × 4 bytes × padded cells. `cell_count` and `padded_shape` are there for the Checkpoint and time estimates. The cells-per-wavelength warning can use n_max = 1/√(min coefficient over non-reflective cells), or evaluate the Materials directly.
+  - **Spec gaps filled (SPEC §2, §3.2, §3.4):**
+    - The visible grid is round(W/dx) × round(H/dx) cells.
+    - The Sponge Layer is ceil(4λ/dx) cells wide.
+    - Each sample belongs to the last element in tree order that contains it.
+    - A cell's 1/n² is the mean over its non-reflective samples. A mirror covering under half a cell therefore leaves the glass beneath unchanged instead of mixing it with vacuum.
+    - An absorbing Material is vacuum plus σ (n = 1), with σ the mean of the cell's absorbing samples.
+    - Elements are clipped at the visible Scene, also on periodic axes (no wrap-around).
+    - Edge rows are copied outward into the neighbouring Sponge Layers, like Material values.
+  - **Overlaps:** `Overlap(lower_index, upper_index, area)`, with indices into `placed_optical_elements()` and the area in m² counted on the samples. Every geometrically overlapping pair is reported, even one hidden under a third element. Overlaps narrower than about dx/4 can go undetected. Two elements that only touch (a cemented doublet with coincident surfaces) are reported only if a sample falls exactly on the shared boundary.
+  - **Measured accuracy** (100 nm cells, shapes 40–120 cells across):
+    - Every area test is within 0.5%.
+    - Over 30 random sub-cell offsets and angles, the Lens totals Σ(1 − 1/n²) spread by at most 0.18% (meniscus 0.12%, biconcave 0.18%). The bias against the analytic area is ≤ 6e-5.
+    - The acceptance test therefore uses the same 0.5% as the area criterion.
+  - **Measured speed** (best of 3, Scene with all Edges absorbing):
+
+    | Grid | Typical Scene (Lens, mirror, prism) | Worst case (glass block over the whole Scene) |
+    |---|---|---|
+    | 2048² | 0.55 s | 1.6 s |
+    | 4096² | 2.0 s | 6.2 s |
+
+    The time goes into the per-sample inside tests and coordinates: 16 samples per covered cell. Uniform cells are reduced cheaply and only boundary cells sample by sample. **Warning for M2:** at 2048² this is comparable to a short Precompute. Before the automatic Precompute, consider supersampling only the boundary cells (needs a conservative distance-to-boundary per shape), or caching the rasterization per element.
+  - `geometry.surface_sag_array` uses the cancellation-free form y²/(R(1 + √(1 − y²/R²))), which also gives 0 for R = inf.
+  - Tests: 41 new (153 in total), run in about 1.7 s.
 
 ### WP1.5: Solver core
 - [ ] **Status**

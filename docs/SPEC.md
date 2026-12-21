@@ -24,6 +24,7 @@ Consequences the user must understand, stated in the in-app help:
 - All stored quantities are SI: lengths in m, time in s, damping in 1/s. The interface shows lengths in µm, and time in Periods with fs in brackets.
 - The origin is the bottom-left corner of the visible Scene, with x to the right and y upward. Angles are counter-clockwise from +x, stored in rad and shown in degrees.
 - Cells are square: one cell size dx (m) for both axes.
+- The visible Scene has round(width / dx) × round(height / dx) cells (at least one each way). Grid arrays are indexed [ix, iy], x first.
 
 ## 3. Physics model
 
@@ -47,7 +48,14 @@ $$u_{tt} = c(\mathbf{x})^2 \, \nabla^2 u \;-\; \sigma(\mathbf{x})\, u_t \;+\; f(
 | Reflective | u = 0 in the cell (Dirichlet condition) | staircase: a cell counts as inside when at least half of it is covered |
 | Absorbing | sets σ (user parameter, 1/s) | staircase, same rule |
 
-The space outside all Optical Elements is vacuum (n = 1). When Optical Elements overlap, the one **lower in the Project tree** wins. Overlaps are allowed (cemented doublets, cutting holes with an "air" element), but the Scene marks each overlap with a warning icon.
+Rasterization details:
+
+- Each of the 4×4 samples in a cell belongs to the last Optical Element in tree order that contains it (points on the boundary count as inside), or to vacuum.
+- A cell is reflective when at least half of its samples are. Otherwise it is absorbing when at least half of its samples are, with σ the mean over those samples.
+- The cell's 1/n² is the mean over its samples that are not reflective. Vacuum and absorbing samples count as n = 1, so an absorbing Material is vacuum with damping. A reflective cell gets 1/n² = 0 and σ = 0.
+- Optical Elements are clipped at the visible Scene, also on a periodic axis: they don't wrap around to the opposite Edge.
+
+The space outside all Optical Elements is vacuum (n = 1). When Optical Elements overlap, the one **lower in the Project tree** wins. Overlaps are allowed (cemented doublets, cutting holes with an "air" element), but the Scene marks each overlap with a warning icon. Two elements overlap when at least one sample lies inside both. Every such pair is reported, even where a third element covers both.
 
 The **Material Library** holds named transparent Materials with Sellmeier coefficients (initially N-BK7, N-SF11, fused silica, CaF₂) and a "Custom n" entry. Custom n must be at least 1: a smaller n makes waves faster than in vacuum, and the automatic time step (§3.3) is only stable up to the vacuum speed of light. Until M4, n is evaluated only at the Design Wavelength. The coefficients must come from a cited primary source (manufacturer datasheet or the original measurement paper), recorded next to the data together with the formula's valid wavelength range. A Scene whose Design Wavelength lies outside the range of a Material Library entry it uses is invalid, because a Sellmeier formula outside its range can give nonsense or pass through a pole. The sources give n relative to air at the wavelength in air. Wave Dojo evaluates the formula at the Design Wavelength without converting: the ambient n = 1 plays the part of air, so a Lens bends light as it does in air. The difference from absolute indices at vacuum wavelengths is at most about 5·10⁻⁴ in n, well inside the qualitative fidelity target (ADR 0003).
 
@@ -64,8 +72,9 @@ The **Material Library** holds named transparent Materials with Sellmeier coeffi
 
 - **Periodic** is set per axis (x and/or y). Both Edges of a periodic axis connect to each other.
 - On a non-periodic axis, each Edge is **reflective** (u = 0 on the outermost row of cells) or **absorbing**.
-- An absorbing Edge gets a **Sponge Layer** outside the visible Scene: a damping profile σ(d) = σ_max (d / W)², where d is depth into the layer and the default width W is 4 vacuum Design Wavelengths. σ_max is tuned once in M1 to meet the reflection criterion in §7. Material values at the Edge are copied outward into the layer, so an element touching the Edge doesn't end abruptly in vacuum.
+- An absorbing Edge gets a **Sponge Layer** outside the visible Scene: a damping profile σ(d) = σ_max (d / W)², where d is the distance from the cell centre to the visible Scene (in a corner, d² is the sum of the squared depths along x and y) and the width W is 4 vacuum Design Wavelengths, rounded up to whole cells. σ_max is tuned once in M1 to meet the reflection criterion in §7. Material values at the Edge are copied outward into the layer, so an element touching the Edge doesn't end abruptly in vacuum.
 - The Sponge Layer is hidden in the views and counts toward the memory estimate.
+- **Grid edges:** the outermost row of cells on every non-periodic axis is reflective: at a reflective Edge it is the Edge itself, and at an absorbing Edge it is the outer end of the Sponge Layer. These rows are part of the reflective mask, so the solver can wrap every neighbour index periodically and needs no boundary branches. A reflective Edge row continues into a neighbouring Sponge Layer, because Edge values are copied outward like Material values.
 
 ### 3.5 Sources
 
@@ -104,7 +113,7 @@ gui (PySide6 + pyqtgraph)          M1: minimal viewer   M2+: full editor
 app services                        Precompute, playback clock, estimates, command layer (M2)
   │
   ├── model   (pure Python)         Project / Scene / elements / Material Library, JSON I/O
-  ├── raster  (pure Python+NumPy)   Scene → grid fields (c² coefficient, reflective mask, σ)
+  ├── raster  (pure Python+NumPy)   Scene → grid fields (c²/c₀² = 1/n², reflective mask, σ)
   └── solver  (interface)           ← TaichiSolver implements it; no Qt, no Scene knowledge
 ```
 
