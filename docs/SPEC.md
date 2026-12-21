@@ -55,6 +55,8 @@ Rasterization details:
 - The cell's 1/n² is the mean over its samples that are not reflective. Vacuum and absorbing samples count as n = 1, so an absorbing Material is vacuum with damping. A reflective cell gets 1/n² = 0 and σ = 0.
 - Optical Elements are clipped at the visible Scene, also on a periodic axis: they don't wrap around to the opposite Edge.
 
+**Absorption length.** The interface shows an absorbing Material's strength as its absorption length L_a, the distance over which the amplitude of a wave at the Design Wavelength λ falls to 1/e. The stored value stays σ. In the continuous equation the absorbing Material has the complex index √(1 + iσ/ω), whose imaginary part is κ = λ / (2π L_a), so the conversion is exact both ways: σ = 2ωκ √(1 + κ²). The default is L_a = λ (σ = 0.32 ω): a block 5 λ thick then passes 0.7% of the amplitude, and its sharp surface reflects 8% at normal incidence. A shorter length absorbs in less space but reflects more (22% at σ = ω).
+
 The space outside all Optical Elements is vacuum (n = 1). When Optical Elements overlap, the one **lower in the Project tree** wins. Overlaps are allowed (cemented doublets, cutting holes with an "air" element), but the Scene marks each overlap with a warning icon. Two elements overlap when at least one sample lies inside both. Every such pair is reported, even where a third element covers both.
 
 The **Material Library** holds named transparent Materials with Sellmeier coefficients (initially N-BK7, N-SF11, fused silica, CaF₂) and a "Custom n" entry. Custom n must be at least 1: a smaller n makes waves faster than in vacuum, and the automatic time step (§3.3) is only stable up to the vacuum speed of light. Until M4, n is evaluated only at the Design Wavelength. The coefficients must come from a cited primary source (manufacturer datasheet or the original measurement paper), recorded next to the data together with the formula's valid wavelength range. A Scene whose Design Wavelength lies outside the range of a Material Library entry it uses is invalid, because a Sellmeier formula outside its range can give nonsense or pass through a pole. The sources give n relative to air at the wavelength in air. Wave Dojo evaluates the formula at the Design Wavelength without converting: the ambient n = 1 plays the part of air, so a Lens bends light as it does in air. The difference from absolute indices at vacuum wavelengths is at most about 5·10⁻⁴ in n, well inside the qualitative fidelity target (ADR 0003).
@@ -131,7 +133,7 @@ Updating every second step saves 8 of the step kernel's 28 bytes per cell-update
 ```
 gui (PySide6 + pyqtgraph)          M1: minimal viewer   M2+: full editor
   │
-app services                        Precompute, playback clock, estimates, command layer (M2)
+app services                        Precompute, playback clock, estimates, document and undo (M2)
   │
   ├── model   (pure Python)         Project / Scene / elements / Material Library, JSON I/O
   ├── raster  (Python+NumPy+Numba)  Scene → grid fields (c²/c₀² = 1/n², reflective mask, σ)
@@ -139,13 +141,14 @@ app services                        Precompute, playback clock, estimates, comma
 ```
 
 - **The model knows nothing about Taichi or Qt.** It can be tested on its own.
+- **The app services know nothing about Qt.** That includes the open document with its undo history ([ADR 0006](adr/0006-undo-by-keeping-whole-projects.md)), the edit operations and the defaults of new items, so all editing can be tested without a window. The gui turns mouse and keyboard input into calls to them.
 - **CPU hot paths use Numba** where a profile shows they need it, and keep a NumPy reference implementation for tests. Taichi stays the only GPU runtime ([ADR 0004](adr/0004-numba-for-cpu-hot-paths.md)).
 - **The solver interface** ([ADR 0001](adr/0001-pyside6-pyqtgraph-gui-with-headless-taichi-solver.md)) takes rasterized fields plus Source descriptions and provides:
   - allocate and load the medium
   - load the Sources (model Source descriptions plus the Design Wavelength), rasterized and normalized by the solver package
   - set and get state (Checkpoint). Setting a state with u ≠ 0 in a reflective cell is an error.
   - step n times
-  - `render(view rectangle, output size, field or intensity, colormap, range)`, returning an RGBA uint8 image the size of the screen view. The view rectangle is in Scene coordinates and the colormap is a lookup table, so the solver knows nothing of Qt. Image rows run upward like the Scene's y axis (row 0 at the bottom). Pixels outside the visible Scene are transparent, which keeps the Sponge Layer hidden. Each pixel averages s × s bilinear samples, with s = cells per pixel rounded up and at most 4, so a zoomed-out view averages unresolved fringes instead of aliasing them. Values are scaled linearly from the range and clamped.
+  - `render(view rectangle, output size, field or intensity, colormap, range)`, returning an RGBA uint8 image the size of the screen view. The view rectangle is in Scene coordinates and the colormap is a lookup table, so the solver knows nothing of Qt. Image rows run upward like the Scene's y axis (row 0 at the bottom). Pixels outside the visible Scene are transparent, which keeps the Sponge Layer hidden. Each pixel averages s × s bilinear samples, with s = cells per pixel rounded up and at most 4, so a zoomed-out view averages unresolved fringes instead of aliasing them. Values are scaled linearly from the range and clamped. For the auto scale (M2, §6) the range may instead be automatic: the largest |u| or I among the image's own pixels, which is returned with the image. Only the display uses it, so it doesn't touch the determinism of the time step.
   - `sample_line(start, end, sample_count, field or intensity)` for Probes: points in Scene coordinates, interpolated bilinearly between cell centres. Between the outermost cell centres and the grid edge, the nearest centre's value is used. Points outside the grid are an error.
 
   It must stay small enough to reimplement with CuPy or Warp.
@@ -160,7 +163,15 @@ app services                        Precompute, playback clock, estimates, comma
 - **Cancelling** takes effect after the current chunk of steps (well under 0.2 s). A cancelled Precompute keeps the Checkpoints it saved, and seeking works up to its last step. Rasterizing and compiling kernels cannot be interrupted.
 - **Seek to step m:** load the nearest Checkpoint at or before m, then step forward. If the solver already sits between that Checkpoint and m (as in playback), it steps on from there instead. The result is the same, bit for bit.
 - **Playback:** the shown step follows wall-clock time: step = start step + speed × steps per Period × elapsed seconds, where speed is in Periods per second of wall-clock time (0.25–20, default 5). At the target of 60 Frames per second this is speed × steps per Period / 60 steps per Frame on average, and the speed holds exactly even when Frames are dropped. (A fixed, rounded number of steps per Frame would play 30% slow at the default speed with 17.2 steps per Period at 10 cells per wavelength, and not at all at 0.25 Periods per second.) Playback stops at the last step. Play from there starts again at step 0.
-- **Automatic Precompute** (M2): starts 0.5 s after the last edit, can be cancelled, and a new edit cancels a running one. While it runs, playback is disabled and the views show the last Frames greyed out. A toggle switches to a manual **Precompute** button.
+- **What a Precompute depends on:** the Scene without its Probes and names, the simulated duration and the Checkpoint budget. Any other change (names, Probes, display) leaves the Precompute valid.
+- **Automatic Precompute** (M2): starts 0.5 s after the last edit that changes what it depends on. A new edit cancels a running one. A toggle switches to a manual **Precompute** button.
+  - **Outdated Frames** are greyed out, and playback is disabled, from the moment of the edit until the new Precompute has finished, also in manual mode: old waves around a moved Lens would be a false picture. If undo returns to exactly what the kept Checkpoints were computed from, they count again, without a new Precompute.
+  - **The moment is kept.** After an edit the views show the same simulated time as before (or the end, if the new run is shorter), playing or paused as before. Only New and Open start at t = 0 and play.
+  - **Cancelling by hand** leaves the part already computed playable, up to its last step, and the status bar says so.
+  - **Without a Source** nothing is Precomputed. The views show the Scene with a hint to drag in a Source.
+- **Limits** (M2), from the estimates of §4.2:
+  - A Scene that needs more GPU memory than is free is not Precomputed. The interface says how much it needs and how much there is. Editing goes on as usual.
+  - Above an estimated 10 s, the automatic Precompute does not start by itself. The status bar shows the estimated time, and the user presses **Precompute**.
 
 ### 4.2 Estimates shown before a Precompute
 
@@ -182,15 +193,16 @@ Project
 │   ├── cell_size dx                        [m]
 │   ├── design_wavelength                   [m]   vacuum
 │   ├── edges: periodic_x, periodic_y; left/right/bottom/top ∈ {reflective, absorbing}
-│   ├── optical_elements  (ordered = tree order; later wins in overlaps)
+│   ├── optical_elements  (ordered = tree order; later wins in overlaps; each with an optional name)
 │   │     ├── Lens:          pose, R1, R2 [m, ±∞ allowed], centre_thickness [m], clear_aperture [m], material
 │   │     ├── Curved Mirror: pose, R [m], clear_aperture [m], thickness [m], material (reflective)
 │   │     ├── Basic Shape:   pose, rectangle | circle | ellipse | polygon (local vertices), material
 │   │     └── Optical Axis:  pose, [ (gap [m], element), … ]
-│   ├── sources: pose, amplitude, shape (+ parameters), time signal (+ parameters), start time
-│   └── probes:  pose, length [m]
+│   ├── sources: name, pose, amplitude, shape (+ parameters), time signal (+ parameters), start time
+│   └── probes:  name, pose, length [m]
 ├── simulation: duration [s], checkpoint_budget [bytes], auto_precompute (bool)
-└── display:    field/intensity colormap, gain, scale mode (fixed | auto), playback speed, visible views
+└── display:    field/intensity colormap, gain, scale mode (fixed | auto),
+                intensity_gain and intensity_scale_mode (null = linked), playback speed, visible views
 ```
 
 Geometry conventions:
@@ -207,28 +219,53 @@ File encoding:
 - Strict JSON. An infinite radius or focus distance is stored as `null`. Choices between kinds (element, geometry, Material, Source shape, time signal) are objects with a `"type"` key.
 - Time signal parameters (ramp time, envelope width) and the start time are stored in s like everything else. The defaults of 3 and 2 Periods are converted when a Source is created, so changing the Design Wavelength later does not rescale them.
 - `checkpoint_budget` may be `null`, meaning the default of 25% of the system RAM of the machine running the Precompute.
-
-A new Project (File → New, M2) has a Scene **three times as wide as it is high**, which suits optical setups laid out along x and the two views stacked above each other. Its size is decided when M2 is planned.
 - Loading is strict: unknown keys, missing required keys, wrong types and invalid values are rejected with a message naming the place in the file. Keys with a default may be omitted.
+- **Names** (M2) are optional text, not necessarily unique, and may be empty. They only label an entry in the Project tree. An attached element has its own name.
+- **Linked display settings** (M2): `intensity_gain` and `intensity_scale_mode` are either both `null`, and the Intensity view uses `gain` and `scale_mode`, or both set, and `gain` and `scale_mode` belong to the Field view alone (§6).
+- These keys all have defaults, so `format_version` stays 1 and files from M1 still load.
+
+**A new Project** (File → New, M2):
+
+- **Scene:** no Optical Elements, Sources or Probes, all Edges absorbing, Design Wavelength 550 nm, 10 cells per wavelength (ADR 0005). It is exactly **three times as wide as it is high**, which suits optical setups laid out along x and the two views stacked above each other.
+- **Size:** one cell per screen pixel in a fullscreen window with the default panels, so it depends on the screen, not on the current window size. The height is (plot width in device pixels) / 30 wavelengths, rounded to a whole number and kept within 34–133, and the width is three times that. A plot 1800 pixels wide gives 180 × 60 λ = 99 × 33 µm, 1800 × 600 cells. This is only a starting value: a saved Project opens the same on every computer.
+- **Duration:** 1.5 times the time light takes to cross the Scene's width (270 Periods for 180 λ).
+- **Playback speed:** 10 Periods/s. (The default for a file that doesn't state it stays 5.)
 
 ## 6. User interface (M2 onward)
 
+The milestone that brings each part is in `docs/PLAN.md`.
+
 Dark theme throughout: the window background, panels, menus, dialogs and controls, not only the plots. (The M1 viewer darkens only the plots.)
 
-**Menu bar.** File: New, Open, Save, Save As, Quit. Edit: Undo, Redo. View: show or hide each panel and view.
+**Menu bar.**
+- **File:** New, Open, Open Recent (the last 8 files), Save, Save As, Quit. New, Open and Quit first ask "Save changes?" when the Scene or the Simulation settings differ from the saved file. Starting the application without a file opens a new Project.
+- **Edit:** Undo, Redo, Duplicate, Delete.
+- **View:** show or hide each panel and view, fit the Scene, show or hide the Scene overlays, fullscreen (F11).
+- **Recovery copy:** after every edit the Project is also written to the user's local application folder. A normal exit removes the copy. If one is left over from a crash, the next start offers to open it. (A crash in the GPU driver ends the whole process.)
+
+**Layout.** Three sections: the Project tree above the Properties panel on the left, the views and the transport in the middle, the Builder on the right.
+- The Project tree, the Properties panel and the Builder are Qt dock widgets. Every border between them, and between the two views, can be dragged. Each can be closed on its own and moved between left and right, but not floated as a separate window. The others take over the space of a closed one, and the View menu brings it back.
+- When the left and right sections are both closed, the middle section fills the window.
+- The layout is remembered per computer, not in the Project file. Which views are visible is part of the Project (§5).
 
 **Left section.**
-- **Project tree.** The root is the Project. Its fixed children are Scene, Simulation and Display. The groups Sources, Optical Elements (including Optical Axes and their attached elements) and Probes appear once they have entries.
-- **Properties panel**, below the tree, edits the selected node. It shows the derived values and warnings from §3.3 and §4.2.
+- **Project tree.** The root is the Project. Its fixed children are Scene, Simulation and Display. The groups Sources, Optical Elements (including Optical Axes and their attached elements) and Probes appear once they have entries. Entries can be renamed, duplicated, deleted, and moved up or down (context menu, Ctrl+Up/Down), which decides who wins in an overlap (§3.2).
+- **Properties panel** edits every property of the selected node and shows the derived values and warnings from §3.3 and §4.2.
+  - Lengths are in µm, times in Periods (fs in brackets), angles in degrees, and an absorbing Material has its absorption length (§3.2).
+  - The Scene's resolution is entered in cells per vacuum wavelength and stored as the cell size. Changing the Design Wavelength keeps the cells per wavelength, so the cell size follows. All other lengths and times stay as they are.
+  - **Invalid values.** The typed values are a draft. While their combination is invalid (for example a clear aperture wider than twice a radius), the fields are marked red with the reason, and the Scene keeps its last valid state. Once the combination is valid, it is applied as one edit. Selecting another node drops an invalid draft.
 
 **Middle section.**
-- **Views.** The Field view is on top and the Intensity view below. Each has a close button (×), and when one is closed the other fills the space. When the left and right sections are both closed, the middle section fills the window.
+- **Views.** The Field view is on top and the Intensity view below. Each has a header strip with its title, display controls, colour bar and close button (×). When one is closed the other fills the space. The last visible view can't be closed.
 - **Probe strip** below the views. For each Probe it shows u and intensity along its line at the current moment, coloured to match the Probe drawn in the views.
 - **Transport:** play/pause, restart from the beginning, a time slider in Periods (fs in brackets), and a speed control. **Clicking anywhere on the time slider jumps straight to that moment**, while playing or paused: playing continues from there, paused stays paused. Dragging the handle scrubs. (The M1 viewer's slider only moves by a page step on a click, Qt's default.)
-- **Display controls** for each view: colormap dropdown, Gain, and scale mode.
-  - Field view: wildfire (default), Red-Black-Blue, Red-White-Blue. The wildfire anchors come from slanCM and are already sampled in `reference/wave_taichi.py`. The original slanCM data is in `C:\Users\basil\Documents\MATLAB\Colormaps\slanCM`.
+- **Display controls** for each view: colormap dropdown, Gain, scale mode, and the toggle that links the two views.
+  - Field view: wildfire (default), Red-Black-Blue, Red-White-Blue. In the last two, crests are red and troughs blue. The wildfire anchors come from slanCM and are already sampled in `reference/wave_taichi.py`. The original slanCM data is in `C:\Users\basil\Documents\MATLAB\Colormaps\slanCM`.
   - Intensity view: magma (default), jet, viridis, inferno, plasma. Magma is the default because its brightness rises evenly; jet's uneven brightness bands can create fringes that aren't in the data.
-- **Fixed scale** (default): the Field view spans ±A_max / Gain and the Intensity view spans [0, A_max² / Gain], where A_max is the largest Source amplitude. The optional auto mode scales each Frame to its own maximum.
+- **Gain** multiplies the amplitude. With A_max the largest Source amplitude, the **fixed scale** (default) spans ±A_max / Gain in the Field view and [0, A_max² / Gain²] in the Intensity view. The square makes a wave equally visible in both views at any Gain, because intensity goes with the amplitude squared.
+- **Auto scale** sets the range from each Frame's own maximum over the part of the Scene shown in that view: ±max|u| / Gain and [0, max I / Gain²]. Where everything shown is 0, it falls back to the fixed scale. It hides that a wave fades, so it is not the default.
+- **Linked Gain and scale mode.** By default both views share one Gain and one scale mode. The toggle unlinks them, and each view then has its own. Under auto scale each view always uses its own maximum.
+- **Colour bar:** a small horizontal bar in each view's header with the range now shown, in units of A_max (Field view) and A_max² (Intensity view).
 - **Zoom** with the mouse wheel, centred on the cursor. The two views are linked: zooming or panning one does the same to the other.
 
 **Right section: the Builder**, with three groups whose items are dragged onto a view:
@@ -236,14 +273,43 @@ Dark theme throughout: the window background, panels, menus, dialogs and control
 2. **Sources:** Point Source, Line Source, Gaussian Beam.
 3. **Probes.**
 
-**Scene overlays.**
-- Edges: reflective white, absorbing violet, periodic yellow.
-- Optical Element outlines: reflective white, absorbing violet, transparent light grey.
-- Overlaps get a warning icon.
+An item's outline follows the cursor at its real size. Dropping adds and selects it. The defaults follow the Scene height H and are rounded to the tidy step (see *Editing*):
+
+| Item | Default |
+|---|---|
+| Lens presets | clear aperture 0.6 H, thin-lens focal length ±H from f = 1 / ((n − 1)(1/R₁ − 1/R₂)), which puts the numerical aperture near 0.3. Meniscus: R₁ = 0.4 H. The thinnest place (rim or centre) is 2 λ thick |
+| Curved Mirrors | clear aperture 0.6 H, focal length H (radius 2 H), 2 λ thick |
+| Rectangle, circle, ellipse, polygon | rectangle 0.2 × 0.6 H, circle of radius 0.15 H, ellipse with semi-axes 0.1 and 0.2 H, equilateral triangle (a prism) with side 0.5 H |
+| Line Source, Gaussian Beam | length 0.6 H, or waist 0.1 H and collimated |
+| Material | N-BK7, or Custom n = 1.5 if the Design Wavelength is outside its valid range. Curved Mirrors are reflective |
+| All Sources | Continuous Wave with the default ramp, amplitude 1, emitting toward +x, starting at t = 0 |
+
+A new item is named after its type with the lowest free number ("Lens 1").
+
+**Scene overlays**, drawn over the waves in both views. Every line has a thin dark halo, so it stays visible on any colormap (white outlines would vanish on Red-White-Blue).
+
+| What | Drawn as |
+|---|---|
+| Edges | reflective white, absorbing violet, periodic yellow |
+| Optical Element outlines | reflective white, absorbing violet, transparent light grey |
+| Sources | cyan: a dot (Point Source), a line (Line Source), a line with an arrow in the emitting direction +x (Gaussian Beam) |
+| Probes | orange line |
+| Optical Axis | thin dashed grey line |
+| Selected node | thicker outline and its handles |
+| Overlaps | a warning icon |
+
+**Mouse and keyboard**, the same in both views:
+- A click selects the topmost node. A click on empty space or Esc deselects. One node is selected at a time, and the views, the Project tree and the Properties panel share the selection.
+- Dragging the selected node moves it. Dragging anywhere else pans, so panning never moves an element by accident. Middle-drag always pans. Esc during a drag cancels it.
+- A round handle rotates the selected node about its Pose's position.
+- Shift keeps a move horizontal or vertical, and a rotation at multiples of 15°.
+- Delete deletes, Ctrl+D duplicates, and the arrow keys move the selected node by one tidy step.
+- While dragging, only the outline moves. The edit happens on release.
 
 **Editing.**
-- Every Scene change goes through a command layer (`QUndoStack`), which provides undo and redo.
-- Elements can snap to the grid and to other elements.
+- **Undo and redo** cover the Scene and the Simulation settings ([ADR 0006](adr/0006-undo-by-keeping-whole-projects.md)). Display settings are saved with the Project, but they are not undone and don't ask "Save changes?". Undo also restores the selection. Repeated arrow-key moves of the same node count as one edit.
+- **Tidy step:** dragged positions are rounded to the tidy step, the number 1, 2 or 5 × 10ⁿ nearest to λ/5 (0.1 µm at 550 nm), and dragged rotations to 1°. Alt switches rounding off. Typed values are never rounded.
+- **Snapping:** the Scene's horizontal centre line attracts a node dragged or dropped within a few pixels of it, and shows as a guide line. Alt switches this off too. Snapping to the grid and to other elements follows in M3.
 - Elements on an Optical Axis are moved by changing their Gap, not their Pose.
 
 ## 7. Validation
@@ -262,7 +328,7 @@ These automated tests must pass before M1 is complete. Scenes are built in code,
 ## 8. Performance targets (RTX 2070 SUPER, 8 GB VRAM, 16 GB RAM)
 
 - **Solver:** at least 12 G cell-updates/s at 2048² and at 4096² with the full medium. The step kernel is bound by memory bandwidth, so its speed follows the bytes it moves per cell-update: 16 for u^n, u^(n−1), C and u^(n+1), plus 8 for the Intensity on every second step (§3.6), plus 4 for the damping field in Scenes with an absorbing Material (§3.4). Measured (WP1.16), the same from 2048² to 4416²: 19.5 G/s without an absorbing Material (20 bytes on average), 16.3 G/s with one (24 bytes), and 32 G/s for the bare 5-point stencil (12 bytes). Each is about 390 GB/s, 87% of the memory's 448 GB/s. The neighbour and reflectivity reads of the fourth-order stencil come from the cache (WP1.15). **That needs enough blocks per launch:** with Taichi's default limit of 1280 blocks, threads jump across large grids and the neighbour rows are read from memory again, which cost 11% at 2048² and 43% at 4096². `initialize_taichi` raises the limit to 32,768 (WP1.16).
-- **Playback:** 60 Frames per second at 2048² and default speed. 4096² is the stretch goal.
+- **Playback:** 60 Frames per second at 2048² and default speed, with the Scene overlays shown. 4096² is the stretch goal.
 - **Rasterization:** under 0.2 s at 2048² and under 1 s at 4096² for any Scene, warm (WP1.11). The first call in a process takes about 0.5 s more (importing Numba, loading its cached kernel), which the worker does when it starts.
 - **Seeking:** under 0.5 s with the default Checkpoint budget.
 
@@ -274,4 +340,4 @@ Decide these when they become relevant, not before:
 - **Sponge Layer at grazing incidence.** With W = 4λ the reflection is 5% at 70° and 33% at 80° (§3.4). A wider layer helps most: W = 6λ with σ_max = 0.75ω reflects 0.3% at 70° and 21% at 80° (WP1.15), for 50% more padding cells. A PML would remove the problem but is a deliberate omission (ADR 0003). Decided 2026-12-21: keep W = 4λ for now. Revisit if reflections from Edges are visible in practice.
 - **Absorbing Optical Elements.** A sharp jump in σ partly reflects waves. Consider an optional internal ramp if this looks wrong.
 - **Lateral offset (decenter) on an Optical Axis.** Currently not supported. Every attached element sits exactly on the axis.
-- **slanCM licence.** Check before publishing the code, and credit the source.
+- **slanCM licence.** Check before publishing the code, and credit the source. slanCM only collects colormaps: its own header lists wildfire under CMasher and scicomap, so the licence to check is that of the original.

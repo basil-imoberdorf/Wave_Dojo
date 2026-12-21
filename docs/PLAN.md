@@ -35,7 +35,7 @@ Goal: a Project file can be loaded, Precomputed and played back in a minimal win
 | WP1.15 Fourth-order Laplacian | done | 3.1–3.8× faster example Precomputes, V3 twice as accurate |
 | WP1.16 Study: throughput at 4096² | done | 19.6 instead of 11.1 G/s at 4096², two start settings for Taichi. Precompute estimates within 6% from 1024² to 4096² |
 
-**M1 done 2026-12-22.** The plano-convex example at 2048² (20 cells/λ, now `examples/plano_convex_lens_2048.json`) plays back well (checked by the user). Feedback for M2: the time slider must jump to where it's clicked, the dark theme must cover the whole window, and a new Scene should be three times as wide as high (SPEC §5, §6).
+**M1 done 2026-12-22.** The plano-convex example at 2048² (20 cells/λ, now `examples/plano_convex_lens_2048.json`) plays back well (checked by the user).
 
 ### Carried forward from M1
 
@@ -51,11 +51,6 @@ What later packages must know, with the package whose notes in `docs/plan/M1.md`
 - `worker.start_precompute` cancels a running Precompute, so a new edit needs no extra code. `PrecomputeResult.overlaps` carries the overlap warnings. `estimate_precompute(project, load_calibration(path, backend))` works without the worker, for the Properties panel.
 - `ViewerWindow` is a `QMainWindow` with a vertical `QSplitter` of the two views above a transport row. After a Precompute: `pipeline.reset()` and a new `PlaybackClock` (`_on_precompute_finished`). The viewer requests no Frames during a Precompute, which is where greying out the old Frames fits. A hidden view costs nothing (`view_request` returns None).
 - The `progress` callback runs on the worker thread: marshal it to Qt with a signal.
-
-**Decisions left open for M2**
-- One Gain for both views (`DisplaySettings.gain`) or one per view, as SPEC §6 lists it (WP1.10).
-- The minimal viewer shows only wildfire, magma and the fixed scale (WP1.10). Linked zoom centred on the cursor is already in.
-- The size of a new Scene (it is three times as wide as high, SPEC §5).
 
 **For the in-app help and M3** (WP1.6, WP1.7, WP1.9)
 - A focused Gaussian Beam peaks short of its focus distance, and the lensmaker's f overstates where a Lens focuses (3.8% at NA 0.25, 6.6% at NA 0.33, from physics alone). Show the expected peak, not d or f.
@@ -73,25 +68,195 @@ What later packages must know, with the package whose notes in `docs/plan/M1.md`
 
 ---
 
-## M2: Editor (outline)
+## M2: Editor
 
-- Full window layout: menu bar, the three sections, closable views that hand their space to the remaining one, dark theme for the whole window, not only the plots (SPEC §6).
-- Time slider: a click jumps straight to that moment, while playing or paused (SPEC §6).
-- Project tree and Properties panel, with derived values and warnings. The Scene's resolution is set there in cells per wavelength (stored as the cell size, SPEC §5), defaulting to 10 (ADR 0005).
-- Builder palette with drag-and-drop onto the views.
-- Command layer and undo/redo, which fills the Edit menu.
-- File menu: New, Open, Save, Save As. A new Scene is three times as wide as high (SPEC §5).
-- Automatic Precompute: 0.5 s delay, cancellable, old Frames greyed out while it runs, manual toggle.
-- All colormaps, scale mode, and linked zoom centred on the cursor.
-- Scene overlays: Edge and element outline colours.
+Goal: build a complete optical setup from scratch in the window, change it, and see the waves follow, without touching a Project file or a script. Planned with the user on 2026-12-22. **What was decided is in SPEC §3.2 (absorption length), §4.1 (automatic Precompute), §5 (names, linked display settings, new Project) and §6 (the whole interface), and in [ADR 0006](adr/0006-undo-by-keeping-whole-projects.md).** The packages point there and don't repeat it.
+
+The packages build on each other: do them in order, one at a time.
+
+| Package | Status | Depends on |
+|---|---|---|
+| WP2.1 Editor core | open | M1 |
+| WP2.2 Window and files | open | WP2.1 |
+| WP2.3 Display controls | open | WP2.2 |
+| WP2.4 Automatic Precompute | open | WP2.2 |
+| WP2.5 Project tree and Properties panel | open | WP2.4 |
+| WP2.6 Scene overlays and selection | open | WP2.5 |
+| WP2.7 Mouse editing | open | WP2.6 |
+| WP2.8 Builder | open | WP2.7 |
+| WP2.9 Acceptance and polish | open | all |
+
+**For every M2 package**
+- Behaviour goes into Qt-free classes in `app/` where it can (SPEC §4), and the widgets stay thin. Those classes get ordinary tests.
+- Widget tests run offscreen without a worker, as in `tests/test_gui_viewer.py`. Whatever needs the worker extends `tests/gui_scenarios.py`, which runs in a fresh process. No test may leave a `Traceback` in stderr.
+- After every package the application starts, opens all examples and plays them. The user tries it by hand after WP2.5 and WP2.9.
+
+### WP2.1: Editor core
+- [ ] **Status**
+- **Depends on:** M1. Pure Python: no Qt, no Taichi, no GPU.
+- **Deliverables:**
+  1. **Model and file** (SPEC §5): an optional `name` on every Optical Element, Optical Axis, Source and Probe; `intensity_gain` and `intensity_scale_mode` in `DisplaySettings`, both `None` or both set. `format_version` stays 1.
+  2. **Document** in `app/`: the open Project, its undo history (ADR 0006), the selection, the saved state for "Save changes?", and a way for listeners to hear about changes. A change of the Display settings doesn't enter the history, and undo keeps the current ones. Consecutive arrow-key moves of the same node merge into one Edit.
+  3. **Edit operations** as functions from Project to Project: replace, add, delete, duplicate, rename, move up or down. Nodes are addressed by their path in the Project tree, including elements attached to an Optical Axis. Every operation returns the path to select afterwards.
+  4. **Defaults** (SPEC §5, §6): a new Project for a given plot width in pixels, and every Builder item for a given Scene. New items get the lowest free number in their name.
+  5. **Helpers:** absorption length ↔ σ (SPEC §3.2), the tidy step, and `simulation_inputs(project)`, which is what a Precompute depends on (SPEC §4.1) and can be compared.
+  6. Changing the Design Wavelength keeps the cells per wavelength.
+- **Acceptance:**
+  - All files in `examples/` load unchanged, and saving and loading keeps the new keys. One of the two `intensity_…` keys without the other is rejected with a clear message.
+  - Property-style test: after any random sequence of edits, undoing all of them gives a Project equal to the first, and redoing all of them one equal to the last.
+  - Undo after a Gain change keeps the Gain. Undoing back to the saved state clears "Save changes?".
+  - 1800 px gives 99 × 33 µm and 1800 × 600 cells. Tiny and huge widths stay within the limits, always exactly 3:1.
+  - Every Builder item is valid in Scenes from 34 to 133 λ high, and at a Design Wavelength outside N-BK7's range. Lens presets have a thin-lens focal length within 5% of ±H after rounding.
+  - Absorption length → σ → absorption length agrees to rounding, and 1 λ gives σ = 0.322 ω.
+  - Dimensional check of all new conversions, noted in the handoff.
+
+### WP2.2: Window and files
+- [ ] **Status**
+- **Depends on:** WP2.1
+- **Deliverables:**
+  1. **`EditorWindow`** replaces `ViewerWindow`, around the document of WP2.1. Move the existing playback and Frame loop into parts of their own instead of growing the 440-line class: this is the last cheap moment for it.
+  2. **Layout** (SPEC §6): dock widgets for the Project tree, Properties and Builder (empty placeholders for now), closable and movable but not floating; the two views in a splitter in the middle. The View menu, F11, the remembered layout. The default panel widths leave plots 1800 px wide on a fullscreen 2560 × 1440 screen.
+  3. **Dark theme for the whole window**, title bar and dialogs included. Try Qt's own first: the Fusion style with `QStyleHints.setColorScheme(Dark)`, which PySide6 6.12 has. No theme package.
+  4. **Time slider** that jumps to where it is clicked.
+  5. **File menu** with Open Recent, "Save changes?" and the recovery copy, and Edit → Undo and Redo. Starting without a file opens a new Project.
+- **Watch out:**
+  - Until WP2.4, opening a Project Precomputes it as today, and a Project without Sources isn't Precomputed at all.
+  - The plot width of a new Project is in device pixels. The user's screen has 100% scaling, others don't.
+  - Two running copies of the application must not offer each other's recovery copy as a crash.
+  - Space must not play or pause while a text field has the focus.
+- **Acceptance:**
+  - A click at 25%, 50% and 75% of the slider shows that moment within one step's rounding, playing or paused, and keeps that state.
+  - Closing any panel or view hands its space to the others, and the View menu brings it back. The last visible view can't be closed.
+  - New → Save As → Open gives an equal Project. Cancel in "Save changes?" loses nothing. A file that can't be read shows the message and keeps the open Project.
+  - A process killed after an edit leaves a recovery copy equal to the edited Project, and a normal exit leaves none.
+  - F11 on 2560 × 1440 with the default panels gives plots of 1800 px (± 20).
+  - `tests/gui_scenarios.py` still passes: 60 Frames per second at 2048², scrubs under 0.5 s.
+
+### WP2.3: Display controls
+- [ ] **Status**
+- **Depends on:** WP2.2
+- **Deliverables:**
+  1. **Header strip** for each view (SPEC §6): title, colormap, Gain, scale mode, link toggle, colour bar, ×. The Gain slider leaves the transport row. The header must still work in a view 600 px wide.
+  2. **Colormaps:** Red-Black-Blue, Red-White-Blue, jet, viridis, inferno, plasma, with their source and licence in `colormaps.py`. pyqtgraph ships viridis, inferno and plasma under CC0. Jet is piecewise linear and can be computed.
+  3. **Gain** as an amplitude multiplier, [0, A²/Gain²] in the Intensity view, linked or not. Unlinking starts from the shared value, and linking again takes the Field view's.
+  4. **Auto scale:** an automatic range in `Solver.render`, returned with the image, also in `render_reference` (SPEC §4).
+- **Watch out:**
+  - Each scalar kernel argument costs about 12 µs per launch (WP1.12). A maximum over the image is a reduction, which is fine for the display but not in the time step (ADR 0002).
+  - The Intensity view of `examples/double_slit.json` (Gain 4) gets 4 times brighter. Check that it still looks right, otherwise change its Gain in `make_examples.py`.
+- **Acceptance:**
+  - A steady plane wave of amplitude A/10 at Gain 10 fills the Field view's range and reaches half of the Intensity view's (its mean intensity is a²/2), within 5%.
+  - Auto scale: the GPU returns the same range as `render_reference` to float32 rounding, and the brightest pixel shown maps to the end of the colormap at Gain 1. A Frame that is 0 everywhere shows the fixed scale and raises no error.
+  - The Field view's three colormaps show u = 0 in their exact centre colour. In both red-and-blue maps crests are red.
+  - The colour bar shows the range of the Frame on screen, not of the next one.
+  - Display settings, linked and unlinked, survive saving and loading.
+  - 60 Frames per second at 2048² with auto scale in both views.
+
+### WP2.4: Automatic Precompute
+- [ ] **Status**
+- **Depends on:** WP2.2
+- **Deliverables:** everything in SPEC §4.1 under *What a Precompute depends on*, *Automatic Precompute* and *Limits*:
+  1. A Qt-free controller in `app/` that decides, from document changes, results and the time, when to start, cancel, wait or refuse. Test it with a fake clock and a fake worker.
+  2. Greyed-out Frames, also in manual mode, and their return when undo reaches the state the Checkpoints belong to.
+  3. The kept moment, as simulated time in s. Δt changes with the cell size, so the step number changes too.
+  4. A Cancel button next to the progress bar, a Precompute button and the automatic toggle.
+  5. The free GPU memory, for the first limit. Find a way that doesn't stall the GUI and doesn't depend on Taichi's internals (candidates: `nvidia-smi`, or `cuMemGetInfo` from `nvcuda.dll` on the worker thread). Add the memory Taichi takes at its start (SPEC §4.2) if it isn't allocated yet, and count the solver's present fields as free, since a new grid replaces them.
+- **Watch out:**
+  - `Simulation.precompute` drops the old Checkpoints when it starts. Undo can only bring the old Frames back before that.
+  - The result of a cancelled Precompute can arrive after the next one has been requested: compare the job, not only `completed`.
+  - The 10 s limit needs the calibration. On a new machine, measure it first (`worker.calibrate(force=False)`, about 7 s) and say so in the status bar.
+  - Another grid shape compiles kernels: about 1 s, with a GUI stall of up to 0.3 s. A change that keeps the shape costs neither.
+- **Acceptance:**
+  - Ten edits 0.1 s apart start one Precompute, 0.5 s after the last. An edit during a Precompute cancels it, and the next one starts.
+  - Renaming, changing a Probe or the Gain starts none and greys out nothing.
+  - No Frame of an old Scene is ever shown ungreyed beside the outline or properties of a new one (checked in the scenario by comparing each Frame's Project with the document's).
+  - After an edit at t = 100 Periods the views show t = 100 Periods again, to within one step, in the same play or pause state, also when the cell size changed.
+  - Cancelled by hand halfway, the first half plays, and the slider ends there.
+  - A Scene of 99 × 33 µm at 200 cells per wavelength is refused with both numbers, and the application keeps working. One estimated above 10 s waits for the button.
+  - At 99 × 33 µm and 10 cells per wavelength, an edit that keeps the grid shape shows new Frames within 2 s of the last change, the 0.5 s delay included.
+
+### WP2.5: Project tree and Properties panel
+- [ ] **Status**
+- **Depends on:** WP2.4. From here on, everything can be edited by typing.
+- **Deliverables:** the left section of SPEC §6:
+  1. **Project tree** over the document, with rename in place, a context menu (duplicate, delete, move up, move down), Ctrl+Up/Down, Delete and Ctrl+D, and the shared selection.
+  2. **Properties panel** built from a table of fields per type (label, unit, conversion, allowed kinds), not from a hand-written form per type. It covers the Scene with its Edges, Simulation, Display, all Optical Elements with their Materials, Optical Axes with their Gaps, Sources with their shapes and time signals, and Probes. A flat surface and a collimated beam (both ∞) each need a clear way in and out. Polygon vertices are a small table.
+  3. **Draft** behaviour for invalid combinations, with the model's own message.
+  4. **Derived values and warnings:** cell size, grid cells, cells per wavelength in the densest Material, n at the Design Wavelength, GPU and Checkpoint memory, Precompute time, longest seek, all warnings of `estimate_precompute`, and overlapping elements by name.
+- **Watch out:**
+  - `estimate_precompute` takes 1.5–3 ms for the examples, so it can run on the GUI thread after every edit. It grows with the number of steps: measure it for a 4096² Scene.
+  - A value shown rounded must not be written back rounded when the user only passes through the field.
+  - Changing a Material's kind can be impossible for the element (a Lens must be transparent): offer only what is allowed.
+- **Acceptance:**
+  - Every field of every type can be changed in the panel, and gives the same Project as changing it in code (one test over the field table, so that a new model field without an entry fails).
+  - Tabbing through all fields of every example changes nothing: the Project stays equal and no Edit appears.
+  - From a Lens with R = 10 µm and aperture 15 µm to R = 5 µm and aperture 8 µm, radius first: the panel marks the draft, the Scene stays, and the aperture completes it as one Edit.
+  - Moving an element down in the tree changes the winner of an overlap, seen in the rasterized Scene.
+  - Changing the Design Wavelength keeps the cells per wavelength. One outside a used Material's range is a draft with the Material's message.
+- **Then:** the user tries it. Collect the feedback in the notes before WP2.6 starts.
+
+### WP2.6: Scene overlays and selection
+- [ ] **Status**
+- **Depends on:** WP2.5
+- **Deliverables:**
+  1. **Overlays** in both views (SPEC §6) for Edges, Optical Elements, Sources, Probes and Optical Axes, with halo, selected state and the View menu switch. Overlap icons follow in M3.
+  2. **Hit testing** in Qt-free code: the topmost node at a point. Sources, Probes and Optical Axes lie above the Optical Elements and are hit within a few screen pixels of their line. Among Optical Elements, the last in tree order wins. `raster/geometry.py` has `contains`, `local_bounds` and `boundary_points`.
+  3. **Click to select**, shared with the Project tree and the Properties panel. A click that turns into a drag pans and selects nothing.
+- **Watch out:** the outline must show the same shape as the grid holds. Test it against the rasterizer, not only by eye. Every Frame repaints the view, so cache the outlines and rebuild them only when the Scene changes.
+- **Acceptance:**
+  - For every element type, rotated and off centre: points just inside the drawn outline (half a cell) are in the element for the rasterizer, and points just outside are not.
+  - Outlines are clearly visible on all colormaps. Screenshots of the double slit and the Lens on Red-White-Blue are checked by eye.
+  - Clicking selects the right node where a Source lies over a Lens and where two elements overlap.
+  - An element attached to an Optical Axis is drawn where it is rasterized, and can be selected.
+  - 60 Frames per second at 2048² with overlays, in both views.
+
+### WP2.7: Mouse editing
+- [ ] **Status**
+- **Depends on:** WP2.6
+- **Deliverables:** the mouse and keyboard behaviour of SPEC §6: move, rotate handle, Shift, Alt, Esc, middle-drag, arrow keys, the tidy step, the centre line with its guide. The arithmetic (from cursor position and modifier keys to a Pose) is Qt-free and tested on its own.
+- **Watch out:**
+  - pyqtgraph's `ViewBox` already uses the left drag for panning and handles the wheel. Decide per drag, at its start, whether it moves or pans.
+  - Rounding applies to the resulting position, not to the distance moved, so that a dragged node ends on a round number.
+  - A node on an Optical Axis can't be dragged. The status bar says that its Gap can be changed in the Properties panel.
+  - Moving nodes outside the Scene is allowed: they are clipped (SPEC §3.2) and stay reachable through the tree.
+- **Acceptance:**
+  - Simulated drags give the expected Pose for each modifier key, at two zoom levels, and in both views.
+  - A drag is one Edit, however long, and Esc during it changes nothing. A drag on an unselected Lens pans.
+  - A node released near the centre line sits exactly on it (y = height/2), and with Alt it doesn't.
+  - No Precompute starts during a drag, and one starts after its end.
+  - Dragging an outline over a playing 2048² Scene keeps 60 Frames per second.
+
+### WP2.8: Builder
+- [ ] **Status**
+- **Depends on:** WP2.7
+- **Deliverables:** the right section of SPEC §6: the groups Optical Elements and Sources with a small icon per item, dragged onto either view, with the outline at real size under the cursor, the same rounding and centre line as in WP2.7, and the new node selected. A double-click adds the item at the centre of the view. The hint in an empty Scene. Optical Axis and Probes follow in M3 and are not shown yet.
+- **Acceptance:**
+  - Every item, dropped into the new Project and into every example, gives a valid Project with the node where it was dropped and with the defaults of WP2.1.
+  - A drop outside the views adds nothing. Undo after a drop removes the node.
+  - The first Source dropped into an empty Scene starts the Precompute, and playback begins.
+  - Dropping an item doesn't change the zoom.
+
+### WP2.9: Acceptance and polish
+- [ ] **Status**
+- **Depends on:** all other M2 packages
+- **Deliverables:**
+  1. A scripted scenario that builds the plano-convex setup from an empty Project through the interface alone (drop, type, drag, undo, save, open), and compares its rasterized Scene with one built in code.
+  2. The performance measurements of SPEC §8 repeated with the full editor, and the GUI's longest stall during an automatic Precompute.
+  3. README: starting without a file, the main controls. New screenshots.
+  4. A review of the whole M2 code: dead parts of the M1 viewer, duplicated conversions, module docstrings.
+- **Acceptance:**
+  - **The user builds a Lens with a Source from scratch, without help, and sees the focus.** What was awkward becomes fixes here or items for M3.
+  - 60 Frames per second at 2048² with overlays, both views and all panels open. Seeks under 0.5 s.
+  - The whole test suite passes, the performance tests on an idle GPU.
+  - A dimensional check of every conversion between the interface and the model (µm, Periods, degrees, absorption length).
+- **Then:** move the M2 packages to `docs/plan/M2.md` and plan M3 with the user.
 
 ## M3: Optical design convenience (outline)
 
-- Lens and Curved Mirror editing (presets, numeric fields, handles in the views), with an estimated focal length from the lensmaker's equation.
-- Optical Axis in the interface: attach and detach elements, edit Gaps, move or rotate the whole axis.
-- Snap to grid and to elements, and overlap warning icons.
-- Probes: placement, the Probe strip with profile plots.
-- Memory and time estimates shown before a Precompute, with warnings.
+- Shape handles in the views for Lenses, Curved Mirrors and Basic Shapes, with an estimated focal length and the expected intensity peak (see *For the in-app help and M3* above).
+- Optical Axis in the interface: add one from the Builder, attach and detach elements, drag Gaps, move or rotate the whole axis. Reordering by dragging in the Project tree.
+- Snap to grid and to other elements (the centre line is in M2), and overlap warning icons in the views.
+- Probes: placement from the Builder, the Probe strip with profile plots. On a 1440 px high screen two views already fill the height, so decide what gives way.
+- In-app help with the consequences listed in SPEC §1.
 
 ## M4: Colour and accuracy upgrades (outline)
 

@@ -26,6 +26,10 @@ _Avoid_: Medium, substance
 The set of named transparent Materials (for example N-BK7, fused silica, CaF₂), each defined by a dispersion formula, plus a custom fixed-index entry.
 _Avoid_: Glass catalogue, presets
 
+**Absorption length**:
+The distance over which an absorbing Material reduces a wave's amplitude to 1/e at the Design Wavelength. It is how the interface shows the strength of absorption.
+_Avoid_: Damping, sigma (in the UI), penetration depth
+
 **Design Wavelength**:
 The single vacuum wavelength shared by every Source in a Scene, at which every Material's refractive index is evaluated.
 _Avoid_: Reference wavelength, lambda (in the UI)
@@ -115,6 +119,36 @@ _Avoid_: Bounding box, light cone, wavefront
 One displayed image of the Field view or Intensity view. Frames are computed for display and never stored.
 _Avoid_: Time step (a Frame usually spans several)
 
+**Outdated**:
+Said of Frames and Checkpoints that were computed from a different Scene or duration than the current one. Outdated Frames are greyed out.
+_Avoid_: Stale, dirty, invalid
+
+### Editing
+
+**Edit**:
+One change to the Scene or the Simulation settings that can be undone as a whole. A drag is one Edit.
+_Avoid_: Command, action, transaction
+
+**Builder**:
+The panel whose items are dragged onto a view to add them to the Scene.
+_Avoid_: Palette, toolbox, library
+
+**Preset**:
+A Builder item that starts a Lens or Curved Mirror from a particular shape, such as biconvex. It only sets the starting values, and the placed element doesn't remember it.
+_Avoid_: Template, lens type
+
+**Draft**:
+The values typed in the Properties panel that are not applied yet, because their combination is invalid.
+_Avoid_: Pending changes, buffer
+
+**Tidy step**:
+The round length (1, 2 or 5 times a power of ten, nearest to a fifth of the Design Wavelength) to which dragged positions are rounded.
+_Avoid_: Grid (that is the solver's), snap distance
+
+**Recovery copy**:
+A copy of the open Project, written after every Edit and offered at the next start after a crash.
+_Avoid_: Autosave, backup
+
 ### Viewing
 
 **Field view**:
@@ -126,5 +160,9 @@ The plot showing intensity, defined as the exponential moving average of u² wit
 _Avoid_: Intensity plot, energy plot, amplitude plot
 
 **Gain**:
-The display multiplier applied on top of the fixed colour scale of the Field view and Intensity view, used to make weak waves visible.
+The display multiplier applied to the wave's amplitude before it is coloured, used to make weak waves visible. The Intensity view multiplies by its square. Both views share one Gain unless they are unlinked.
 _Avoid_: Colour intensity, brightness, contrast
+
+**Scale mode**:
+How a view chooses the value range its colours span: fixed (from the largest Source amplitude) or auto (from the largest value the view shows in each Frame).
+_Avoid_: Normalization, autoscale (as a noun)
