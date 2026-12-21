@@ -10,6 +10,8 @@ vertex at local x = -t/2, light travels along local +x, and a radius R > 0 has i
 curvature on the +x side.
 """
 
+import math
+
 import numpy as np
 
 from wave_dojo.model import (
@@ -130,3 +132,111 @@ def _polygon_contains(
         crossing_x = x_start + (local_y - y_start) * (x_end - x_start) / (y_end - y_start)  # [m]
         inside ^= spans_ray & (local_x < crossing_x)
     return inside
+
+
+def boundary_points(element: PlacedElement, spacing: float) -> tuple[np.ndarray, np.ndarray]:
+    """Points (local_x, local_y) [m] along the element's whole boundary, in its local frame.
+
+    Consecutive points along each piece of the boundary (a surface, a rim, a polygon edge, an
+    ellipse) are at most ``spacing`` [m] apart, measured along the boundary, and every piece
+    gets its end points. So every point of the boundary lies within spacing / 2 of a returned
+    point. The rasterizer uses them to find the cells that need sub-cell samples.
+    """
+    match element:
+        case Lens():
+            half_aperture = element.clear_aperture / 2  # [m]
+            half_thickness = element.centre_thickness / 2  # [m]
+            front_x, front_y = _surface_points(
+                element.radius_1, -half_thickness, half_aperture, spacing
+            )
+            rear_x, rear_y = _surface_points(
+                element.radius_2, half_thickness, half_aperture, spacing
+            )
+            rims = _rims(front_x, rear_x, front_y, spacing)  # both surfaces share the heights
+            return _join([(front_x, front_y), (rear_x, rear_y), *rims])
+        case CurvedMirror():
+            half_aperture = element.clear_aperture / 2  # [m]
+            front_x, front_y = _surface_points(
+                element.radius, -element.thickness / 2, half_aperture, spacing
+            )
+            rear_x = front_x + element.thickness  # [m]
+            return _join(
+                [(front_x, front_y), (rear_x, front_y), *_rims(front_x, rear_x, front_y, spacing)]
+            )
+        case BasicShape(geometry=Rectangle() as rectangle):
+            half_width = rectangle.width / 2  # [m]
+            half_height = rectangle.height / 2  # [m]
+            corners = (
+                (-half_width, -half_height),
+                (half_width, -half_height),
+                (half_width, half_height),
+                (-half_width, half_height),
+            )
+            return _polygon_points(corners, spacing)
+        case BasicShape(geometry=Circle() as circle):
+            return _ellipse_points(circle.radius, circle.radius, spacing)
+        case BasicShape(geometry=Ellipse() as ellipse):
+            return _ellipse_points(ellipse.semi_axis_x, ellipse.semi_axis_y, spacing)
+        case BasicShape(geometry=Polygon() as polygon):
+            return _polygon_points(polygon.vertices, spacing)
+    raise TypeError(f"Cannot rasterize a {type(element).__name__}")
+
+
+def _point_count(length: float, spacing: float) -> int:
+    """Number of points [-] that put at most spacing between neighbours over a length [m]."""
+    return max(2, math.ceil(length / spacing) + 1)
+
+
+def _surface_points(radius: float, vertex_x: float, half_aperture: float, spacing: float):
+    """Points [m] on a spherical surface (vertex at (vertex_x, 0)) over |y| ≤ half_aperture,
+    evenly spaced in arc length, x from the same sag formula as the inside test."""
+    if math.isinf(radius):
+        count = _point_count(2 * half_aperture, spacing)
+        height = np.linspace(-half_aperture, half_aperture, count)  # [m]
+    else:
+        half_angle = math.asin(min(1.0, half_aperture / abs(radius)))  # [rad]
+        angle = np.linspace(
+            -half_angle, half_angle, _point_count(2 * abs(radius) * half_angle, spacing)
+        )  # [rad]
+        height = np.clip(abs(radius) * np.sin(angle), -half_aperture, half_aperture)  # [m]
+    return vertex_x + surface_sag_array(radius, height), height
+
+
+def _rims(front_x: np.ndarray, rear_x: np.ndarray, height: np.ndarray, spacing: float):
+    """The two straight rims of a Lens or Curved Mirror: from the front to the rear surface at
+    the surfaces' first (y = −h) and last (y = +h) points."""
+    return [
+        _segment_points(front_x[index], height[index], rear_x[index], height[index], spacing)
+        for index in (0, -1)
+    ]
+
+
+def _segment_points(x_start, y_start, x_end, y_end, spacing):
+    """Points [m] along a straight segment, at most spacing apart, ends included."""
+    length = math.hypot(x_end - x_start, y_end - y_start)  # [m]
+    fraction = np.linspace(0.0, 1.0, _point_count(length, spacing))  # [-]
+    return x_start + fraction * (x_end - x_start), y_start + fraction * (y_end - y_start)
+
+
+def _polygon_points(vertices, spacing: float):
+    """Points [m] along every edge of a closed polygon."""
+    pieces = []
+    for index, (x_start, y_start) in enumerate(vertices):
+        x_end, y_end = vertices[(index + 1) % len(vertices)]
+        pieces.append(_segment_points(x_start, y_start, x_end, y_end, spacing))
+    return _join(pieces)
+
+
+def _ellipse_points(semi_axis_x: float, semi_axis_y: float, spacing: float):
+    """Points [m] around an ellipse. Its arc length per radian is at most the larger semi-axis,
+    so equal angle steps of spacing / max(a, b) keep the points at most spacing apart."""
+    count = _point_count(2 * math.pi * max(semi_axis_x, semi_axis_y), spacing)
+    angle = np.linspace(0.0, 2 * math.pi, count)  # [rad]
+    return semi_axis_x * np.cos(angle), semi_axis_y * np.sin(angle)
+
+
+def _join(pieces) -> tuple[np.ndarray, np.ndarray]:
+    return (
+        np.concatenate([np.asarray(x, dtype=np.float64).ravel() for x, _ in pieces]),
+        np.concatenate([np.asarray(y, dtype=np.float64).ravel() for _, y in pieces]),
+    )

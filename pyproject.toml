@@ -5,6 +5,7 @@ description = "Build 2D optical setups and watch scalar waves travel through the
 readme = "README.md"
 requires-python = "==3.13.*"
 dependencies = [
+    "numba==0.68.1",  # pinned: supports only a narrow range of NumPy and Python versions (ADR 0004)
     "numpy>=2.0",
     "pyqtgraph>=0.13.7",
     "pyside6-essentials>=6.8",

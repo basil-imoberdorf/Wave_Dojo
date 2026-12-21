@@ -258,6 +258,7 @@ These automated tests must pass before M1 is complete. Scenes are built in code,
 
 - **Solver:** at least 12 G cell-updates/s at 2048² with the full medium. The fourth-order kernel measured 12.6–13.3 G/s, 0.96–0.98× the 5-point kernel's (WP1.15): both move 28 bytes per cell-update, and the extra neighbour and reflectivity reads come from the cache. The bare 5-point stencil measured 29 G/s, and the extra coefficient and damping reads cost memory bandwidth.
 - **Playback:** 60 Frames per second at 2048² and default speed. 4096² is the stretch goal.
+- **Rasterization:** under 0.2 s at 2048² and under 1 s at 4096² for any Scene, warm (WP1.11). The first call in a process takes about 0.5 s more (importing Numba, loading its cached kernel), which the worker does when it starts.
 - **Seeking:** under 0.5 s with the default Checkpoint budget.
 
 ## 9. Open questions

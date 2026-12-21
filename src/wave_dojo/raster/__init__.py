@@ -1,9 +1,10 @@
 """Rasterization: turn a Scene into the grid fields the solver reads (SPEC §3.2, §3.4, §4).
 
-Pure Python and NumPy, with no Taichi or Qt. ``rasterize(scene)`` returns, for the padded grid
-(visible Scene plus Sponge Layers), the coefficient c²/c₀² = 1/n², the reflective mask and the
-damping σ, plus the overlaps between Optical Elements. ``grid_layout(scene)`` gives the grid
-size without rasterizing, for memory estimates.
+Python, NumPy and Numba (CPU only), with no Taichi or Qt. ``rasterize(scene)`` returns, for the
+padded grid (visible Scene plus Sponge Layers), the coefficient c²/c₀² = 1/n², the reflective
+mask and the damping σ, plus the overlaps between Optical Elements. ``rasterize_reference`` gives
+the same with NumPy only, for tests. ``grid_layout(scene)`` gives the grid size without
+rasterizing, for memory estimates.
 """
 
 from wave_dojo.raster.layout import (
@@ -17,7 +18,9 @@ from wave_dojo.raster.rasterize import (
     STAIRCASE_COVERAGE,
     Overlap,
     RasterizedScene,
+    prepare_rasterizer,
     rasterize,
+    rasterize_reference,
 )
 
 __all__ = [
@@ -29,5 +32,7 @@ __all__ = [
     "RasterizedScene",
     "default_sponge_damping_max",
     "grid_layout",
+    "prepare_rasterizer",
     "rasterize",
+    "rasterize_reference",
 ]

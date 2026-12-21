@@ -8,6 +8,7 @@ import math
 
 import numpy as np
 import pytest
+from raster_checks import rasterize_checked as rasterize
 
 from wave_dojo.model import (
     AbsorbingMaterial,
@@ -25,7 +26,6 @@ from wave_dojo.model import (
     ReflectiveMaterial,
     Scene,
 )
-from wave_dojo.raster import rasterize
 
 CELL_SIZE = 100e-9  # [m]
 CELLS = 256  # [-] per axis

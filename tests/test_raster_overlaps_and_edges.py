@@ -4,6 +4,7 @@ import math
 
 import numpy as np
 import pytest
+from raster_checks import rasterize_checked as rasterize
 
 from wave_dojo.model import (
     AxisEntry,
@@ -19,7 +20,7 @@ from wave_dojo.model import (
     ReflectiveMaterial,
     Scene,
 )
-from wave_dojo.raster import grid_layout, rasterize
+from wave_dojo.raster import grid_layout
 
 CELL_SIZE = 100e-9  # [m]
 DESIGN_WAVELENGTH = 1e-6  # [m] 10 cells: a Sponge Layer is 40 cells wide

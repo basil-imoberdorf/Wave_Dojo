@@ -8,7 +8,7 @@ come from five measured numbers (``MachineCalibration``):
 - the shortest time per step, on a tiny grid. It is the Python launch cost, which limits small
   grids,
 - the speed of saving and loading a Checkpoint (``get_state``, ``set_state``) in bytes/s,
-- the rasterization speed in cells/s, on a typical Scene.
+- the rasterization speed in cells/s, on a typical Scene, warm (WP1.11).
 
 ``measure_machine`` takes about 5 s, most of it compiling kernels for its two grids. It needs
 Taichi, so it must run on the thread that initialized Taichi. The rest of this module is pure
@@ -28,7 +28,7 @@ from pathlib import Path
 
 from wave_dojo.app.checkpoints import CHECKPOINT_BYTES_PER_CELL
 
-CALIBRATION_VERSION = 2  # [-] bump when the measurement or the solver changes in speed
+CALIBRATION_VERSION = 3  # [-] bump when the measurement or the solver changes in speed
 CALIBRATION_GRID_CELLS = 2048  # [-] padded edge of the calibration grid (SPEC §8 target size)
 LAUNCH_GRID_CELLS = 64  # [-] edge of the tiny grid that measures the launch cost
 _TIMED_RUN_DURATION = 0.3  # [s] wall-clock time of each timed stepping run
@@ -63,8 +63,9 @@ class MachineCalibration:
         return CHECKPOINT_BYTES_PER_CELL * cell_count / self.checkpoint_load_rate
 
     def rasterize_time(self, cell_count: int) -> float:
-        """Time [s] to rasterize a typical Scene of cell_count cells. Scenes with large covered
-        areas take up to 3× longer until WP1.11."""
+        """Time [s] to rasterize a typical Scene of cell_count cells, warm. Scenes with large
+        covered areas take up to about 1.5× longer (WP1.11). The first call in a process takes
+        about 0.5 s more unless ``prepare_rasterizer`` ran (the worker runs it)."""
         return cell_count / self.rasterize_rate
 
 
@@ -229,6 +230,7 @@ def measure_machine(backend: str, solver_factory=None) -> MachineCalibration:
 
     project = calibration_project()
     scene = project.scene
+    rasterized = rasterize(scene)  # the first call may load or compile the Numba kernel
     start = time.perf_counter()
     rasterized = rasterize(scene)
     rasterize_time = time.perf_counter() - start  # [s]

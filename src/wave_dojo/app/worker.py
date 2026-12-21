@@ -17,7 +17,9 @@ they were submitted.
 
 **The GIL.** Taichi holds the GIL during its calls: about 0.4 s for ``ti.init``, 25–60 ms per
 compilation, about 35 ms per Checkpoint saved or loaded at 2048², and the wait in each
-synchronize. Other threads stall for that long (WP1.8 notes).
+synchronize. Other threads stall for that long (WP1.8 notes). Importing Numba and loading the
+rasterizer's kernel holds it too (about 0.5 s, or about 4 s when the kernel must be compiled),
+so the worker does that when it starts, together with ``ti.init`` (WP1.11).
 """
 
 import atexit
@@ -42,6 +44,7 @@ from wave_dojo.app.simulation import (
     SolverFactory,
 )
 from wave_dojo.model import Project
+from wave_dojo.raster import prepare_rasterizer
 
 _THREAD_NAME = "wave-dojo-taichi"
 
@@ -120,6 +123,7 @@ class SimulationWorker:
         from wave_dojo.solver.taichi_solver import initialize_taichi
 
         self._backend = initialize_taichi().name
+        prepare_rasterizer()
         calibration = None
         if self._calibration_path is not None:
             calibration = load_calibration(self._calibration_path, self._backend)

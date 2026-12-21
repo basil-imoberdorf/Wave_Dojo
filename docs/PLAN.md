@@ -558,7 +558,7 @@ Goal: a Project file can be loaded, Precomputed and played back in a minimal win
   - Tests: 39 new (322 in total). `test_solver_rendering.py` 20 (about 18 s, most of it compiling for each new solver), `test_app_playback.py` 13 (pure Python), `test_gui_viewer.py` 6: orientation of a drawn Frame, view geometry, the Gain from the file, linked zoom, a missing file on the command line, and the acceptance scenario (marker `performance`, about 15 s, offscreen, in a fresh process). The suite takes about 175–230 s.
 
 ### WP1.11: Fast rasterization (Numba, boundary-only supersampling)
-- [ ] **Status**
+- [x] **Status**: done 2026-12-21
 - **Depends on:** WP1.4. Can run any time before M2. It must be done before M2's automatic Precompute.
 - **Why:** WP1.4 measured 0.55–1.6 s at 2048² and 2.0–6.2 s at 4096². That is as long as a short Precompute, too slow for automatic re-Precomputes after every edit. Profile at 2048², one element covering the whole Scene (67 M samples):
 
@@ -583,6 +583,39 @@ Goal: a Project file can be loaded, Precomputed and played back in a minimal win
   - The overlap pairs match the reference.
   - Warm time is under 0.2 s at 2048² and under 1 s at 4096², worst case. The first call in a fresh process (cached compile) takes under 1 s extra.
   - All WP1.4 tests still pass.
+- **Notes:**
+  - **Built:**
+    - `numba==0.68.1` pinned (llvmlite 0.50.0 came with it). Threading layer on this machine: `omp`.
+    - `raster/sampling_kernel.py`: `rasterize_visible_cells` (`@njit(parallel=True, cache=True, nogil=True)`), one fused pass per cell: rotate into each candidate element's frame, inside test, owner in tree order, overlap counts, reduction to the cell. `prange` runs over strips of 8 cell columns. Overlap counts are int64 per strip, summed afterwards (exact in any order).
+    - `rasterize.py`: `rasterize` uses the kernel; **`rasterize_reference`** (new, exported) is the old NumPy code, unchanged. Both share `_locate`, `_material_tables` and `_apply_edges`. `prepare_rasterizer()` (exported) imports Numba and loads the kernel by rasterizing a tiny Scene.
+    - `geometry.boundary_points(element, spacing)`: points along every piece of a boundary (surfaces evenly spaced in arc length, rims, polygon edges, ellipses), at most `spacing` apart.
+    - `benchmarks/bench_raster.py`: typical, full-Scene block and full-Scene Lens at 2048² and 4096² (padded): first call without cache, first call with cache (fresh processes), warm time split into kernel and Edges, NumPy reference, identity check.
+  - **Step 3 alone missed the target** (fused kernel, 16 samples in every covered cell, warm): 2048² block 0.24 s, Lens 0.33 s; 4096² block 1.01 s, Lens 1.48 s. So step 4 was done too.
+  - **Step 4, the boundary band:** points every half cell along each boundary, the cells they fall in widened by one cell (3 × 3). A cell outside the band is at least ¾ cell from every boundary, so each element contains all of its 16 samples or none. Such a cell takes the owner of its first real sample (not the centre, which is no sample) and adds 16 to each overlapping pair's count. Cells no element's bounding box reaches are vacuum without any test.
+  - **Exactness: no differing cell anywhere**, so no boundary-rounding cases to report. The kernel repeats the reference's floating-point operations in the same order (no fastmath, so no fused multiply-add), and float64 sums of the 16 float32 values are exact for practical values, so the summation order doesn't matter. Checked bit for bit (float32 compared as uint32), overlaps included, on: every WP1.4 test Scene (those tests now call `raster_checks.rasterize_checked`, which runs both rasterizers and compares them), 300 random Scenes (every shape, rotations, positions partly outside, boundaries exactly on samples, overlaps in 147 of them, all Material and Edge kinds), and 12 hard cases (mirrors a fifth of a cell or a tenth of a sample thick, needle triangle, hemispherical Lens, zero edge thickness, circle smaller than a sample, block larger than the Scene, 300 overlapping circles). The band's promise is also checked sample by sample on 30 random Scenes. A deliberately coarse band (points 6 cells apart) fails 271 of the 300 Scenes and 28 of the 30 band checks, so these tests can fail. The new `rasterize` also matches the WP1.4 commit's output bit for bit on 115 Scenes (scratch check against a worktree).
+  - **Measured** (`bench_raster.py`, machine idle; times in s):
+
+    | Padded grid | Scene | First call, no cache | First call, cached | Warm | Kernel | Edges | NumPy reference | Speed-up |
+    |---|---|---|---|---|---|---|---|---|
+    | 2048² | typical | 4.27 | 0.52 | 0.029 | 0.015 | 0.018 | 0.44 | 15× |
+    | 2048² | block | 4.53 | 0.49 | 0.036 | 0.022 | 0.018 | 1.34 | 37× |
+    | 2048² | Lens | 4.36 | 0.50 | 0.041 | 0.024 | 0.015 | 3.97 | 97× |
+    | 4096² | typical | 4.28 | 0.53 | 0.095 | 0.047 | 0.057 | 1.43 | 15× |
+    | 4096² | block | 4.23 | 0.55 | 0.124 | 0.071 | 0.056 | 5.38 | 44× |
+    | 4096² | Lens | 4.25 | 0.58 | 0.156 | 0.099 | 0.057 | 16.7 | 107× |
+
+    Acceptance: worst case warm 0.041 s at 2048² (limit 0.2) and 0.156 s at 4096² (limit 1). First call with the cache 0.45–0.5 s more than warm (limit 1 s), of which importing Numba is about 0.35 s.
+  - **Deviations and additions:**
+    - **Sponge Layer damping is computed in the layers only** (`_sponge_regions`), not over the whole padded grid in float64: same values (the visible Scene adds 0), 0.15 s → 0.06 s of Edge work at 4096². The rest of `_apply_edges` is unchanged NumPy, now about a third to a half of the warm time. A Numba version would gain at most about 0.05 s at 4096².
+    - **`nogil=True`**: Numba code holds the GIL otherwise, and the GUI would stall for the whole kernel. Measured: another thread stalls at most 34 ms during a warm 4096² rasterize (the NumPy parts).
+    - **`SimulationWorker._start` calls `prepare_rasterizer()`** after `ti.init`, before `ready`, because importing Numba and loading the kernel holds the GIL for about 0.5 s (4.3 s when the kernel must be compiled). `main.py` shows the window only after `ready`, so this never stalls a visible window.
+    - **Calibration:** `measure_machine` now times a second, warm `rasterize` (the first one could include loading or compiling the kernel). `CALIBRATION_VERSION` = 3.
+    - SPEC §8 gained a rasterization target; ADR 0004 gained two consequences (`nogil` on the worker thread; the `workqueue` threading layer is not thread-safe).
+  - **Warnings for later packages:**
+    - **Any edit to `sampling_kernel.py` invalidates Numba's cache** (it is keyed on the file's timestamp): the next process compiles for about 4.3 s, and the GUI then starts 4 s later, once. `test_first_call_in_a_fresh_process_with_the_cache` calls `prepare_rasterizer()` first, so the cache is up to date, unless the file changes while the suite runs.
+    - If Numba ever falls back to the `workqueue` threading layer (no OpenMP runtime), parallel kernels must never run on two threads at once. Today only the worker thread rasterizes.
+    - The kernel's element arrays have fixed dtypes, so a single compiled signature serves every Scene. Keep it that way (a new dtype means another compile in each new process).
+  - **Test suite:** 54 new tests (391 in total). `test_raster_kernel.py` 48 (about 3 s), `test_raster_speed.py` 6 (marker `performance`, about 4 s), `raster_checks.py` helper. Final full run, machine idle: **391 passed** (145 s). An earlier idle run had 389 passed and 2 failed, and both passed alone, run several times. The failures came from load: the viewer's Precompute stall (0.34 s in the full run, 0.15–0.16 s alone; WP1.10 measured 115–160 ms), and `test_the_gpu_memory_estimate_holds_at_2048`, which takes the difference of two device-wide nvidia-smi readings (189 and 284 MiB in two runs, 127–128 MiB in five others; idle device memory drifts by ±30 MiB). An earlier full run while another session was also running tests failed the 2048² Precompute and seek estimates (stepping about 40% slow); both pass alone (estimated 2.94 s against 2.99 and 3.01 s measured; seek 0.257 against 0.251 s).
 
 ### WP1.12: Faster stepping I: skip the cells the wave hasn't reached, several steps per launch
 - [ ] **Status**

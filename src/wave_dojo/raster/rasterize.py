@@ -20,6 +20,15 @@ periodically: on a non-periodic axis the wrapped neighbour sits next to a reflec
 
 Overlaps: two elements overlap when at least one sample lies inside both. Each overlapping pair
 is reported once, with the overlap area measured on the samples.
+
+Two implementations give the same result (WP1.11):
+- ``rasterize`` samples the visible Scene with a Numba kernel (``sampling_kernel.py``), all CPU
+  cores, one fused pass per cell. Only cells in the boundary band, which an element's boundary
+  may cross (``_boundary_band``), get their 16 samples. Every other cell is uniform, and one of
+  its samples gives exactly the same values and overlap counts. Numba is imported on the first
+  call (``prepare_rasterizer`` does it ahead).
+- ``rasterize_reference`` does it with NumPy arrays, block by block. It is the reference the
+  tests check the kernel against.
 """
 
 import math
@@ -27,14 +36,29 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from wave_dojo.model import EdgeKind, MaterialKind, Scene
-from wave_dojo.raster.geometry import PlacedElement, contains, local_bounds
+from wave_dojo.model import (
+    BasicShape,
+    Circle,
+    CurvedMirror,
+    CustomIndexMaterial,
+    EdgeKind,
+    Edges,
+    Ellipse,
+    Lens,
+    MaterialKind,
+    Polygon,
+    Pose,
+    Rectangle,
+    Scene,
+)
+from wave_dojo.raster.geometry import PlacedElement, boundary_points, contains, local_bounds
 from wave_dojo.raster.layout import GridLayout, default_sponge_damping_max, grid_layout
 
 SAMPLES_PER_CELL_AXIS = 4  # [-] sub-cell samples along each axis (SPEC §3.2)
 STAIRCASE_COVERAGE = 0.5  # [-] fraction of a cell that must be covered to count as inside
 _SAMPLES_PER_BLOCK = 4_000_000  # [-] bounds the memory of one block of samples (about 100 MB)
 _BOUNDS_MARGIN_SAMPLES = 1  # [-] widens bounding boxes against rounding at their edges
+BOUNDARY_POINT_SPACING = 0.5  # [cells] largest distance between boundary points (_boundary_band)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -71,17 +95,54 @@ class _ElementSamples:
 
 
 def rasterize(scene: Scene, sponge_damping_max: float | None = None) -> RasterizedScene:
-    """Rasterize a Scene onto its grid.
+    """Rasterize a Scene onto its grid, with the Numba kernel.
 
     Args:
         scene: the Scene, already validated by the model.
         sponge_damping_max: σ_max [1/s] of the Sponge Layer. None uses
             ``default_sponge_damping_max(scene.design_wavelength)``.
     """
+    return _rasterize(scene, sponge_damping_max, _rasterize_visible)
+
+
+def rasterize_reference(scene: Scene, sponge_damping_max: float | None = None) -> RasterizedScene:
+    """Rasterize a Scene onto its grid with NumPy only: the reference for ``rasterize``.
+
+    Same arguments and result as ``rasterize``, several times slower.
+    """
+    return _rasterize(scene, sponge_damping_max, _rasterize_visible_reference)
+
+
+def prepare_rasterizer() -> None:
+    """Import Numba and load the compiled kernel, so that the next ``rasterize`` is fast.
+
+    The first ``rasterize`` in a process otherwise takes about 0.5 s longer (importing Numba,
+    loading the kernel from Numba's disk cache), during which it holds the GIL. On the first
+    run on a machine, or after the kernel's source changed, the kernel is compiled instead:
+    about 4 s. Call this where a pause is harmless, such as when the worker starts.
+    """
+    tiny = Scene(
+        width=8e-6,
+        height=8e-6,
+        cell_size=1e-6,
+        design_wavelength=10e-6,
+        edges=Edges(periodic_x=True, periodic_y=True),
+        optical_elements=[
+            BasicShape(
+                pose=Pose(x=4e-6, y=4e-6),
+                geometry=Circle(radius=2e-6),
+                material=CustomIndexMaterial(refractive_index=1.5),
+            )
+        ],
+    )
+    rasterize(tiny)
+
+
+def _rasterize(scene: Scene, sponge_damping_max: float | None, rasterize_visible):
     if sponge_damping_max is None:
         sponge_damping_max = default_sponge_damping_max(scene.design_wavelength)  # [1/s]
     layout = grid_layout(scene)
-    coefficient, reflective_mask, damping, overlaps = _rasterize_visible(scene, layout)
+    coefficient, reflective_mask, damping, overlaps = rasterize_visible(scene, layout)
     coefficient, reflective_mask, damping = _apply_edges(
         layout, coefficient, reflective_mask, damping, sponge_damping_max
     )
@@ -96,8 +157,8 @@ def rasterize(scene: Scene, sponge_damping_max: float | None = None) -> Rasteriz
 
 
 # ============================================
-# VISIBLE SCENE
-# Sample every block of cells, paint the samples in tree order, reduce to cell values
+# VISIBLE SCENE, SHARED
+# Where elements sit on the sample grid, and their Material values
 # ============================================
 
 
@@ -126,6 +187,20 @@ def _locate(element: PlacedElement, sample_spacing: float, samples_x: int, sampl
     return _ElementSamples(element, first_x, last_x, first_y, last_y)
 
 
+def _located_elements(scene: Scene, layout: GridLayout) -> list[tuple[int, _ElementSamples]]:
+    """(owner, placement) of every element that reaches the visible Scene, in tree order.
+    Owner k is element k − 1 of ``scene.placed_optical_elements()``; 0 is vacuum."""
+    per_axis = SAMPLES_PER_CELL_AXIS
+    sample_spacing = layout.cell_size / per_axis  # [m]
+    samples_x = layout.visible_cells_x * per_axis  # [-]
+    samples_y = layout.visible_cells_y * per_axis  # [-]
+    return [
+        (owner, placement)
+        for owner, element in enumerate(scene.placed_optical_elements(), start=1)
+        if (placement := _locate(element, sample_spacing, samples_x, samples_y)) is not None
+    ]
+
+
 def _material_tables(elements, design_wavelength: float):
     """Per-sample lookup tables, indexed by owner: 0 is vacuum, k is element k − 1."""
     owner_count = len(elements) + 1
@@ -148,7 +223,203 @@ def _material_tables(elements, design_wavelength: float):
     return inverse_index_squared, is_reflective, is_absorbing, damping
 
 
+def _overlaps_from_counts(overlap_samples: dict[tuple[int, int], int], sample_spacing: float):
+    """Overlaps sorted by (lower, upper) from the shared sample count of each pair of owners."""
+    sample_area = sample_spacing * sample_spacing  # [m²]
+    return tuple(
+        Overlap(lower_index=lower - 1, upper_index=upper - 1, area=count * sample_area)
+        for (lower, upper), count in sorted(overlap_samples.items())
+        if count > 0
+    )
+
+
+# ============================================
+# VISIBLE SCENE, NUMBA KERNEL
+# ============================================
+
+
 def _rasterize_visible(scene: Scene, layout: GridLayout):
+    """Same as ``_rasterize_visible_reference``, with ``sampling_kernel``."""
+    from wave_dojo.raster import sampling_kernel  # imports Numba, about 0.4 s the first time
+
+    assert sampling_kernel.SAMPLES_PER_CELL_AXIS == SAMPLES_PER_CELL_AXIS
+    cells_x = layout.visible_cells_x
+    cells_y = layout.visible_cells_y
+    per_axis = SAMPLES_PER_CELL_AXIS
+    sample_spacing = layout.cell_size / per_axis  # [m]
+    elements = scene.placed_optical_elements()
+    located = _located_elements(scene, layout)
+    coefficient = np.empty((cells_x, cells_y), dtype=np.float32)  # [-]
+    reflective_mask = np.empty((cells_x, cells_y), dtype=bool)
+    damping = np.empty((cells_x, cells_y), dtype=np.float32)  # [1/s]
+    arrays = _kernel_elements(located)
+    pairs = _box_pairs(arrays["sample_boxes"])
+    pair_index = np.full((len(located), len(located)), -1, dtype=np.int64)
+    for column, (lower, upper) in enumerate(pairs):
+        pair_index[lower, upper] = column
+    strip_count = -(-cells_x // sampling_kernel.STRIP_CELLS)
+    pair_counts = np.zeros((strip_count, len(pairs)), dtype=np.int64)
+    sampling_kernel.rasterize_visible_cells(
+        sample_spacing,
+        arrays["kinds"],
+        arrays["parameters"],
+        arrays["poses"],
+        arrays["sample_boxes"],
+        arrays["polygon_offsets"],
+        arrays["polygon_vertices"],
+        arrays["owners"],
+        pair_index,
+        *_material_tables(elements, scene.design_wavelength),
+        _boundary_band(located, layout),
+        coefficient,
+        reflective_mask,
+        damping,
+        pair_counts,
+    )  # fills the three cell arrays and the shared sample counts
+    owners = arrays["owners"]
+    shared_samples = pair_counts.sum(axis=0)  # [-] exact integer sums
+    overlap_samples = {
+        (int(owners[lower]), int(owners[upper])): int(shared_samples[column])
+        for column, (lower, upper) in enumerate(pairs)
+    }
+    return (
+        coefficient,
+        reflective_mask,
+        damping,
+        _overlaps_from_counts(overlap_samples, sample_spacing),
+    )
+
+
+def _boundary_band(located, layout: GridLayout) -> np.ndarray:
+    """Cells that an element's boundary may cross: bool (cells_x, cells_y) of the visible Scene.
+
+    Points are placed along every boundary at most half a cell apart, so every boundary point
+    lies within a quarter cell of one of them, and the cells they fall in are widened by one
+    cell on each side (3 × 3). A cell outside the band is therefore at least three quarters of
+    a cell from every boundary: far beyond rounding, so each element contains either all of its
+    samples or none. This holds for thin mirrors and sharp corners too, because the band
+    follows the boundary itself, not the element's area.
+    """
+    cells_x = layout.visible_cells_x
+    cells_y = layout.visible_cells_y
+    cell_size = layout.cell_size  # [m]
+    band = np.zeros((cells_x, cells_y), dtype=bool)
+    for _, placement in located:
+        element = placement.element
+        local_x, local_y = boundary_points(element, BOUNDARY_POINT_SPACING * cell_size)  # [m]
+        cos_angle = math.cos(element.pose.angle)
+        sin_angle = math.sin(element.pose.angle)
+        scene_x = element.pose.x + cos_angle * local_x - sin_angle * local_y  # [m]
+        scene_y = element.pose.y + sin_angle * local_x + cos_angle * local_y  # [m]
+        # clipping first keeps far-away points from overflowing the integer conversion
+        cell_x = np.floor(np.clip(scene_x / cell_size, -2.0, cells_x + 1.0)).astype(np.int64)
+        cell_y = np.floor(np.clip(scene_y / cell_size, -2.0, cells_y + 1.0)).astype(np.int64)
+        for shift_x in (-1, 0, 1):
+            for shift_y in (-1, 0, 1):
+                marked_x = cell_x + shift_x
+                marked_y = cell_y + shift_y
+                valid = (
+                    (marked_x >= 0) & (marked_x < cells_x) & (marked_y >= 0) & (marked_y < cells_y)
+                )
+                band[marked_x[valid], marked_y[valid]] = True
+    return band
+
+
+def _kernel_elements(located) -> dict[str, np.ndarray]:
+    """The located elements as the arrays ``sampling_kernel`` takes (its module docstring)."""
+    from wave_dojo.raster import sampling_kernel as kernel
+
+    kind_of_geometry = {
+        Rectangle: kernel.KIND_RECTANGLE,
+        Circle: kernel.KIND_CIRCLE,
+        Ellipse: kernel.KIND_ELLIPSE,
+        Polygon: kernel.KIND_POLYGON,
+    }
+    count = len(located)
+    kinds = np.empty(count, dtype=np.int64)
+    parameters = np.zeros((count, 4), dtype=np.float64)
+    poses = np.empty((count, 4), dtype=np.float64)
+    sample_boxes = np.empty((count, 4), dtype=np.int64)
+    owners = np.empty(count, dtype=np.int64)
+    polygon_offsets = np.zeros(count + 1, dtype=np.int64)
+    polygon_vertices: list[tuple[float, float]] = []
+    for index, (owner, placement) in enumerate(located):
+        element = placement.element
+        owners[index] = owner
+        poses[index] = (
+            element.pose.x,
+            element.pose.y,
+            math.cos(element.pose.angle),
+            math.sin(element.pose.angle),
+        )
+        sample_boxes[index] = (
+            placement.first_sample_x,
+            placement.last_sample_x,
+            placement.first_sample_y,
+            placement.last_sample_y,
+        )
+        match element:
+            case Lens():
+                kinds[index] = kernel.KIND_LENS
+                parameters[index] = (
+                    element.clear_aperture / 2,
+                    element.centre_thickness / 2,
+                    element.radius_1,
+                    element.radius_2,
+                )
+            case CurvedMirror():
+                kinds[index] = kernel.KIND_CURVED_MIRROR
+                parameters[index, :3] = (
+                    element.clear_aperture / 2,
+                    element.thickness,
+                    element.radius,
+                )
+            case BasicShape(geometry=geometry):
+                kinds[index] = kind_of_geometry[type(geometry)]
+                match geometry:
+                    case Rectangle():
+                        parameters[index, :2] = (geometry.width / 2, geometry.height / 2)
+                    case Circle():
+                        parameters[index, 0] = geometry.radius
+                    case Ellipse():
+                        parameters[index, :2] = (geometry.semi_axis_x, geometry.semi_axis_y)
+                    case Polygon():
+                        polygon_vertices.extend(geometry.vertices)
+            case _:
+                raise TypeError(f"Cannot rasterize a {type(element).__name__}")
+        polygon_offsets[index + 1] = len(polygon_vertices)
+    return {
+        "kinds": kinds,
+        "parameters": parameters,
+        "poses": poses,
+        "sample_boxes": sample_boxes,
+        "owners": owners,
+        "polygon_offsets": polygon_offsets,
+        "polygon_vertices": np.array(polygon_vertices, dtype=np.float64).reshape(-1, 2),
+    }
+
+
+def _box_pairs(sample_boxes: np.ndarray) -> list[tuple[int, int]]:
+    """(lower, upper) positions of the elements whose sample boxes intersect, lower < upper."""
+    pairs = []
+    for upper in range(len(sample_boxes)):
+        for lower in range(upper):
+            if (
+                sample_boxes[lower, 0] <= sample_boxes[upper, 1]
+                and sample_boxes[upper, 0] <= sample_boxes[lower, 1]
+                and sample_boxes[lower, 2] <= sample_boxes[upper, 3]
+                and sample_boxes[upper, 2] <= sample_boxes[lower, 3]
+            ):
+                pairs.append((lower, upper))
+    return pairs
+
+
+# ============================================
+# VISIBLE SCENE, NUMPY REFERENCE
+# ============================================
+
+
+def _rasterize_visible_reference(scene: Scene, layout: GridLayout):
     cells_x = layout.visible_cells_x
     cells_y = layout.visible_cells_y
     per_axis = SAMPLES_PER_CELL_AXIS
@@ -160,12 +431,7 @@ def _rasterize_visible(scene: Scene, layout: GridLayout):
     damping = np.zeros((cells_x, cells_y), dtype=np.float32)  # [1/s]
     overlap_samples: dict[tuple[int, int], int] = {}
 
-    located = [
-        (owner, placement)
-        for owner, element in enumerate(elements, start=1)
-        if (placement := _locate(element, sample_spacing, cells_x * per_axis, cells_y * per_axis))
-        is not None
-    ]
+    located = _located_elements(scene, layout)
     if not located:
         return coefficient, reflective_mask, damping, ()
     tables = _material_tables(elements, scene.design_wavelength)
@@ -227,12 +493,12 @@ def _rasterize_visible(scene: Scene, layout: GridLayout):
             damping[cells],
         )
 
-    sample_area = sample_spacing * sample_spacing  # [m²]
-    overlaps = tuple(
-        Overlap(lower_index=lower - 1, upper_index=upper - 1, area=count * sample_area)
-        for (lower, upper), count in sorted(overlap_samples.items())
+    return (
+        coefficient,
+        reflective_mask,
+        damping,
+        _overlaps_from_counts(overlap_samples, sample_spacing),
     )
-    return coefficient, reflective_mask, damping, overlaps
 
 
 def _reduce_to_cells(owner, tables, coefficient, reflective_mask, damping) -> None:
@@ -317,8 +583,12 @@ def _apply_edges(layout, coefficient, reflective_mask, damping, sponge_damping_m
     damping = np.pad(damping, padding, mode="edge")
 
     # 3. add σ_max (d/W)², with d the distance from the cell centre to the visible Scene. In a
-    # corner d² is the sum of the squared depths along x and y.
-    damping += (sponge_damping_max * _sponge_depth_squared(layout)).astype(np.float32)
+    # corner d² is the sum of the squared depths along x and y. d = 0 in the visible Scene, so
+    # only the Sponge Layers are touched (adding 0 would change nothing, but costs time).
+    for region in _sponge_regions(layout):
+        damping[region] += (sponge_damping_max * _sponge_depth_squared(layout, region)).astype(
+            np.float32
+        )
 
     # 4. every Edge of a non-periodic axis ends in a reflective row: the outer end of its Sponge
     # Layer, or (already set in step 1) the Edge itself
@@ -357,12 +627,32 @@ def _relative_depth_squared(sponge_cells_low: int, visible_cells: int, sponge_ce
     return ((depth_low + depth_high) / width) ** 2
 
 
-def _sponge_depth_squared(layout: GridLayout) -> np.ndarray:
-    """(d / W)² [-] for every padded cell, d being the distance to the visible Scene."""
+def _sponge_depth_squared(layout: GridLayout, region=(slice(None), slice(None))) -> np.ndarray:
+    """(d / W)² [-] for the padded cells in region (two slices), d being the distance to the
+    visible Scene."""
     along_x = _relative_depth_squared(
         layout.sponge_cells_left, layout.visible_cells_x, layout.sponge_cells_right
     )
     along_y = _relative_depth_squared(
         layout.sponge_cells_bottom, layout.visible_cells_y, layout.sponge_cells_top
     )
-    return along_x[:, None] + along_y[None, :]
+    region_x, region_y = region
+    return along_x[region_x][:, None] + along_y[region_y][None, :]
+
+
+def _sponge_regions(layout: GridLayout) -> list[tuple[slice, slice]]:
+    """Regions (two slices) of the padded grid that together cover every Sponge Layer cell once:
+    the left and right layers over the full height, the bottom and top ones between them."""
+    visible_x, _ = layout.visible_slices
+    cells_x, cells_y = layout.padded_shape
+    regions = [
+        (slice(0, layout.sponge_cells_left), slice(0, cells_y)),
+        (slice(visible_x.stop, cells_x), slice(0, cells_y)),
+        (visible_x, slice(0, layout.sponge_cells_bottom)),
+        (visible_x, slice(cells_y - layout.sponge_cells_top, cells_y)),
+    ]
+    return [
+        (region_x, region_y)
+        for region_x, region_y in regions
+        if region_x.stop > region_x.start and region_y.stop > region_y.start
+    ]

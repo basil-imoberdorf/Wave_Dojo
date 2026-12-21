@@ -16,3 +16,5 @@ Rasterizing a 2048² Scene with NumPy took 0.55–1.6 s (WP1.4), most of it in p
 - Two bundled LLVMs (llvmlite and Taichi's) live in one process. This works today. If a future upgrade breaks it, the NumPy reference implementations are the fallback.
 - Each compiled kernel keeps a plain NumPy (or Python) reference implementation, used in tests to check the compiled one.
 - Results must stay deterministic: per-cell work is independent across threads, and no `prange` reductions over floating-point values where the result feeds the solver.
+- Kernels that run on the worker thread use `nogil=True`: Numba code holds the GIL otherwise, and the GUI thread would stall for the kernel's whole run. Importing Numba and loading a cached kernel holds the GIL anyway (about 0.5 s), so the worker does it at start-up (WP1.11).
+- Numba's threading layer here is `omp`, which is thread-safe. Its fallback `workqueue` is not: parallel kernels must then never run on two threads at once. Today only the worker thread calls them.
