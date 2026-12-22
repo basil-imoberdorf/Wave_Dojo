@@ -4,6 +4,8 @@
   Precompute costs (``estimates``), all its warnings, and every overlap.
 - **An Optical Element:** its refractive index at the Design Wavelength, the cells per wavelength
   inside it with the warning if they are too few, and the overlaps it takes part in.
+- **A Lens or Curved Mirror** also: its focal length, and how far its Focal points and its Expected
+  focus are from it, with a note on what the latter assumes.
 - **Where wavelengths differ:** a note, for the Scene, for a Source with another wavelength than the
   Design Wavelength, and for a transparent Optical Element, that glass treats all of them alike. For
   the Scene also which wavelength sets the cell size, and how long the Intensity view averages.
@@ -25,6 +27,7 @@ from wave_dojo.app.estimates import (
     maximum_refractive_index,
     resolution_warning,
 )
+from wave_dojo.app.focal_points import FocalPoint, focal_points
 from wave_dojo.app.number_text import (
     FEMTOSECOND,
     MICROMETRE,
@@ -33,7 +36,15 @@ from wave_dojo.app.number_text import (
     short_text,
 )
 from wave_dojo.app.project_tree import placed_element_paths, tree_names
-from wave_dojo.model import MaterialKind, OpticalAxis, Project, Scene, period
+from wave_dojo.model import (
+    CurvedMirror,
+    Lens,
+    MaterialKind,
+    OpticalAxis,
+    Project,
+    Scene,
+    period,
+)
 from wave_dojo.raster import Overlap, grid_layout
 from wave_dojo.solver.scheme import intensity_time_constant
 
@@ -209,10 +220,14 @@ def _of_the_simulation(
 
 def _of_an_element(project: Project, path: NodePath, overlaps: Sequence[Overlap]) -> DerivedValues:
     scene = project.scene
-    material = node_at(project, path).material
+    element = node_at(project, path)
+    material = element.material
     texts = overlap_texts(project, overlaps, only=path)
+    focus_values, focus_notes = (), ()
+    if isinstance(element, Lens | CurvedMirror):
+        focus_values, focus_notes = _focus(element, scene.design_wavelength)
     if material.kind is not MaterialKind.TRANSPARENT:
-        return DerivedValues(warnings=texts)
+        return DerivedValues(values=focus_values, notes=focus_notes, warnings=texts)
     index = material.refractive_index_at(scene.design_wavelength)  # [-]
     cells = cells_per_vacuum_wavelength(scene) / index  # [-]
     warning = resolution_warning(scene)
@@ -230,5 +245,75 @@ def _of_an_element(project: Project, path: NodePath, overlaps: Sequence[Overlap]
             text=f"{cells:.1f}",
             tooltip="Counted at the shortest wavelength in use",
         ),
+        *focus_values,
     )
-    return DerivedValues(values=values, notes=_dispersion_notes(scene), warnings=texts)
+    notes = (*focus_notes, *_dispersion_notes(scene))
+    return DerivedValues(values=values, notes=notes, warnings=texts)
+
+
+def _length_text(length: float) -> str:
+    """A length [m] for reading, in µm."""
+    return f"{short_text(length / MICROMETRE)} µm"
+
+
+def _distance_texts(point: FocalPoint, sides: tuple[str, str]) -> tuple[str, str]:
+    """How far the Focal point and the Expected focus are from the element, in words.
+
+    Args:
+        sides: what to call the side where the light goes, and the other one."""
+    ahead, back = sides
+    if point.is_virtual:
+        focal_point = f"{_length_text(-point.distance)} {back} (virtual)"
+        return focal_point, "none, the light spreads"
+    focal_point = f"{_length_text(point.distance)} {ahead}"
+    if point.expected_distance is None:
+        return focal_point, "none, too faint or right at the glass"
+    return focal_point, f"{_length_text(point.expected_distance)} {ahead}"
+
+
+def _focus(
+    element: Lens | CurvedMirror, design_wavelength: float
+) -> tuple[tuple[DerivedValue, ...], tuple[str, ...]]:
+    """The values and notes about where an element focuses light."""
+    points = focal_points(element, design_wavelength)
+    if not points:
+        return (DerivedValue(label="Focal length", text="none, it doesn't focus"),), ()
+    values = [
+        DerivedValue(
+            label="Focal length",
+            text=_length_text(points[0].focal_length),
+            tooltip="For rays close to the axis, at the Design Wavelength.\n"
+            "Negative if light from far away spreads instead of meeting in a point.",
+        )
+    ]
+    for point in points:
+        if isinstance(element, CurvedMirror):
+            origin, sides = "", ("in front of the mirror", "behind its surface")
+        elif point.from_front:
+            origin, sides = ", light from the front", ("behind the rear", "before the rear")
+        else:
+            origin, sides = ", light from the rear", ("before the front", "behind the front")
+        focal_point, expected = _distance_texts(point, sides)
+        values += [
+            DerivedValue(
+                label=f"Focal point{origin}",
+                text=focal_point,
+                tooltip="The crosshair: where rays close to the axis meet, or seem to come from\n"
+                "(virtual). Measured on the axis, from the surface where the light leaves.",
+            ),
+            DerivedValue(
+                label=f"Expected focus{origin}",
+                text=expected,
+                tooltip="The dot: where the light should really be brightest. Rays far from the\n"
+                "axis meet elsewhere, and a small aperture pulls the focus closer.\n"
+                "Measured like the focal point.",
+            ),
+        ]
+    if all(point.is_virtual for point in points):
+        return tuple(values), ()
+    note = (
+        "The expected focus (the dot) is for a plane wave along the axis that fills the whole "
+        "aperture, at the Design Wavelength. Light from a shorter or tilted Line Source, a "
+        "Gaussian Beam or a Point Source is brightest somewhere else."
+    )
+    return tuple(values), (note,)

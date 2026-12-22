@@ -88,7 +88,7 @@ The packages build on each other: do them in order, one at a time.
 | WP2.8 Builder | done | WP2.7 |
 | WP2.9 Acceptance and polish | open | all |
 | WP2.10 Handles for rotation and shape | done | WP2.8 |
-| WP2.11 Focal points | open | WP2.10 |
+| WP2.11 Focal points | done | WP2.10 |
 
 **For every M2 package**
 - Behaviour goes into Qt-free classes in `app/` where it can (SPEC §4), and the widgets stay thin. Those classes get ordinary tests.
@@ -544,7 +544,7 @@ The packages build on each other: do them in order, one at a time.
 
 ### WP2.11 Focal points
 
-- [ ] **Status**
+- [x] **Status**: done 2026-12-22
 - **Goal:** one sees where a Lens should focus, and how far the real focus is from the textbook one. Asked for by the user on 2026-12-22, brought forward from M3.
 - **Known from M1:** the brightest point lies short of the paraxial focus, by 3.8% of f at NA 0.25 and 6.6% at NA 0.33, from physics alone (diffraction and spherical aberration). The Presets have an NA near 0.3.
 - **Decided by the user on 2026-12-22: both marks.** A small **crosshair at the paraxial (textbook) focal point**, and a **small dot where the brightest point is expected**.
@@ -555,6 +555,43 @@ The packages build on each other: do them in order, one at a time.
   4. **Calculated values in the Properties panel:** the focal length, and the distances of both marks from the Lens. In words: what the dot assumes, and that another Source (shorter than the aperture, tilted, a Point Source) focuses elsewhere.
 - **Not here:** marks that take the actual Sources or other elements in the way into account; elements on an Optical Axis get marks if that costs nothing extra.
 - **Acceptance:** the paraxial values agree with independently calculated numbers, for all five Presets in both directions. The dot agrees with the simulated brightest point on the axis (time-averaged Intensity) for at least three Lenses of different NA and form and one concave mirror. State the differences, and set the test's tolerance from the grid error known from V3, not from the result. 60 Frames per second while a Lens is reshaped. Dimensional check. New README pictures, which still show the old round handle.
+- **Notes:**
+  - **Built.** Without Qt: `app/expected_focus.py` (rays, interference, search for the brightest point) and `app/focal_points.py` (textbook values, `focal_marks` of a node, `scene_focal_marks`). Drawn in `gui/overlays.py`, by `SceneOverlays` and `MovingOutline`. Values and note of the panel: `app/derived_values.py`. Rules and looks are in SPEC §6, *Focal points*. New terms: Focal point, Expected focus.
+  - **Textbook values** agree with ray transfer matrices to 10⁻⁹ for all five Presets in both directions, and with a Lens calculated by hand.
+  - **The dot against the simulation.** Distances from the vertex in wavelengths, difference = (simulated − expected) / f:
+
+    | Element | NA | a²/(λ f) | f | Focal point | Expected focus | Simulated at 12 / 18 / 24 cells/λ | Difference |
+    |---|---|---|---|---|---|---|---|
+    | Plano-convex, curved side first | 0.30 | 9.0 | 100 | 92.67 | 87.23 | 86.21 / 86.75 / 86.81 | −1.02 / −0.48 / −0.42% |
+    | Plano-convex, flat side first | 0.30 | 9.0 | 100 | 100 | 82.17 | 81.94 / 82.17 / 82.52 | −0.23 / −0.01 / +0.35% |
+    | Biconvex | 0.39 | 11.6 | 77.32 | 72.68 | 64.22 | 63.66 / 63.98 / 64.12 | −0.73 / −0.32 / −0.13% |
+    | Meniscus | 0.20 | 8.6 | 204.9 | 189.81 | 165.27 | 163.82 / 164.86 / 164.93 | −0.70 / −0.20 / −0.16% |
+    | Concave mirror | 0.40 | 12.0 | 75 | 75 | 74.07 | 73.72 / 74.03 / 74.09 | −0.46 / −0.04 / +0.03% |
+
+    - The known error of the grid at 12 / 18 / 24 cells/λ is −0.87 / −0.33 / −0.23% (V3, WP1.14), and 0.75% for a mirror at 12. The test runs at 12 and allows twice that. The limit was set before the comparison.
+    - At 24 cells/λ, the two plano-convex cases (−0.42%, +0.35%) are beyond the V3 error. With the finite Source and the rim (below) the calculation gives 87.01 and 82.51, so 0.2% or less remains.
+  - **The Presets in a new Project lie further off,** because their Fresnel number is only around 3. Same units, at 10 / 20 cells/λ:
+
+    | Preset | f | Focal point | Expected focus | Difference |
+    |---|---|---|---|---|
+    | Biconvex | 61.18 | 58.74 | 54.01 | −2.00 / −0.33% |
+    | Plano-convex, light from the front | 59.96 | 54.81 | 51.19 | −2.23 / −1.03% |
+    | Plano-convex, from the rear | 59.96 | 59.96 | 48.89 | −1.51 / −0.35% |
+    | Meniscus, from the front | 57.93 | 50.88 | 45.66 | −2.00 / −0.70% |
+    | Meniscus, from the rear | 57.93 | 59.54 | 44.59 | −2.71 / −1.57% |
+    | Concave mirror | 60 | 60 | 58.60 | −1.51 / −0.46% |
+
+    - **The grid explains 1.55% at 10 cells/λ and about 0.3% at 20. The rest is physics that the dot leaves out**, each checked with a calculation of its own: a Line Source as long as the aperture is weaker near its ends, and a wave is weaker along the rim of the glass, the more the thicker the rim. With both, the calculation gives 50.64 for the plano-convex Preset from the front (simulated 50.57) and 45.38 for the meniscus from the front (45.26).
+    - **Not fully explained:** the meniscus from the rear. The simulation settles at 43.7 on ever finer grids, the calculation with both effects at 44.8. Its outer rays (beyond 92% of the aperture) are totally reflected, and those beside them leave almost along the surface, where rays are a poor description. With the aperture reduced to 16 wavelengths on either side of the axis, so that no ray is totally reflected, 0.25 wavelengths (0.4% of f) remain. That fits, but isn't a proof.
+    - Both effects were left out on purpose: the plan defines the dot for a plane wave and by rays, and they would need the Source. Adding them later means a weight per ray in `axial_intensity`.
+  - **Time for one Lens**, both directions: 0.6 to 1.6 ms for the Presets in a new Project, 2 ms at most while a surface is bent from limit to limit. In a Scene 2048 cells high 0.7 to 3 ms, at most 6.4 ms. At 4096 up to 12 ms. A move or a rotation costs 0.02 ms, as the result is kept. No Numba needed.
+  - **60 Frames per second: met.** `gui_scenarios.py --project examples/plano_convex_lens_2048.json --drag 8 --reshape radius_1 --offscreen` on an idle GPU (3 to 5%, 300 MHz just before), one run of 3 s: 62.6 Frames/s, 95% of the intervals at most 17.4 ms, the longest 19.6 ms. Not measured in a real fullscreen window.
+  - **Decided here:** pink, because cyan, white, green, yellow, orange and violet have a meaning already. No dot below 3.6 times the incident intensity: an empty slit alone makes 1.80, and a weak Lens hardly moves that maximum. Marks on an Optical Axis cost nothing extra, so they are there.
+  - **Dimensional check:** 1/f = [–] · (1/[m] + [–] · [m]/[m²]) = [1/m]. Distances f · [–] = [m]. Phase k r = [rad/m] · [m] = [rad]. Amplitude √(T/cos θ · ds/dh) · dh / √r = [m]/[√m] = [√m], and |U|² = [m]/λ = [–]. Lag y² / (√(x² + y²) + x) = [m]. Panel: [m] · 10⁶ = [µm]. As a test: all lengths scaled by 550 · 10⁻⁹ give the same result, scaled.
+  - **Tests:** new `test_app_expected_focus.py`, `test_app_focal_points.py`, `test_solver_focal_points.py` (14 s), and new ones in `test_gui_overlays.py` and `test_gui_node_dragging.py`. Run and passed, without `performance`: these, and `test_app_overlays`, `_project_tree`, `_property_editor`, `_shape_handles`, `test_interface_units`, `test_model_imports`, `test_gui_builder`, `_properties`, `_editor_window`, `_scenario`. On the way, `test_absurd_input_never_breaks_anything` found an overflow for sizes of 1e300, which is fixed.
+    - **Changed expectation:** a Lens now always has a note in the panel, about what the dot assumes.
+    - **Not run:** all other files, and everything marked `performance`.
+  - **By hand, look at:** whether the marks are easy to see without disturbing, and whether the panel's four distances are clear.
 
 ## M3: Optical design convenience (outline)
 

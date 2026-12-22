@@ -49,16 +49,18 @@ from wave_dojo.app import (  # noqa: E402
     PrecomputePhase,
     add_node,
     builder_node,
+    focal_marks,
     handles,
     node_at,
     place_node,
     replace_node,
     rotation_handle,
+    scene_focal_marks,
 )
 from wave_dojo.gui import node_dragging  # noqa: E402
 from wave_dojo.gui.dialogs import SaveChoice  # noqa: E402
 from wave_dojo.gui.editor_window import EditorWindow  # noqa: E402
-from wave_dojo.gui.overlays import GUIDE_COLOUR  # noqa: E402
+from wave_dojo.gui.overlays import GUIDE_COLOUR, MARK_COLOUR  # noqa: E402
 from wave_dojo.model import (  # noqa: E402
     AxisEntry,
     BasicShape,
@@ -450,6 +452,38 @@ def test_bending_a_lens_until_it_diverges(window):
     assert replace(bent, radius_1=lens.radius_1) == lens
     window.undo()
     assert node_at(window.document.project, LENS_PATH) == lens
+
+
+def test_the_focal_marks_follow_a_lens_that_is_moved_and_bent(window):
+    """In both views, before the button is released. The Project keeps the old Lens until then."""
+
+    def has_mark(view, mark):
+        point = position(view, mark.x, mark.y)
+        row, column = int(point.y()), int(point.x())
+        square = pixels(view)[row - 12 : row + 13, column - 12 : column + 13, :3].astype(int)
+        return bool((np.abs(square - np.array(MARK_COLOUR.getRgb()[:3])).max(axis=2) < 40).any())
+
+    view = window.views.field_view
+    before = scene_focal_marks(window.document.project.scene)
+    for start, shift in (
+        (pixel(view, 30, 22), QPointF(60, 90)),
+        (shape_handles_in(window, view)["radius_1"], QPointF(6, 0)),
+    ):
+        press(view, start)
+        move(view, start + shift / 2)
+        move(view, start + shift)
+        settle()
+        lens = window.views.dragging._placement.node
+        marks = focal_marks(lens, LENS_PATH, window.document.project.scene.design_wavelength)
+        assert len(marks) == 4 and marks != before
+        width = window.document.project.scene.width
+        shown = [mark for mark in marks if 0 < mark.x < width]
+        assert len(shown) >= 2
+        assert all(has_mark(each, mark) for each in window.views.views for mark in shown)
+        assert scene_focal_marks(window.document.project.scene) == before
+        window.views.dragging.cancel()
+        release(view, start)
+        assert scene_focal_marks(window.document.project.scene) == before
 
 
 def test_dragging_a_vertex(window):

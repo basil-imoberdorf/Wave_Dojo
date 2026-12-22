@@ -365,6 +365,8 @@ A new item is named after its type with the lowest free number ("Lens 1").
 | Sources | cyan: a dot (Point Source), or a line with arrows in the emitting directions (Line Source and Gaussian Beam): one arrow toward local +x if it is one-sided, one each way if it is two-sided |
 | Probes | orange line |
 | Optical Axis | thin dashed grey line |
+| Focal point | pink crosshair, open in the middle. A virtual one is paler and has broken arms |
+| Expected focus | small pink dot |
 | Selected node | thicker outline and its handles |
 | Overlaps | a warning icon |
 
@@ -374,6 +376,14 @@ A new item is named after its type with the lowest free number ("Lens 1").
 - An **Optical Axis** runs from its origin, where the first Gap begins, to the border of the Scene, or to the end of its last element if that is further.
 - With the Scene selected in the tree, its Edges are the thicker lines.
 - The overlays are shown whenever the program starts: the switch in the View menu isn't remembered.
+
+**Focal points** (WP2.11). Every Lens and Curved Mirror with some power shows them, also those on an Optical Axis. Those of the selected one are a little larger.
+- **The Focal point** (crosshair) is the textbook one, for rays close to the axis: 1/f = (n − 1) (1/R₁ − 1/R₂ + (n − 1) t / (n R₁ R₂)), at the distance f (1 − (n − 1) t / (n R₁)) behind the rear vertex, with n at the Design Wavelength. For light from the other side, −R₂ and −R₁ take the places of R₁ and R₂. A mirror has one, R/2 from its front surface. It is virtual where the light only seems to come from it: at a diverging Lens or a convex mirror, or inside the glass.
+- **The Expected focus** (dot) is the brightest point on the axis for a plane wave along the axis that fills the whole aperture, at the Design Wavelength. It is calculated without the solver, from exact rays through both surfaces and the interference of what leaves the glass (`app/expected_focus.py`). A Lens has one on each side, for light from the other. They differ for an asymmetric Lens.
+- **No dot** where the light spreads, where the brightest point is within a wavelength of the glass, or where it is less than 3.6 times as bright as the incident wave. That is twice what an empty slit reaches by diffraction alone. A half aperture above 1000 wavelengths isn't calculated.
+- **They ignore everything else in the Scene**, also the Sources that are there. The Properties panel says so. Its calculated values are the focal length and the distance of each mark from the vertex on its side.
+- **Accuracy of the dot**, in % of f: for four Lenses (NA 0.2 to 0.4) and a mirror with Fresnel numbers a²/(λ f) of 8 or more (a: half aperture), the simulated focus is within 0.5% at 24 cells per wavelength, and 1.0% at 12. The Presets in a new Project have Fresnel numbers around 3, and the simulated focus lies 0.3 to 1.6% closer than the dot at 20 cells per wavelength, and 1.5 to 2.7% (about 0.9 µm at most) at the usual 10. Part of that is the grid. The rest is real and left out of the dot: the wave is weaker near the ends of a Line Source and along the rim of the glass. The brightness changes little over such a distance.
+- The mouse goes through the marks. While a node is dragged, they follow its outline.
 
 **Mouse and keyboard**, the same in both views:
 - A click selects the topmost node: Sources, then Probes, then Optical Axes, each within 6 px of what is drawn, then the last Optical Element in tree order that contains the point. If there is none, an Optical Element whose outline is within 6 px, so that thin ones can be hit too. Edges are not hit.
@@ -432,7 +442,7 @@ These automated tests must pass before M1 is complete. Scenes are built in code,
 ## 8. Performance targets (RTX 2070 SUPER, 8 GB VRAM, 16 GB RAM)
 
 - **Solver:** at least 12 G cell-updates/s at 2048² and at 4096² with the full medium. The step kernel is bound by memory bandwidth, so its speed follows the bytes it moves per cell-update: 16 for u^n, u^(n−1), C and u^(n+1), plus 8 for the Intensity on every second step (§3.6), plus 4 for the damping field in Scenes with an absorbing Material (§3.4). Measured (WP1.16), the same from 2048² to 4416²: 19.5 G/s without an absorbing Material (20 bytes on average), 16.3 G/s with one (24 bytes), and 32 G/s for the bare 5-point stencil (12 bytes). Each is about 390 GB/s, 87% of the memory's 448 GB/s. The neighbour and reflectivity reads of the fourth-order stencil come from the cache (WP1.15). **That needs enough blocks per launch:** with Taichi's default limit of 1280 blocks, threads jump across large grids and the neighbour rows are read from memory again, which cost 11% at 2048² and 43% at 4096². `initialize_taichi` raises the limit to 32,768 (WP1.16).
-- **Playback:** 60 Frames per second at 2048² and default speed, with the Scene overlays shown. 4096² is the stretch goal. Measured (WP2.9) with the whole editor fullscreen on 2560 × 1440, both views, all panels and a selected Lens: 62 Frames/s with the fixed and the auto scale, 95% of the intervals below 17.3 ms, the longest 48 ms. No limit is set for how long the interface may stand still during an automatic Precompute at 2048². Measured: at most 0.07 s on an unchanged grid, and 0.15 to 0.38 s on a new one, while kernels compile (§4).
+- **Playback:** 60 Frames per second at 2048² and default speed, with the Scene overlays shown. 4096² is the stretch goal. Measured (WP2.9) with the whole editor fullscreen on 2560 × 1440, both views, all panels and a selected Lens: 62 Frames/s with the fixed and the auto scale, 95% of the intervals below 17.3 ms, the longest 48 ms. While a Lens with its focal points is reshaped (WP2.11, offscreen window of 1800 × 1000): 62 Frames/s. No limit is set for how long the interface may stand still during an automatic Precompute at 2048². Measured: at most 0.07 s on an unchanged grid, and 0.15 to 0.38 s on a new one, while kernels compile (§4).
 - **Rasterization:** under 0.2 s at 2048² and under 1 s at 4096² for any Scene, warm (WP1.11). The first call in a process takes about 0.5 s more (importing Numba, loading its cached kernel), which the worker does when it starts.
 - **Seeking:** under 0.5 s with the default Checkpoint budget. Measured at 2048² (WP2.9): at most 0.30 s, from the time slider to the new Frame.
 

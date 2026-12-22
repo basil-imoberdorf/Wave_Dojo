@@ -21,6 +21,11 @@ Below it, the picture shows the node where the waves still see it: thin, and wit
 **Handles** come above all outlines, white with a dark border: an arrow bent into a circle on a dark
 disc for the rotation, small squares for sizes, and small round ones on the surfaces that they bend.
 They are smaller than a Point Source's dot, which is cyan.
+
+**Focal marks** (``app/focal_points.py``) lie between the outlines and the handles, in a colour of
+their own: a crosshair at every Focal point and a small dot at every Expected focus. The crosshair
+is open in the middle, so that it doesn't hide the light there, and the dot fits in where both are
+at the same place. It turns with its element. That of a virtual Focal point is dashed and dimmer.
 """
 
 import math
@@ -32,15 +37,19 @@ from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QPolygon
 
 from wave_dojo.app import (
     ROTATION_HANDLE_RADIUS,
+    FocalMark,
+    MarkKind,
     NodePath,
     Outline,
     OverlayStyle,
     Placement,
     ShapeHandle,
     edge_outlines,
+    focal_marks,
     handles,
     node_outlines,
     pieces_within,
+    scene_focal_marks,
     scene_outlines,
 )
 from wave_dojo.model import Project, Scene
@@ -71,6 +80,16 @@ ARROW_SPAN = 270.0  # [°]
 ARROW_HEAD = 7.0  # [px] its length and width
 SIZE_HANDLE_WIDTH = 7.0  # [px] of the square
 BENDING_HANDLE_RADIUS = 4.0  # [px]
+MARK_COLOUR = QColor(255, 70, 190)  # the crosshairs and dots of the focal marks
+VIRTUAL_MARK_COLOUR = QColor(215, 150, 195)
+MARK_HALO_COLOUR = QColor(0, 0, 0, 235)
+MARK_LINE_WIDTH = 2.0  # [px]
+CROSSHAIR_GAP = 5.0  # [px] from its middle to where its four arms begin
+CROSSHAIR_ARM = 8.0  # [px] length of an arm
+VIRTUAL_DASH = 2.7  # [px] a dashed arm is a dash, a space and a dash of this length
+FOCUS_DOT_RADIUS = 2.7  # [px]
+SELECTED_MARK_GROWTH = 1.3  # [-] marks of the selected node are larger by this factor
+MARK_MARGIN = 21.0  # [px] a mark reaches no further from its point
 GUIDE_COLOUR = QColor(110, 255, 140)  # the centre line, unlike everything else that is drawn
 GUIDE_WIDTH = 2.0  # [px]
 
@@ -82,6 +101,7 @@ class SceneOverlays:
     def __init__(self, project: Project) -> None:
         self._project = project
         self._outlines: tuple[float, tuple[Outline, ...]] | None = None  # (pixel size [m], they)
+        self._marks: tuple[FocalMark, ...] | None = None
         self.selection: NodePath | None = None
         self.dragging = False  # the selected node is drawn elsewhere, by a MovingOutline
         self.visible = True
@@ -91,7 +111,7 @@ class SceneOverlays:
     def show_project(self, project: Project) -> None:
         previous, self._project = self._project, project
         if project.scene is not previous.scene:  # a change of the Display settings keeps the Scene
-            self._outlines = None
+            self._outlines = self._marks = None
             self.revision += 1
 
     def show_selection(self, selection: NodePath | None) -> None:
@@ -121,6 +141,12 @@ class SceneOverlays:
             self._outlines = (pixel_size, outlines)
             self.build_count += 1
         return self._outlines[1]
+
+    def marks(self) -> tuple[FocalMark, ...]:
+        """The focal marks of all Lenses and Curved Mirrors."""
+        if self._marks is None:
+            self._marks = scene_focal_marks(self._project.scene)
+        return self._marks
 
     def draw_handles(self, painter: QPainter, viewport: "Viewport") -> None:
         """Draw the handles that the selected node has in this view."""
@@ -223,6 +249,7 @@ class OverlayImage:
         overlays = self._overlays
         selection = None if overlays.dragging else overlays.selection
         draw_outlines(painter, overlays.outlines(viewport.pixel_size), viewport, selection)
+        draw_focal_marks(painter, overlays.marks(), viewport, selection)
         overlays.draw_handles(painter, viewport)
         painter.end()
         image.setDevicePixelRatio(1.0)  # from here on, only copied
@@ -231,21 +258,24 @@ class OverlayImage:
 
 
 class MovingOutline:
-    """What is drawn while a node is dragged: its outline as it would become, the handle that is
-    dragged, if any, and the guide line while the node is on the Scene's centre line. One for both
-    views."""
+    """What is drawn while a node is dragged: its outline and its focal marks as they would become,
+    the handle that is dragged, if any, and the guide line while the node is on the Scene's centre
+    line. One for both views."""
 
     def __init__(self) -> None:
         self._moving: tuple[NodePath, Placement, Scene] | None = None
         self._outlines: tuple[float, tuple[Outline, ...]] | None = None  # (pixel size [m], they)
+        self._marks: tuple[FocalMark, ...] = ()
 
     def show(self, path: NodePath, placement: Placement, scene: Scene) -> None:
         """Draw a node, which needn't be in the Scene, at a placement."""
         self._moving = (path, placement, scene)
         self._outlines = None
+        self._marks = focal_marks(placement.node, path, scene.design_wavelength)
 
     def clear(self) -> None:
         self._moving = self._outlines = None
+        self._marks = ()
 
     def _outlines_at(self, pixel_size: float) -> tuple[Outline, ...]:
         path, placement, scene = self._moving
@@ -270,6 +300,7 @@ class MovingOutline:
                 painter.setPen(QPen(colour, width))
                 painter.drawPolyline(line)
         draw_outlines(painter, self._outlines_at(viewport.pixel_size), viewport, path)
+        draw_focal_marks(painter, self._marks, viewport, path)
         if placement.shape_handle is not None:
             _draw_shape_handle(painter, viewport, placement.shape_handle)
         if placement.rotation_handle is not None:
@@ -290,12 +321,68 @@ class MovingOutline:
         if placement.rotation_handle is not None:
             groups.append(np.array([placement.rotation_handle]))
         everything = QRect(0, 0, *viewport.size)
-        return [viewport.bounds(points, MOVING_MARGIN) & everything for points in groups]
+        areas = [viewport.bounds(points, MOVING_MARGIN) & everything for points in groups]
+        for mark in _marks_in(self._marks, viewport):
+            areas.append(viewport.bounds(np.array([(mark.x, mark.y)]), MARK_MARGIN) & everything)
+        return areas
 
 
 def _centre_line(scene: Scene) -> np.ndarray:
     """The two ends [m] of the Scene's horizontal centre line."""
     return np.array([(0.0, scene.height / 2), (scene.width, scene.height / 2)])
+
+
+def _marks_in(marks: tuple[FocalMark, ...], viewport: Viewport) -> list[FocalMark]:
+    """The marks that a picture shows. A weak Lens has its Focal point far outside."""
+    x_min, y_min, x_max, y_max = viewport.rectangle(MARK_MARGIN)  # [m]
+    return [mark for mark in marks if x_min <= mark.x <= x_max and y_min <= mark.y <= y_max]
+
+
+def _crosshair(centre: QPointF, angle: float, size: float, dashed: bool) -> QPainterPath:
+    """Four arms around a point [px], along and across an axis at an angle [rad]. ``size`` is a
+    factor [-]."""
+    begin, end = CROSSHAIR_GAP * size, (CROSSHAIR_GAP + CROSSHAIR_ARM) * size  # [px]
+    dash = VIRTUAL_DASH * size  # [px]
+    pieces = ((begin, begin + dash), (end - dash, end)) if dashed else ((begin, end),)
+    path = QPainterPath()
+    for quarter in range(4):
+        direction = angle + quarter * math.pi / 2  # [rad] counter-clockwise, with y down
+        along = QPointF(math.cos(direction), -math.sin(direction))  # [-]
+        for start, stop in pieces:
+            path.moveTo(centre + start * along)
+            path.lineTo(centre + stop * along)
+    return path
+
+
+def draw_focal_marks(
+    painter: QPainter,
+    marks: tuple[FocalMark, ...],
+    viewport: Viewport,
+    selection: NodePath | None = None,
+) -> None:
+    """Draw crosshairs and dots with their halos, those of the selected node on top and larger. A
+    dot comes above a crosshair. The painter's coordinates are those of ``draw_outlines``."""
+    shown = _marks_in(marks, viewport)
+    shown.sort(key=lambda mark: (mark.path == selection, mark.kind is MarkKind.EXPECTED_FOCUS))
+    for mark in shown:
+        (centre,) = viewport.to_pixels(np.array([(mark.x, mark.y)]))  # [px]
+        size = SELECTED_MARK_GROWTH if mark.path == selection else 1.0  # [-]
+        if mark.kind is MarkKind.EXPECTED_FOCUS:
+            radius = FOCUS_DOT_RADIUS * size  # [px]
+            for colour, reach in ((MARK_HALO_COLOUR, radius + HALO_WIDTH), (MARK_COLOUR, radius)):
+                dot = QPainterPath()
+                dot.addEllipse(centre, reach, reach)
+                painter.fillPath(dot, colour)
+            continue
+        virtual = mark.kind is MarkKind.VIRTUAL_FOCAL_POINT
+        arms = _crosshair(centre, mark.angle, size, dashed=virtual)
+        for colour, width in (
+            (MARK_HALO_COLOUR, MARK_LINE_WIDTH + 2 * HALO_WIDTH),
+            (VIRTUAL_MARK_COLOUR if virtual else MARK_COLOUR, MARK_LINE_WIDTH),
+        ):
+            pen = _pen(colour, width)
+            pen.setCapStyle(Qt.PenCapStyle.FlatCap)
+            painter.strokePath(arms, pen)
 
 
 def _draw_rotation_handle(

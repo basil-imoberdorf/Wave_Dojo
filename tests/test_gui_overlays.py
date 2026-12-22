@@ -5,6 +5,7 @@ Offscreen, with a fake worker whose Frames are white. The outlines themselves an
 are tested without Qt in ``test_app_overlays.py``.
 """
 
+import math
 import os
 import sys
 from dataclasses import replace
@@ -37,13 +38,18 @@ from PySide6.QtWidgets import QApplication, QLineEdit  # noqa: E402
 
 from wave_dojo.app import (  # noqa: E402
     SCENE_PATH,
+    BuilderItem,
+    MarkKind,
+    add_node,
+    builder_node,
     node_at,
     replace_node,
+    scene_focal_marks,
 )
 from wave_dojo.app.number_text import MICROMETRE  # noqa: E402
 from wave_dojo.gui.dialogs import SaveChoice  # noqa: E402
 from wave_dojo.gui.editor_window import EditorWindow  # noqa: E402
-from wave_dojo.gui.overlays import SINGLE_LINE_WIDTH  # noqa: E402
+from wave_dojo.gui.overlays import MARK_COLOUR, SINGLE_LINE_WIDTH  # noqa: E402
 from wave_dojo.gui.scene_plot import BACKGROUND  # noqa: E402
 from wave_dojo.model import Pose  # noqa: E402
 
@@ -140,6 +146,82 @@ def test_the_view_menu_hides_the_overlays(window):
     window.overlays_action.trigger()
     click(view, 60e-6, 16.5e-6)
     assert window.document.selection == CIRCLE_PATH
+
+
+def coloured(picture, colour, near=40):
+    """Which pixels of a picture have nearly a colour."""
+    difference = picture[..., :3].astype(int) - np.array(colour.getRgb()[:3])
+    return np.all(np.abs(difference) < near, axis=2)
+
+
+def around(view, x, y, reach=16):
+    """The pixels of a view around a point [m] of the Scene."""
+    point = position(view, x, y)
+    row, column = int(point.y()), int(point.x())
+    return pixels(view)[row - reach : row + reach + 1, column - reach : column + reach + 1]
+
+
+def test_the_focal_marks_are_drawn_at_their_points_in_both_views(window):
+    scene = window.document.project.scene
+    marks = scene_focal_marks(scene)
+    assert [mark.kind for mark in marks] == [MarkKind.FOCAL_POINT, MarkKind.EXPECTED_FOCUS] * 2
+    behind = [mark for mark in marks if mark.x > 30e-6]
+    crosshair, dot = behind
+    for view in window.views.views:
+        mark = coloured(around(view, dot.x, dot.y, reach=6), MARK_COLOUR)
+        rows, columns = np.nonzero(mark)
+        assert 9 <= len(rows) <= 45  # [px] a dot of about 5 px
+        assert abs(rows.mean() - 6) <= 1 and abs(columns.mean() - 6) <= 1
+        mark = coloured(around(view, crosshair.x, crosshair.y), MARK_COLOUR)
+        assert not mark[13:20, 13:20].any()  # open in the middle
+        for arm in (mark[16:18, 3:11], mark[16:18, 22:30], mark[3:11, 16:18], mark[22:30, 16:18]):
+            assert np.count_nonzero(arm.any(axis=0)) + np.count_nonzero(arm.any(axis=1)) >= 6
+    window.overlays_action.trigger()
+    settle()
+    for view in window.views.views:
+        assert np.all(around(view, dot.x, dot.y) == 255)  # the white Frame
+
+
+def test_a_virtual_focal_point_looks_different(window):
+    project = window.document.project
+    element = builder_node(BuilderItem.BICONCAVE_LENS, project.scene, 50e-6, 25e-6)
+    window.document.apply(add_node(project, element))
+    settle()
+    virtual = [
+        mark
+        for mark in scene_focal_marks(window.document.project.scene)
+        if mark.kind is MarkKind.VIRTUAL_FOCAL_POINT
+    ]
+    assert len(virtual) == 2
+    picture = around(window.views.field_view, virtual[1].x, virtual[1].y)
+    assert not coloured(picture, MARK_COLOUR).any()
+    assert np.any(picture != 255)
+
+
+def test_a_click_goes_through_a_mark(window):
+    """The Expected focus of the Lens lies on the circle."""
+    dot = next(
+        mark
+        for mark in scene_focal_marks(window.document.project.scene)
+        if mark.kind is MarkKind.EXPECTED_FOCUS and mark.x > 30e-6
+    )
+    assert abs(dot.x - 60e-6) < 5e-6
+    click(window.views.field_view, dot.x, dot.y)
+    assert window.document.selection == CIRCLE_PATH
+
+
+def test_marks_outside_the_view_or_very_far_away_do_no_harm(window):
+    """A Lens that is nearly flat has its focal points kilometres away."""
+    project = window.document.project
+    element = node_at(project, LENS_PATH)
+    for radius in (1e-2, 1e2, 1e12, math.inf):  # [m]
+        flat = replace(element, radius_1=radius, radius_2=math.inf)
+        window.document.apply(replace_node(window.document.project, LENS_PATH, flat))
+        settle()
+        window.views.show_area((30.0, 16.5), 1e-3)  # [µm], [µm per px]
+        settle()
+        window.views.fit_scene()
+        settle()
 
 
 def test_the_space_around_the_scene_is_painted(window):

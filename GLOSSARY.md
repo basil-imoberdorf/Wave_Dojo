@@ -42,6 +42,14 @@ _Avoid_: Cycle
 An Optical Element bounded by two curved or flat surfaces, defined by surface radii R₁ and R₂, centre thickness, clear aperture and a transparent Material.
 _Avoid_: Flattened circle, lens object
 
+**Focal point**:
+The textbook point where a Lens or Curved Mirror focuses light that arrives along its axis, for rays close to the axis. A crosshair marks it. It is *virtual* where the light only seems to come from it.
+_Avoid_: Focus (without saying which), paraxial focus (in the UI)
+
+**Expected focus**:
+The point on the axis of a Lens or Curved Mirror where a plane wave that fills its aperture is calculated to be brightest. A dot marks it. It lies closer to the element than the Focal point, because of aberration and diffraction.
+_Avoid_: Real focus, true focus, best focus
+
 **Curved Mirror**:
 An Optical Element with one surface defined like a Lens surface and a reflective Material.
 _Avoid_: Concave/convex object

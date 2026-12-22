@@ -194,8 +194,10 @@ def test_differing_wavelengths_are_noted_wherever_glass_or_a_wavelength_is_shown
         assert "0.55 µm" in text, path
     assert notes(different, NodePath(SOURCES, 0)) == ()  # it has the wavelength n is for
     alike = with_waves(None, 550e-9)
-    for path in (SCENE_PATH, SIMULATION_PATH, NodePath(ELEMENTS, 0), NodePath(SOURCES, 1)):
+    for path in (SCENE_PATH, SIMULATION_PATH, NodePath(SOURCES, 1)):
         assert notes(alike, path) == ()
+    (note,) = notes(alike, NodePath(ELEMENTS, 0))
+    assert note.startswith("The expected focus")  # which has nothing to do with it
 
 
 def test_the_scene_shows_which_wavelength_sets_the_grid_and_the_longer_average():

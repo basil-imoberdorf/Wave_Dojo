@@ -34,6 +34,9 @@ when they start.
 - ``derived_values``: the values and warnings below the fields (``derived_values``).
 - ``scene_outlines``, ``node_outlines`` and ``node_at_point``: what is drawn over the waves for each
   node, and which node is at a point (``overlays``).
+- ``focal_points``, ``focal_marks`` and ``scene_focal_marks``: the Focal points and the Expected
+  focus of a Lens or Curved Mirror, and where they are drawn (``focal_points``). The Expected focus
+  is calculated in ``expected_focus``.
 - ``grip_at``, ``handles`` and ``NodeDrag``: moving, rotating and
   reshaping a node with the mouse (the sizes in ``shape_handles.py``),
   ``NewNodeDrag`` and ``middle_of_view``: adding one from the Builder, and
@@ -127,6 +130,14 @@ from wave_dojo.app.estimates import (
     system_memory,
     total_steps,
 )
+from wave_dojo.app.focal_points import (
+    FocalMark,
+    FocalPoint,
+    MarkKind,
+    focal_marks,
+    focal_points,
+    scene_focal_marks,
+)
 from wave_dojo.app.gpu_memory import NotEnoughGpuMemoryError, free_gpu_memory
 from wave_dojo.app.node_dragging import (
     ROTATION_HANDLE_RADIUS,
@@ -211,6 +222,8 @@ __all__ = [
     "DerivedValues",
     "Document",
     "Edit",
+    "FocalMark",
+    "FocalPoint",
     "Frame",
     "FramePipeline",
     "FrameRequest",
@@ -218,6 +231,7 @@ __all__ = [
     "Leftover",
     "Line",
     "MachineCalibration",
+    "MarkKind",
     "Moment",
     "NewNodeDrag",
     "NodeDrag",
@@ -265,6 +279,8 @@ __all__ = [
     "edge_outlines",
     "estimate_precompute",
     "fixed_value_range",
+    "focal_marks",
+    "focal_points",
     "free_gpu_memory",
     "gain_of",
     "gpu_memory_estimate",
@@ -296,6 +312,7 @@ __all__ = [
     "save_calibration",
     "scale_mode_of",
     "scale_unit",
+    "scene_focal_marks",
     "scene_outlines",
     "shift_node",
     "simulation_inputs",
