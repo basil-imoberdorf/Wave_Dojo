@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from wave_dojo.app.playback import Frame, FrameRequest, ViewRequest, draw_frame, step_at
 from wave_dojo.solver import Solver
 
-PREVIEW_DELAY = 0.3  # [s] from the edit until the waves on their way show (SPEC §4.1)
+PREVIEW_DELAY = 0.2  # [s] from the edit until the waves on their way show (SPEC §4.1)
 PREVIEW_INTERVAL = 0.033  # [s] between two Previews of the waves on their way (SPEC §4.1)
 
 

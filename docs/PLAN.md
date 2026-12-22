@@ -127,7 +127,7 @@ The package in brackets has the details in `docs/plan/M2.md`.
 - **The Checkpoint budget is no longer a setting.** It goes from the Properties panel and the Project file. Old files still open: the key is read and ignored. `format_version` stays 1.
 - **At most 4,096 different material values** (pairs of 1/n² and σ) in a Scene, enough for roughly 250 different glasses. More is a clear error. The prototype's second, slower kernel for that case is dropped.
 - **The compiled kernels (PTX) are committed.** The application needs no compiler. NVIDIA's `nvidia-cuda-nvrtc-cu12` is a development dependency.
-- **Previews go straight to the moment on screen.** Only if that takes longer than 0.3 s do the views show the waves on their way.
+- **Previews go straight to the moment on screen.** Only if that takes longer than 0.2 s do the views show the waves on their way (0.3 s until 2026-12-23, see the notes of WP3.5).
 - **Old waves stay in colour for up to 0.2 s after an edit**, then they are greyed out as today.
 - **Taichi goes only when all of this holds** (WP3.6): the full test suite passes; Precompute, seek and Frames are faster on all examples at 1024² and 2048² and on the Lens at 4096²; the fields agree within 5·10⁻⁵ of the largest |u|; the user has tried the application by hand and says go. Until then both solvers exist side by side in tests and benchmarks, but the application has no switch between them.
 - **As before:** the 10 s limit of the automatic Precompute, one worker thread for all GPU calls, Python 3.13. Without a suitable NVIDIA card (Turing or newer) the application says so at its start. There is no CPU fallback.
@@ -389,7 +389,7 @@ The package in brackets has the details in `docs/plan/M2.md`.
     - Memory: Σ ceil([byte] / [byte]) · [byte] = [byte].
 
 ### WP3.5: The waves follow at once
-- [ ] **Status**: open
+- [x] **Status**: done (2026-12-23)
 - **Depends on:** WP3.3 (WP3.4 for the 10 s limit)
 - **Prototype:** `app_progressive_display.patch`, measured with `timeline_native.py`
 - **Deliverables:**
@@ -410,7 +410,8 @@ The package in brackets has the details in `docs/plan/M2.md`.
   - All GUI tests pass.
 - **Then the user tries the application by hand**, before WP3.6.
 - **Notes:**
-  - **Status stays open for one reason:** edits after a pause miss three of the four targets, because the GPU's clocks are low then (WP3.4). Everything else passes. The user judges it in the trial by hand (see "The slow first edit" below).
+  - **The user tried the application by hand on 2026-12-23 and found it good.** One thing changed after it: the waves on their way begin at 0.2 s (below).
+  - **One criterion is met only in part, and accepted by the user after the trial:** edits after a pause miss three of the four targets, because the GPU's clocks are low then (WP3.4). Everything else passes.
   - **Times** from the edit until both views have painted the new waves at the moment on screen (2026-12-23, real window, nothing else on the GPU, Lens, 10 edits each, median and range):
 
     | [ms] | Target | Edits in quick succession | Each after a pause of 10 s |
@@ -431,19 +432,19 @@ The package in brackets has the details in `docs/plan/M2.md`.
     - Playback at 62.3 to 62.7 Frames per second.
     - Stopping at the moment costs 0.7 ms at 1024² (78 ms) and 5 ms at 2048² (516 ms).
     - Waves on their way cost about 6 ms each, so a run at 2048² with the playhead at 90% ends 0.06 s later than with 5%.
-  - **When the moment takes longer than 0.3 s, there is always about 0.1 s of grey,** from 0.2 s until the waves on their way begin at 0.3 s. That follows from the two planned times. With `PREVIEW_DELAY` at 0.2 s most of it would go. Not changed, for the user to decide in the trial.
+  - **Changed afterwards with the user (2026-12-23): the waves on their way begin 0.2 s after the edit** (`PREVIEW_DELAY`), not 0.3 s. The two planned times always left about 0.1 s of grey in between, which are the grey times in the table above. Not measured since. What is left should be the time until the current chunk of steps ends and the Preview is drawn, about 0.03 s when the clocks are up. A run whose moment comes later than 0.3 s shows about three Previews more, which cost about 6 ms each.
   - **Built:** `Previews` (`app/previews.py`) draws Frames of a running Precompute on the worker's thread. The `PrecomputeController` hands them on, the `Player` shows them, and `LinkedViews` decides what is grey. How it works is in the docstrings, the rules are in SPEC §4.1.
   - **An outdated Preview can't be shown.** The function that delivers a Preview is made for one Precompute. The controller drops what it brings unless that Precompute is the running one and not cancelled, and it checks this on the same thread that handles edits. Tested by letting a Preview wait in the event loop while something else happens: an edit, the start of the next Precompute, undo, New, Open, Cancel, a failure, closing. Without the check, 12 tests fail.
   - **The 9 failing GUI tests of the prototype** had the cause that was guessed: `FakeWorker.start_precompute` in `gui_fakes.py` lacked the new argument. The controller turned the `TypeError` into "failed", so no Precompute started. With the argument added, all 139 tests of the prototype passed.
   - **Decided here:**
-    - The 0.3 s and the 0.2 s both count from the edit, not from the start of the Precompute. After a drag held everything back, the 0.3 s count from its release.
+    - The 0.2 s until the waves on their way and the 0.2 s until the grey both count from the edit, not from the start of the Precompute. After a drag held everything back, the first of them counts from its release.
     - The 0.2 s count per image and are not prolonged by more edits. Otherwise a held arrow key would leave old waves beside a Lens that moves away.
     - A failure or Cancel greys out a Preview that is already on screen, because it could be neither played nor zoomed.
     - A zoom after the moment has passed is drawn at the next Checkpoint, from the Checkpoints alone. So it needs no extra GPU memory.
       - **What zooming all the time costs:** the solver then goes back after every Checkpoint that follows the moment. Each time it repeats the steps from the moment's own Checkpoint to the moment, fewer than one interval. All together that is fewer steps than the run itself has, so the Precompute takes at most about twice as long. The worst case is a moment just before the first Checkpoint. At 90% of the run it is at most about one interval, a tenth of the run at 2048². This is reasoned, not measured.
       - A cancel during such a step back waits for it, at most as long as the longest seek (0.06 s at 2048², 0.23 s at 4096², WP3.3).
     - The auto scale keeps the last Frame's range while the waves are on their way, and jumps at most once, at the moment itself.
-  - **The slow first edit after a pause (WP3.4): decided by the user on 2026-12-22** to leave it as it is, and to judge it in the trial by hand. If it bothers them then, the first candidate is to give the GPU work when a drag starts. The place for it is `PrecomputeController.hold()`, which `EditorWindow` connects to `dragging.began`: it would keep the worker busy until `release()`.
+  - **The slow first edit after a pause (WP3.4): decided by the user on 2026-12-22** to leave it as it is, and to judge it in the trial by hand. It was accepted in the trial, so nothing was built. If it ever bothers them, the first candidate is to give the GPU work when a drag starts. The place for it is `PrecomputeController.hold()`, which `EditorWindow` connects to `dragging.began`: it would keep the worker busy until `release()`.
   - **Side effects to know:**
     - The progress bar and Cancel appear in the status bar at every edit, for as long as the Precompute runs.
     - While the waves are on their way, the time label keeps showing the moment they are on their way to.
@@ -461,7 +462,7 @@ The package in brackets has the details in `docs/plan/M2.md`.
     - Range of the auto scale on the way: largest value [-] · A_max [u] / Gain [-] = [u], and for the Intensity [-] · A_max² [u²] / Gain² [-] = [u²].
   - **For the trial by hand** (`plano_convex_lens` and `plano_convex_lens_2048`):
     1. Pause early in the run and move the Lens with single arrow keys. The new waves replace the old ones without any grey.
-    2. The same late in the run at 2048². Grey for about 0.1 s, then waves running up to the moment, then exactly that moment. Is the short grey annoying? Then the waves could begin at 0.2 instead of 0.3 s.
+    2. The same late in the run at 2048². At most a very short grey, then waves running up to the moment, then exactly that moment. Is the grey that is left annoying?
     3. Drag the Lens while it plays. Nothing is computed until the release, then playback goes on from the same moment.
     4. **The slow first edit:** late in the run, touch nothing for at least 10 s, then make one edit. Compare with several edits in quick succession. Does the difference bother you?
     5. Hold an arrow key down for a second or two. The view turns grey, and the waves come after the release.
