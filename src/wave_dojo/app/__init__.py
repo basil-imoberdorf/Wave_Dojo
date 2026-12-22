@@ -13,6 +13,9 @@ when they start.
   to it through futures (``worker``).
 - ``MachineCalibration``: this machine's measured speeds, cached once per machine
   (``calibration``).
+- ``PrecomputeController``: when to start, cancel, wait for or refuse a Precompute, and which run
+  is the present Scene's (``precompute_controller``). ``free_gpu_memory`` for its first limit
+  (``gpu_memory``).
 - ``PlaybackClock``, ``FramePipeline``, ``FrameRequest`` and ``render_frame``: which step to show,
   and the Frames the worker computes for the views (``playback``).
 - ``colormap_table``: the RGBA lookup tables of the colormaps (``colormaps``).
@@ -105,18 +108,29 @@ from wave_dojo.app.estimates import (
     gpu_memory_estimate,
     maximum_refractive_index,
     minimum_checkpoint_interval,
+    solver_gpu_memory,
     system_memory,
     total_steps,
 )
+from wave_dojo.app.gpu_memory import NotEnoughGpuMemoryError, free_gpu_memory
 from wave_dojo.app.playback import (
+    START_AND_PLAY,
     TARGET_FRAME_RATE,
     Frame,
     FramePipeline,
     FrameRequest,
+    Moment,
     PlaybackClock,
     ViewRequest,
     render_frame,
     steps_per_period,
+)
+from wave_dojo.app.precompute_controller import (
+    AUTOMATIC_TIME_LIMIT,
+    EDIT_DELAY,
+    PrecomputeController,
+    PrecomputePhase,
+    PrecomputeRun,
 )
 from wave_dojo.app.project_files import ProjectFiles
 from wave_dojo.app.recovery import Leftover, RecoveryCopy
@@ -130,14 +144,17 @@ from wave_dojo.app.user_settings import UserSettings, default_user_folder
 from wave_dojo.app.worker import PrecomputeJob, SimulationWorker
 
 __all__ = [
+    "AUTOMATIC_TIME_LIMIT",
     "BUILDER_GROUPS",
     "CHECKPOINT_BYTES_PER_CELL",
     "COLORMAP_NAMES",
     "DISPLAY_PATH",
+    "EDIT_DELAY",
     "MINIMUM_CELLS_PER_WAVELENGTH",
     "SCENE_PATH",
     "SEEK_TIME_LIMIT",
     "SIMULATION_PATH",
+    "START_AND_PLAY",
     "TABLE_SIZE",
     "TARGET_FRAME_RATE",
     "BuilderItem",
@@ -152,12 +169,17 @@ __all__ = [
     "FrameRequest",
     "Leftover",
     "MachineCalibration",
+    "Moment",
     "NodeGroup",
     "NodePath",
+    "NotEnoughGpuMemoryError",
     "PlaybackClock",
+    "PrecomputeController",
     "PrecomputeEstimate",
     "PrecomputeJob",
+    "PrecomputePhase",
     "PrecomputeResult",
+    "PrecomputeRun",
     "ProjectFiles",
     "RecoveryCopy",
     "Simulation",
@@ -184,6 +206,7 @@ __all__ = [
     "duplicate_node",
     "estimate_precompute",
     "fixed_value_range",
+    "free_gpu_memory",
     "gain_of",
     "gpu_memory_estimate",
     "load_calibration",
@@ -204,6 +227,7 @@ __all__ = [
     "scale_mode_of",
     "scale_unit",
     "simulation_inputs",
+    "solver_gpu_memory",
     "steps_per_period",
     "system_memory",
     "tidy_step",

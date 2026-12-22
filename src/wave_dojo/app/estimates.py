@@ -40,6 +40,7 @@ DEFAULT_CHECKPOINT_BUDGET_SHARE = 0.25  # [-] share of system RAM (SPEC §4.1)
 SEEK_TIME_LIMIT = 0.5  # [s] longest acceptable seek (SPEC §4.1, §8)
 MINIMUM_CELLS_PER_WAVELENGTH = 6.0  # [-] below this the Scene warns (SPEC §3.3, ADR 0005)
 TAICHI_ALLOCATION_BLOCK = 32 * 2**20  # [byte] Taichi 1.7.4 allocates GPU memory in these blocks
+TAICHI_START_MEMORY = 221 * 2**20  # [byte] what ``initialize_taichi`` takes (SPEC §4.2, WP1.16)
 # The shortest worthwhile Checkpoint interval: the recompute between two Checkpoints should take
 # CHECKPOINT_SAVE_SHARE⁻¹ = 10 times as long as saving one (so saving costs at most about 10% of
 # the Precompute), but never more than CHECKPOINT_RECOMPUTE_CAP, which keeps seeks quick.
@@ -114,12 +115,18 @@ def cells_per_wavelength(scene: Scene) -> float:
     return scene.design_wavelength / (maximum_refractive_index(scene) * scene.cell_size)
 
 
-def gpu_memory_estimate(layout: GridLayout) -> int:
-    """GPU memory [byte] of the solver: 5 float32 fields per cell (SPEC §4.2), in Taichi's 32 MiB
-    blocks, plus one block for Taichi's own buffers. Excludes what Taichi takes at its start."""
-    field_bytes = GPU_FIELDS_PER_CELL * BYTES_PER_FLOAT32 * layout.cell_count  # [byte]
+def solver_gpu_memory(cell_count: int) -> int:
+    """GPU memory [byte] of a solver with cell_count cells [-], Sponge Layer included: 5 float32
+    fields per cell (SPEC §4.2), in Taichi's 32 MiB blocks, plus one block for Taichi's own
+    buffers. Excludes what Taichi takes at its start (``TAICHI_START_MEMORY``)."""
+    field_bytes = GPU_FIELDS_PER_CELL * BYTES_PER_FLOAT32 * cell_count  # [byte]
     blocks = math.ceil(field_bytes / TAICHI_ALLOCATION_BLOCK) + 1  # [-]
     return blocks * TAICHI_ALLOCATION_BLOCK
+
+
+def gpu_memory_estimate(layout: GridLayout) -> int:
+    """GPU memory [byte] that a Precompute on this grid takes (``solver_gpu_memory``)."""
+    return solver_gpu_memory(layout.cell_count)
 
 
 def _source_cells(source: Source, layout: GridLayout, time_step: float) -> SourceCells | None:

@@ -18,6 +18,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -190,6 +191,35 @@ def test_a_new_precompute_reuses_the_solver(small_simulation):
     small_simulation.precompute(small_project(duration_steps=60))
     assert small_simulation.solver is solver
     assert small_simulation.result.last_step == 60
+
+
+@pytest.mark.parametrize("method", ["_allocate", "load_sources", "get_state"])
+def test_after_a_failed_precompute_the_next_one_works(taichi_gpu, monkeypatch, method):
+    """The solver may have lost its fields (``_allocate`` runs after the old ones are freed), so
+    the Simulation starts again with a new one."""
+    simulation = Simulation(total_memory=16 * GIB)
+    try:
+        simulation.precompute(small_project(duration_steps=50))
+        project = small_project()
+        larger = replace(project.scene, width=70 * project.scene.cell_size)  # another grid
+        project = replace(project, scene=larger)
+        with monkeypatch.context() as patch:
+
+            def fail(*arguments):
+                raise RuntimeError("no GPU memory left")
+
+            patch.setattr(TaichiSolver, method, fail)
+            with pytest.raises(RuntimeError, match="no GPU memory left"):
+                simulation.precompute(project)
+        assert simulation.result is None and simulation.gpu_memory == 0
+        with pytest.raises(RuntimeError, match="run a Precompute first"):
+            simulation.seek(0)
+        assert simulation.precompute(project).completed
+        simulation.seek(130)
+        reference = straight_run_states(project, [130])
+        assert simulation.solver.get_state().is_identical_to(reference[130])
+    finally:
+        simulation.close()
 
 
 def test_seeking_needs_a_precompute(taichi_gpu):

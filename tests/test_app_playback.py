@@ -11,6 +11,7 @@ import pytest
 from wave_dojo.app import (
     FramePipeline,
     FrameRequest,
+    Moment,
     PlaybackClock,
     ViewRequest,
     steps_per_period,
@@ -96,6 +97,23 @@ def test_seek_restart_and_speed_changes_keep_the_position_continuous():
     clock.restart()
     time.now += 1.0
     assert clock.step_number == 0 and not clock.playing
+
+
+@pytest.mark.parametrize("playing", [True, False])
+def test_a_moment_is_the_same_time_on_another_grid(playing):
+    wall_clock = FakeTime()
+    clock = PlaybackClock(steps_per_period=20, last_step=1000, speed=1, clock=wall_clock)
+    clock.go_to(Moment(time=5e-15, playing=playing), time_step=1.1e-17)  # [s]
+    assert clock.step_number == 455  # 5e-15 / 1.1e-17 = 454.5…, the nearest step
+    assert clock.playing is playing
+    wall_clock.now += 1.0  # [s]
+    assert clock.step_number == (475 if playing else 455)
+
+
+def test_a_moment_beyond_the_end_shows_the_last_step_and_stays():
+    clock = PlaybackClock(steps_per_period=20, last_step=100, speed=1, clock=FakeTime())
+    clock.go_to(Moment(time=1e-14, playing=True), time_step=1e-17)  # [s] step 1000
+    assert clock.step_number == 100 and not clock.playing
 
 
 def test_the_clock_rejects_invalid_settings():

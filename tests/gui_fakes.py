@@ -7,9 +7,21 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from wave_dojo.app import Frame, PrecomputeResult, estimate_precompute
+from wave_dojo.app import Frame, MachineCalibration, PrecomputeResult, estimate_precompute
 from wave_dojo.gui.dialogs import RecoveryChoice, SaveChoice
 from wave_dojo.solver.rendering import AutomaticRange, RenderedImage
+
+# the speeds of the machine that Wave Dojo is developed on, rounded
+FAKE_CALIBRATION = MachineCalibration(
+    cell_update_rate=19e9,
+    absorbing_cell_update_rate=16e9,
+    minimum_step_time=110e-6,
+    checkpoint_save_rate=2.5e9,
+    checkpoint_load_rate=2.7e9,
+    scene_setup_rate=40e6,
+    backend="fake",
+    machine="fake",
+)
 
 
 class FakeClock:
@@ -32,11 +44,10 @@ class FakeWorker:
         self.frame_steps: list[int] = []  # [-] the steps of the Frames asked for
         self.cancel_count = 0  # [-]
         self.closed = False
+        self.calibration = FAKE_CALIBRATION
 
-    def estimate(self, project) -> Future:
-        future: Future = Future()
-        future.set_result(estimate_precompute(project))
-        return future
+    def available_gpu_memory(self) -> int:
+        return 7 * 2**30  # [byte]
 
     def start_precompute(self, project, progress=None) -> SimpleNamespace:
         job = SimpleNamespace(project=project, progress=progress, future=Future())

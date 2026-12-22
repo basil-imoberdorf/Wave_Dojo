@@ -5,9 +5,18 @@ views for a ``FrameRequest`` as they are on screen (zoom, size, Gain). The ``Fra
 a request equal to the Frame already shown and keeps at most one with the worker, so scrubbing,
 zooming and Gain changes all go through the same tick.
 
+**The run shown.** ``show_run`` says which Precompute's Checkpoints there are and whether they are
+the present Scene's. While they are not, playback is held: every control does nothing, and the
+moment and play or pause are kept for the next run. As long as the Outdated Checkpoints still
+exist, zooming and the Gain go on working on the Outdated Frame.
+
+**Which Scene a Frame shows.** Every request goes out for one run and its Frame is only accepted
+while that run is still the one shown. The views keep the run with the image, and grey out every
+image that isn't the current run's (``LinkedViews``). So a Frame that arrives late, or one that is
+still on screen when a new run begins, can never pass for the present Scene.
+
 The Player lives on the GUI thread. Frames finish on the worker thread, and a queued Qt signal
-brings them back. A Frame that was requested before the last ``close_run`` belongs to an older
-Precompute, possibly of another Scene, and is dropped.
+brings them back.
 """
 
 import time
@@ -16,8 +25,18 @@ from concurrent.futures import Future
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 
-from wave_dojo.app import Frame, FramePipeline, FrameRequest, PlaybackClock
+from wave_dojo.app import (
+    START_AND_PLAY,
+    Frame,
+    FramePipeline,
+    FrameRequest,
+    Moment,
+    PlaybackClock,
+    PrecomputeRun,
+    steps_per_period,
+)
 from wave_dojo.gui.views import LinkedViews
+from wave_dojo.solver import stable_time_step
 
 TICK_INTERVAL_MS = 16  # [ms] the Frame timer, just above the 60 Hz target (TARGET_FRAME_RATE)
 
@@ -31,9 +50,10 @@ class Player(QObject):
         wall_clock: returns wall-clock time [s]; replaceable for tests.
     """
 
+    run_opened = Signal(object)  # the PrecomputeRun shown from now on
     ticked = Signal(int, bool)  # the step [-] shown now, and whether it plays: at every tick
     failed = Signal(str)  # why a Frame could not be computed
-    _frame_arrived = Signal(int, object)  # (run number, Future[Frame]), from the worker thread
+    _frame_arrived = Signal(object, object)  # (PrecomputeRun, Future[Frame]), from the worker
 
     def __init__(
         self,
@@ -46,11 +66,13 @@ class Player(QObject):
         self._views = views
         self._submit = submit
         self._wall_clock = wall_clock
-        self._run_number = 0  # [-] counts the Precomputes shown
+        self._speed = 1.0  # [Periods/s]
         self._resume_after_scrub = False
-        self.clock: PlaybackClock | None = None  # None: there is no Precompute to show
+        self._held: Moment | None = START_AND_PLAY  # to go on from. None: playback is enabled
+        self.run: PrecomputeRun | None = None  # whose Checkpoints the Frames come from
+        self.clock: PlaybackClock | None = None  # None: there is no run
         self.pipeline = FramePipeline(self._send)
-        self.last_frame: Frame | None = None
+        self.last_frame: Frame | None = None  # of the run
         self.frames_shown = 0  # [-] for measurements
         self._frame_arrived.connect(self._on_frame, Qt.ConnectionType.QueuedConnection)
         self._timer = QTimer(self)
@@ -62,26 +84,68 @@ class Player(QObject):
     # The Precompute being shown
     # ============================================
 
-    def open_run(self, steps_per_period: float, last_step: int, speed: float) -> None:
-        """Show a finished Precompute, paused at step 0.
+    def show_run(self, run: PrecomputeRun | None, is_current: bool) -> None:
+        """Follow the Precomputes. Calling it again with the same arguments does nothing.
 
         Args:
-            steps_per_period: T / Δt [-].
-            last_step: the last step computed [-].
-            speed: [Periods/s].
+            run: the one whose Checkpoints the worker holds, or None.
+            is_current: whether it is the present Scene's. An Outdated run that isn't shown yet
+                is not opened.
         """
-        self.close_run()
-        self.clock = PlaybackClock(steps_per_period, last_step, speed, self._wall_clock)
-        self._timer.start()
+        self._views.set_current_run(run if is_current else None)
+        if run is not self.run:
+            self._hold()
+            self._drop_run()
+            if is_current:
+                self._open_run(run)
+        elif not is_current:
+            self._hold()
+        elif not self.enabled:
+            self._go_on()
 
-    def close_run(self) -> None:
-        """Forget the Precompute and stop asking for Frames. The views keep their last Frame."""
+    def start_over(self) -> None:
+        """Forget the run and the moment: the next run starts at t = 0 and plays."""
+        self._drop_run()
+        self._held = START_AND_PLAY
+
+    def _open_run(self, run: PrecomputeRun) -> None:
+        self.run = run
+        self.clock = PlaybackClock(
+            steps_per_period(run.project), run.result.last_step, self._speed, self._wall_clock
+        )
+        self.run_opened.emit(run)
+        self._timer.start()
+        self._go_on()
+
+    def _drop_run(self) -> None:
+        """Stop asking for Frames. The views keep their last one."""
         self._timer.stop()
-        self._run_number += 1
         self._resume_after_scrub = False
+        self.run = None
         self.clock = None
         self.last_frame = None
         self.pipeline.reset()
+
+    def _hold(self) -> None:
+        """Disable playback and remember the moment. While the user drags the time slider,
+        "playing" is what it goes back to on release."""
+        if self._held is not None:
+            return
+        playing = self.clock.playing or self._resume_after_scrub
+        self._resume_after_scrub = False
+        self.clock.pause()
+        time = self.clock.step_number * self._time_step()  # [s] simulated
+        self._held = Moment(time=time, playing=playing)
+
+    def _go_on(self) -> None:
+        """Enable playback from the moment remembered."""
+        moment, self._held = self._held, None
+        self.clock.go_to(moment, self._time_step())
+        self.tick()
+
+    def _time_step(self) -> float:
+        """Δt [s] of the run."""
+        return stable_time_step(self.run.project.scene.cell_size)
 
     # ============================================
     # The Frame loop
@@ -93,26 +157,26 @@ class Player(QObject):
             return
         step_number = self.clock.step_number
         self.ticked.emit(step_number, self.clock.playing)
-        request = self._views.frame_request(step_number)
+        request = self._views.frame_request(step_number, self.run.project)
         if request is not None:
             self.pipeline.request(request)
 
     def _send(self, request: FrameRequest) -> None:
-        run_number = self._run_number
+        run = self.run
         future = self._submit(request)
-        future.add_done_callback(lambda future: self._frame_arrived.emit(run_number, future))
+        future.add_done_callback(lambda future: self._frame_arrived.emit(run, future))
 
-    def _on_frame(self, run_number: int, future: Future) -> None:
+    def _on_frame(self, run: PrecomputeRun, future: Future) -> None:
         self.pipeline.completed()
-        if run_number != self._run_number:
-            self.pipeline.reset()  # its request says nothing about the current Precompute
+        if run is not self.run:
+            self.pipeline.reset()  # its request says nothing about the run shown now
             return
         error = future.exception()
         if error is not None:
             self.failed.emit(str(error))
             return
         frame: Frame = future.result()
-        self._views.show_frame(frame)
+        self._views.show_frame(frame, run)
         self.last_frame = frame
         self.frames_shown += 1
 
@@ -121,17 +185,22 @@ class Player(QObject):
     # ============================================
 
     @property
+    def enabled(self) -> bool:
+        """Whether there is something to play: a run of the present Scene."""
+        return self.clock is not None and self._held is None
+
+    @property
     def playing(self) -> bool:
-        return self.clock is not None and self.clock.playing
+        return self.enabled and self.clock.playing
 
     def play(self) -> None:
         """Play from the current step, or from the beginning if it is the last one."""
-        if self.clock is not None:
+        if self.enabled:
             self.clock.play()
             self.tick()
 
     def pause(self) -> None:
-        if self.clock is not None:
+        if self.enabled:
             self.clock.pause()
             self.tick()
 
@@ -147,18 +216,20 @@ class Player(QObject):
 
     def seek(self, step_number: int) -> None:
         """Jump to a step [-], keeping play or pause."""
-        if self.clock is not None:
+        if self.enabled:
             self.clock.seek(step_number)
             self.tick()
 
     def set_speed(self, speed: float) -> None:
-        """Change the playback speed [Periods/s] from the current moment on."""
+        """Change the playback speed [Periods/s] from the current moment on, also for later
+        runs."""
+        self._speed = speed
         if self.clock is not None and speed != self.clock.speed:
             self.clock.speed = speed
 
     def begin_scrub(self) -> None:
         """Hold still while the time slider is pressed."""
-        if self.clock is not None:
+        if self.enabled:
             self._resume_after_scrub = self.clock.playing
             self.pause()
 
@@ -166,5 +237,5 @@ class Player(QObject):
         """Play on from the chosen moment if it was playing before. At the last step there is
         nothing left to play, and starting over would leave the chosen moment."""
         resume, self._resume_after_scrub = self._resume_after_scrub, False
-        if resume and self.clock is not None and self.clock.step_number < self.clock.last_step:
+        if resume and self.enabled and self.clock.step_number < self.clock.last_step:
             self.play()

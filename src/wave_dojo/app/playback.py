@@ -44,6 +44,18 @@ def steps_per_period(project: Project) -> float:
     return period(scene.design_wavelength) / stable_time_step(scene.cell_size)
 
 
+@dataclass(frozen=True, kw_only=True)
+class Moment:
+    """What the views show and whether it plays, in simulated time. Unlike a step number, it means
+    the same after the cell size, and with it Δt, has changed (SPEC §4.1)."""
+
+    time: float  # [s] simulated time
+    playing: bool
+
+
+START_AND_PLAY = Moment(time=0.0, playing=True)  # what New and Open begin with
+
+
 class PlaybackClock:
     """Which step to show now, from wall-clock time (see the module docstring).
 
@@ -140,6 +152,17 @@ class PlaybackClock:
         """Jump to a step [-] (clamped to [0, last step]), keeping play or pause."""
         self._anchor_step = float(min(max(int(step_number), 0), self._last_step))
         self._anchor_time = self._clock()
+
+    def go_to(self, moment: Moment, time_step: float) -> None:
+        """Show a moment, or the last step if it lies beyond. There is nothing left to play there,
+        so it stays paused instead of starting over.
+
+        Args:
+            moment: when, and whether to play from there.
+            time_step: Δt [s] of the run.
+        """
+        self.seek(round(moment.time / time_step))
+        self._playing = moment.playing and self._anchor_step < self._last_step
 
 
 # ============================================

@@ -79,7 +79,7 @@ The packages build on each other: do them in order, one at a time.
 | WP2.1 Editor core | done | M1 |
 | WP2.2 Window and files | done | WP2.1 |
 | WP2.3 Display controls | done | WP2.2 |
-| WP2.4 Automatic Precompute | open | WP2.2 |
+| WP2.4 Automatic Precompute | done | WP2.2 |
 | WP2.5 Project tree and Properties panel | open | WP2.4 |
 | WP2.6 Scene overlays and selection | open | WP2.5 |
 | WP2.7 Mouse editing | open | WP2.6 |
@@ -188,7 +188,7 @@ The packages build on each other: do them in order, one at a time.
   - **Tests:** 819, all passed: 800 in four parallel groups (under 2 minutes), then the 19 marked `performance` alone (78 s). `gui_scenarios.py --application` also in a real window, without a Traceback.
 
 ### WP2.4: Automatic Precompute
-- [ ] **Status**
+- [x] **Status**: done 2026-12-22
 - **Depends on:** WP2.2
 - **Deliverables:** everything in SPEC §4.1 under *What a Precompute depends on*, *Automatic Precompute* and *Limits*:
   1. A Qt-free controller in `app/` that decides, from document changes, results and the time, when to start, cancel, wait or refuse. Test it with a fake clock and a fake worker.
@@ -209,6 +209,20 @@ The packages build on each other: do them in order, one at a time.
   - Cancelled by hand halfway, the first half plays, and the slider ends there.
   - A Scene of 99 × 33 µm at 200 cells per wavelength is refused with both numbers, and the application keeps working. One estimated above 10 s waits for the button.
   - At 99 × 33 µm and 10 cells per wavelength, an edit that keeps the grid shape shows new Frames within 2 s of the last change, the 0.5 s delay included.
+- **Notes:**
+  - **Built.** Without Qt: `app/precompute_controller.py` (`PrecomputeController`; its docstring has the table of phases and transitions), `app/gpu_memory.py`, and `Moment` in `app/playback.py`. In `gui/`: `precompute_bar.py` (the controls and every status sentence), `event_loop.py`, and the grey look in `views.py`. `Player.show_run` replaces `open_run`/`close_run`. `precompute_runner.py` is gone. Behaviour is in SPEC §4.1 and §6.
+  - **Nothing remembers "Outdated".** A run keeps the `SimulationInputs` it was computed from and is current only while they equal the document's. Each view keeps the run its image came from and is grey unless that is the current one. So a late Frame, a hidden view or an undo needs no special case.
+  - **Free GPU memory** comes from NVML (`nvml.dll`, which `nvidia-smi` uses too) through `ctypes`: about 20 ms once, on the worker thread, then 2 µs per reading on any thread. `cuMemGetInfo` reads 50 to 64 MiB more, but only works on Taichi's thread. The controller asks before it starts and the worker again before it touches anything. Taichi really does give the old grid's memory back: 1248 MiB at 8000² became 128 MiB at 1000².
+  - **A failed Precompute** frees the solver, because it can have lost its fields halfway through a change of grid. The next one starts with a new solver.
+  - **Decided here, not in the spec before** (now in SPEC §4.1, §6): the stripes, Automatic as a toggle button (an unticked box was filled blue in the real window and looked ticked), the orange button, no delay after New and Open, and what the button does after a refusal.
+  - **For WP2.5:** `window.precomputes.estimate()` has every derived value for the open Project, computed once per Scene. It can raise `MemoryError` for an absurd duration, and its times are `None` until the machine is measured. It takes 1.4 to 3.1 ms for the examples, 11 ms at 40 cells per wavelength (99 × 33 µm), 27 ms at 100 and 53 ms at 200. Overlaps: `run.result.overlaps`, only for the **current** run. A draft must not reach the document, or it greys out the Frames. Show the Automatic toggle through `EditorWindow.set_automatic_precompute`. The status bar has only the pairs' number, not their names.
+  - **For WP2.6:** overlays show the document's Scene, also over greyed-out Frames: that is intended. The stripes and the grey are painted in `FrameItem`, below the overlays. Check the outlines on the striped look too. A Frame costs the GUI thread nothing more than before. Greying takes 18 ms per fullscreen view, once per edit and per Frame zoomed in manual mode.
+  - **For WP2.7:** the 0.5 s count from each Edit. Nothing starts during a drag as long as the Edit comes on release, but one that was already waiting does start, if the drag begins within 0.5 s of the last edit. The acceptance criterion there forbids that, so the controller needs a way to hold the delay.
+  - **For WP2.8:** the hint in the empty view is still missing, only the status bar says it. The first Source starts playing from t = 0 (tested with the fake worker).
+  - **Tests:** `tests/precompute_fakes.py` has a fake event loop and a worker that does one piece of work at a time. Random sequences check after every event that no Frame of another Scene is in colour: 60 × 150 events on the controller, 6000 on the window. `gui_scenarios.py --edits` goes through the acceptance list with the real worker and compares at every paint; `--new-machine` starts without a calibration. Widget tests now fail on an exception in a slot.
+  - **Measured** (real window, 99 × 33 µm, 10 cells per wavelength): an edit shows its first new Frame after 1.18 to 1.20 s, longest GUI stall 29 ms. Ten edits 0.1 s apart start one Precompute, 0.49 s after the last (Qt's timer is good to 5%). The moment is kept to within 0.30 steps, over cell sizes of 10, 13 and 7.3 cells per wavelength. 200 cells per wavelength needs 9.6 GiB, 40 takes 21 s. First start on a new machine: 13 s to the first Frame (offscreen), longest stall 0.46 s. Playback at 2048² in a real fullscreen window, 10 runs of 3 s each: median 62.1 Frames/s (58.2 to 62.6), the same as before this package (58.6 to 62.7).
+  - **Dimensional check:** step = round(t [s] / Δt [s]) [–]; Periods = step [–] / (T [s] / Δt [s]) [–]; fs = step × Δt [s] / 10⁻¹⁵; Qt's delay = 1000 [ms/s] × 0.5 [s]; memory = 5 fields × 4 byte × cells [–] = [byte], shown as byte / 2³⁰ = GiB, the need rounded up and the free part down.
+  - **Tests run:** 920. The 900 in five parallel groups (2:40 min) all passed, then the 20 marked `performance` alone (2 min). There `test_the_gpu_memory_estimate_holds_at_2048` failed once (84 instead of 128 MiB, it reads the whole GPU), then passed three times alone and in a complete second run. The application and `--edits` also ran in a real window, without a Traceback.
 
 ### WP2.5: Project tree and Properties panel
 - [ ] **Status**

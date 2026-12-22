@@ -9,6 +9,8 @@ Usage:
     python tests/gui_scenarios.py [--project PATH] [--play-seconds SECONDS] [--screenshot PNG]
                                   [--size WIDTH HEIGHT] [--scale-mode MODE] [--offscreen]
     python tests/gui_scenarios.py --application [--offscreen]
+    python tests/gui_scenarios.py --edits [--offscreen]
+    python tests/gui_scenarios.py --new-machine [--offscreen]
 
 Arguments:
     --project       Project file to open (str), default examples/plano_convex_lens.json
@@ -18,6 +20,8 @@ Arguments:
     --scale-mode    fixed or auto (str), for both views, default: what the Project file says
     --offscreen     use Qt's offscreen platform: no window appears
     --application   run the application itself instead of measuring (see below)
+    --edits         edit during and after Precomputes instead (see below)
+    --new-machine   start without a machine calibration instead (see below)
 
 Measures the acceptance criteria of WP1.10, which WP2.2 keeps:
     - the longest stall of the GUI event loop during the Precompute (a 5 ms timer's late ticks),
@@ -29,6 +33,13 @@ Measures the acceptance criteria of WP1.10, which WP2.2 keeps:
 ``--application`` calls the command line's ``main`` without a file. In the running application it
 opens every example (the next one always during a Precompute), lets it play, clicks on the time
 slider at 25%, 50% and 75% while playing and paused, and quits.
+
+``--edits`` goes through the acceptance criteria of WP2.4 with the real worker, on a new Project
+(99 × 33 µm, 10 cells per wavelength) with a Lens and a Line Source. At every paint of a view it
+compares the Project that the image really came from, as the worker noted it while rendering, with
+the document's. The machine calibration is a copy, so the user's own is only read.
+
+``--new-machine`` opens the same Project with a calibration path that doesn't exist yet.
 """
 
 import argparse
@@ -57,15 +68,20 @@ def main() -> None:
     parser.add_argument("--scale-mode", choices=("fixed", "auto"), default=None)
     parser.add_argument("--offscreen", action="store_true")
     parser.add_argument("--application", action="store_true")
+    parser.add_argument("--edits", action="store_true")
+    parser.add_argument("--new-machine", action="store_true")
     arguments = parser.parse_args()
     if arguments.offscreen:
         os.environ["QT_QPA_PLATFORM"] = "offscreen"
     with tempfile.TemporaryDirectory() as folder:
-        report = (
-            run_application(Path(folder))
-            if arguments.application
-            else measure(arguments, Path(folder))
-        )
+        if arguments.application:
+            report = run_application(Path(folder))
+        elif arguments.edits:
+            report = run_edits(Path(folder))
+        elif arguments.new_machine:
+            report = start_on_a_new_machine(Path(folder))
+        else:
+            report = measure(arguments, Path(folder))
     print(json.dumps(report))
 
 
@@ -345,6 +361,342 @@ def run_application(user_folder: Path) -> dict:
     report["exit_code"] = run_main(["--user-folder", str(user_folder)])
     report["recovery_files"] = [path.name for path in user_folder.glob("recovery/*")]
     report["recent_files"] = [path.name for path in UserSettings(user_folder).recent_files]
+    return report
+
+
+# ============================================
+# EDITS (WP2.4)
+# ============================================
+
+
+class EditingDesk:
+    """A window on the real worker, a script's hands on it, and a witness at every paint."""
+
+    def __init__(self, user_folder: Path, calibration_path: Path) -> None:
+        import pyqtgraph as pg
+        from PySide6.QtCore import Qt, QTimer
+        from PySide6.QtWidgets import QApplication
+
+        from wave_dojo.app import SimulationWorker
+        from wave_dojo.gui.editor_window import EditorWindow
+        from wave_dojo.gui.theme import apply_dark_theme
+
+        self.application = QApplication(sys.argv[:1])
+        apply_dark_theme(self.application)
+        pg.setConfigOptions(antialias=False)
+        self.worker = SimulationWorker(calibration_path=calibration_path)
+        self.worker.ready.result(timeout=60)
+        self.window = EditorWindow(self.worker, user_folder, self.lens_project())
+        self.window.resize(1800, 1000)
+        self.window.show()
+        self.started: list[tuple[float, object]] = []  # (time [s], Project) of each Precompute
+        self.origins: dict[int, object] = {}  # id of an image's pixels → its Project
+        self.kept: list = []  # keeps those pixels alive, so that no id is used twice
+        self.paints = {"in colour": 0, "greyed out": 0}
+        self.false_pictures: list[str] = []
+        self._watch()
+        self.ticks: list[float] = []  # [s] of a 5 ms timer, whose gaps are the stalls
+        self._probe = QTimer()
+        self._probe.setTimerType(Qt.TimerType.PreciseTimer)
+        self._probe.setInterval(STALL_PROBE_INTERVAL_MS)
+        self._probe.timeout.connect(lambda: self.ticks.append(time.perf_counter()))
+        self._probe.start()
+
+    @staticmethod
+    def lens_project():
+        """What a user has after New and two drops: 99 × 33 µm, 1800 × 600 cells."""
+        from wave_dojo.app import BuilderItem, add_node, builder_node, new_project
+
+        project = new_project(1800)
+        height = project.scene.height  # [m]
+        for item, x in ((BuilderItem.PLANO_CONVEX_LENS, height), (BuilderItem.LINE_SOURCE, 5e-6)):
+            project = add_node(project, builder_node(item, project.scene, x, height / 2)).project
+        return project
+
+    def _watch(self) -> None:
+        """Note which Precompute every Frame is really rendered from, and compare at every
+        paint."""
+        from wave_dojo.app import simulation_inputs
+
+        worker, window = self.worker, self.window
+        projects_of: dict[int, object] = {}  # id of a PrecomputeResult → its Project
+        results = []
+        start_precompute, submit = worker.start_precompute, worker.submit
+
+        def watched_start(project, progress=None):
+            self.started.append((time.perf_counter(), project))
+            job = start_precompute(project, progress)
+
+            def remember(future):
+                if future.exception() is None:
+                    results.append(future.result())
+                    projects_of[id(future.result())] = project
+
+            job.future.add_done_callback(remember)
+            return job
+
+        def watched_submit(function, *arguments):
+            def run(simulation, *arguments):
+                frame = function(simulation, *arguments)
+                for image in getattr(frame, "images", ()):
+                    self.kept.append(image.pixels)
+                    self.origins[id(image.pixels)] = projects_of[id(simulation.result)]
+                return frame
+
+            return submit(run, *arguments)
+
+        worker.start_precompute, worker.submit = watched_start, watched_submit
+        for view in window.views.views:
+            item = view.frame_item
+            paint = item.paint
+
+            def watched_paint(painter, *arguments, item=item, paint=paint):
+                if not item.is_empty:
+                    origin = self.origins[id(item._buffer)]
+                    document = window.document.project
+                    if item.is_outdated:
+                        self.paints["greyed out"] += 1
+                    else:
+                        self.paints["in colour"] += 1
+                        if simulation_inputs(origin) != simulation_inputs(document):
+                            self.false_pictures.append(window.status_label.text())
+                paint(painter, *arguments)
+
+            item.paint = watched_paint
+
+    # ---- waiting ----
+
+    def wait_until(self, predicate, timeout: float = 60.0) -> None:
+        from PySide6.QtCore import QEventLoop
+
+        deadline = time.perf_counter() + timeout
+        while not predicate():
+            if time.perf_counter() > deadline:
+                raise TimeoutError(f"not reached: {self.window.status_label.text()}")
+            self.application.processEvents(QEventLoop.ProcessEventsFlag.WaitForMoreEvents, 5)
+
+    def wait(self, duration: float) -> None:
+        end = time.perf_counter() + duration
+        self.wait_until(lambda: time.perf_counter() >= end)
+
+    def shows_the_present_scene(self) -> bool:
+        """A Frame of the present run is on screen, in colour."""
+        return self.window.player.last_frame is not None and not any(
+            view.frame_item.is_outdated for view in self.window.views.views
+        )
+
+    def longest_stall(self, since: float) -> float:
+        inside = [tick for tick in self.ticks if tick >= since]
+        return float(np.max(np.diff(inside)))
+
+    # ---- editing ----
+
+    def move_lens(self, distance: float = 0.5e-6) -> None:
+        from wave_dojo.app import NodeGroup, NodePath, node_at, replace_node
+
+        document = self.window.document
+        path = NodePath(NodeGroup.OPTICAL_ELEMENTS, 0)
+        lens = node_at(document.project, path)
+        pose = replace(lens.pose, x=lens.pose.x + distance)
+        document.apply(replace_node(document.project, path, replace(lens, pose=pose)))
+
+    def set_resolution(self, cells_per_wavelength: float) -> None:
+        from wave_dojo.app import SCENE_PATH, replace_node
+
+        document = self.window.document
+        scene = document.project.scene
+        scene = replace(scene, cell_size=scene.design_wavelength / cells_per_wavelength)
+        document.apply(replace_node(document.project, SCENE_PATH, scene))
+
+    def shown_time(self) -> float:
+        """Simulated time [s] of the Frame on screen."""
+        from wave_dojo.solver import stable_time_step
+
+        player = self.window.player
+        time_step = stable_time_step(player.run.project.scene.cell_size)  # [s]
+        return player.last_frame.request.step_number * time_step
+
+    def close(self) -> None:
+        self._probe.stop()
+        self.window.document.mark_saved()  # so that nobody has to answer "Save changes?"
+        self.window.close()
+        self.worker.close()
+
+
+def run_edits(user_folder: Path) -> dict:
+    """The acceptance criteria of WP2.4. Returns the report."""
+    from wave_dojo.app import default_calibration_path
+    from wave_dojo.app.precompute_controller import PrecomputePhase
+    from wave_dojo.model.sources import period
+    from wave_dojo.solver import stable_time_step
+    from wave_dojo.solver.taichi_solver import TaichiSolver
+
+    calibration_path = user_folder / "calibration.json"
+    if default_calibration_path().exists():
+        calibration_path.write_bytes(default_calibration_path().read_bytes())
+    desk = EditingDesk(user_folder, calibration_path)
+    window, player, document = desk.window, desk.window.player, desk.window.document
+    controller, bar = window.precomputes, window.precompute_bar
+    report: dict = {"status": "failed"}
+    try:
+        window.start()
+        desk.wait_until(desk.shows_the_present_scene)
+        report["plays_after_open"] = player.playing
+
+        # ---- edits that keep the grid shape: how long until the new Frame ----
+        times, stalls = [], []
+        for _ in range(3):
+            desk.wait(0.5)
+            edited_at = time.perf_counter()
+            desk.move_lens()
+            desk.wait_until(desk.shows_the_present_scene)
+            times.append(time.perf_counter() - edited_at)
+            stalls.append(desk.longest_stall(edited_at))
+        report["edit_to_frame_times"] = times  # [s]
+        report["edit_longest_stall"] = max(stalls)  # [s]
+
+        # ---- ten edits 0.1 s apart ----
+        count = len(desk.started)
+        for _ in range(10):
+            desk.wait(0.1)
+            edited_at = time.perf_counter()
+            desk.move_lens()
+        desk.wait_until(desk.shows_the_present_scene)
+        report["ten_edits_started"] = len(desk.started) - count
+        report["ten_edits_delay"] = desk.started[-1][0] - edited_at  # [s]
+
+        # ---- an edit during a Precompute ----
+        desk.move_lens()
+        desk.wait_until(lambda: controller.phase is PrecomputePhase.RUNNING)
+        desk.wait_until(lambda: bar.progress_bar.value() > 0)
+        count = len(desk.started)
+        desk.move_lens()
+        report["edit_cancels"] = controller.phase is PrecomputePhase.SETTLING
+        desk.wait_until(desk.shows_the_present_scene)
+        report["edit_during_a_precompute_started"] = len(desk.started) - count
+
+        # ---- undo before the next start ----
+        count = len(desk.started)
+        run = player.run
+        desk.move_lens()
+        desk.wait(0.2)
+        document.undo()
+        report["undo_brings_the_run_back"] = player.run is run and desk.shows_the_present_scene()
+        desk.wait(0.8)
+        report["undo_started"] = len(desk.started) - count
+
+        # ---- the moment is kept, to within one step ----
+        report["moment_errors"] = []  # [steps] of the new grid
+        report["play_or_pause_kept"] = True
+        wave_period = period(document.project.scene.design_wavelength)  # [s]
+        for playing, cells in ((False, None), (False, 13), (True, 10), (True, 7.3), (False, 10)):
+            player.play()
+            time_step = stable_time_step(document.project.scene.cell_size)  # [s]
+            player.seek(round(100 * wave_period / time_step))
+            if not playing:
+                player.pause()
+            desk.move_lens() if cells is None else desk.set_resolution(cells)
+            held = player._held.time  # [s] what the views show from now on
+            if not playing:
+                assert abs(held - 100 * wave_period) <= time_step
+            opened_at = []
+            player.run_opened.connect(lambda run, opened_at=opened_at: opened_at.append(run))
+            desk.wait_until(lambda opened_at=opened_at: opened_at)
+            time_step = stable_time_step(document.project.scene.cell_size)  # [s] the new one
+            first_step = player.clock._anchor_step  # [-] where it goes on
+            report["moment_errors"].append(abs(first_step * time_step - held) / time_step)
+            report["play_or_pause_kept"] &= player.playing is playing
+            desk.wait_until(desk.shows_the_present_scene)
+            if not playing:
+                desk.wait_until(
+                    lambda held=held, step=time_step: abs(desk.shown_time() - held) <= step
+                )
+
+        # ---- cancelled by hand halfway ----
+        desk.set_resolution(20)
+        desk.wait_until(lambda: controller.phase is PrecomputePhase.RUNNING)
+        desk.wait_until(lambda: controller.progress[0] > controller.progress[1] / 2)
+        bar.cancel_button.click()
+        desk.wait_until(desk.shows_the_present_scene)
+        result = window.result
+        report["cancelled_at"] = result.last_step / result.total_steps
+        report["slider_ends_there"] = window.transport.time_slider.maximum() == result.last_step
+        player.play()
+        player.seek(result.last_step - 50)
+        desk.wait_until(lambda: player.last_frame.request.step_number == result.last_step)
+        report["cancelled_plays_to_its_end"] = not player.playing
+
+        # ---- the limits ----
+        count = len(desk.started)
+        desk.set_resolution(200)
+        desk.wait_until(lambda: controller.phase is not PrecomputePhase.SETTLING)
+        report["refused"] = [controller.phase.name, window.status_label.text()]
+        desk.set_resolution(40)
+        desk.wait_until(lambda: controller.phase is not PrecomputePhase.SETTLING)
+        desk.wait(1.0)
+        report["too_long"] = [controller.phase.name, window.status_label.text()]
+        report["limits_started"] = len(desk.started) - count
+        bar.precompute_button.click()
+        desk.wait_until(lambda: bar.progress_bar.value() > 0)
+        report["button_started"] = len(desk.started) - count
+
+        # ---- a failure on the worker, in the middle of changing the grid ----
+        allocate = TaichiSolver._allocate
+
+        def fail(self, shape):
+            TaichiSolver._allocate = allocate
+            raise RuntimeError("no GPU memory left")
+
+        TaichiSolver._allocate = fail
+        desk.set_resolution(11)
+        desk.wait_until(lambda: controller.phase is PrecomputePhase.FAILED)
+        report["failure"] = window.status_label.text()
+        desk.move_lens()
+        desk.wait_until(desk.shows_the_present_scene)
+        report["works_after_the_failure"] = window.result.completed
+
+        # ---- another Project during a Precompute, and closing during one ----
+        desk.move_lens()
+        desk.wait_until(lambda: controller.phase is PrecomputePhase.RUNNING)
+        example = ROOT / "examples/double_slit.json"
+        document.mark_saved()
+        window.file_menu.open_recent(example)
+        desk.wait_until(desk.shows_the_present_scene)
+        report["opened_plays"] = player.playing and window.files.name == example.name
+        desk.set_resolution(25)
+        desk.wait_until(lambda: controller.phase is PrecomputePhase.RUNNING)
+        closing_at = time.perf_counter()
+        desk.close()
+        report["close_time"] = time.perf_counter() - closing_at  # [s]
+        report["paints"] = desk.paints
+        report["false_pictures"] = desk.false_pictures
+        report["precomputes"] = len(desk.started)
+        report["status"] = "ok"
+    finally:
+        desk.close()
+    return report
+
+
+def start_on_a_new_machine(user_folder: Path) -> dict:
+    """The first start on a machine, whose speeds are measured before the first Precompute."""
+    calibration_path = user_folder / "calibration.json"
+    desk = EditingDesk(user_folder, calibration_path)
+    window = desk.window
+    report: dict = {"status": "failed"}
+    try:
+        started_at = time.perf_counter()
+        window.start()
+        desk.wait(0.1)
+        report["first_status"] = window.status_label.text()
+        desk.move_lens()
+        desk.wait_until(desk.shows_the_present_scene)
+        report["time_to_first_frame"] = time.perf_counter() - started_at  # [s]
+        report["longest_stall"] = desk.longest_stall(started_at)  # [s]
+        report["precomputes"] = len(desk.started)
+        report["calibration_saved"] = calibration_path.exists()
+        report["status"] = "ok"
+    finally:
+        desk.close()
     return report
 
 

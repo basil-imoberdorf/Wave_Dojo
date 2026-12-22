@@ -7,6 +7,12 @@ for. The image already has the view's size in device pixels and its final colour
 drawn 1:1, without pyqtgraph's level and lookup-table processing. While a new Frame for a
 changed zoom is on its way, the old one is stretched over its own rectangle.
 
+**Outdated Frames** (SPEC §4.1) lose their colours, their contrast and their dark tones, and get
+stripes across. Without the stripes, the dark parts of a colormap, which often fill most of a view,
+would hardly change. ``LinkedViews`` decides it per view by comparing the run an image came from
+with the current one, so an image that is still on screen when a new run begins stays grey until
+its own replacement arrives.
+
 ``WaveView`` is one view: its header strip (``view_header.py``) above the plot. A Frame brings its
 value range along, so the colour bar in the header always belongs to the image below it.
 
@@ -14,15 +20,18 @@ value range along, so the colour bar in the header always belongs to the image b
 Scene's size, its Display settings, and Frames of it.
 """
 
+from dataclasses import replace
+
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QColor, QImage, QPainter, QPen
+from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QGraphicsRectItem, QSplitter, QVBoxLayout, QWidget
 
 from wave_dojo.app import (
     Frame,
     FrameRequest,
+    PrecomputeRun,
     ViewRequest,
     colormap_of,
     scale_unit,
@@ -40,6 +49,38 @@ MINIMUM_VIEW_CELLS = 8  # [cells] the deepest zoom shows this many cells across
 FIT_PADDING = 0.02  # [-] space around a fitted Scene, per side, in Scene sizes
 LEFT_AXIS_WIDTH = 52  # [px] fixed, so that the plots keep their width while zooming
 MINIMUM_VIEW_HEIGHT = 150  # [px] a view can't be dragged smaller; the View menu hides it
+OUTDATED_GREYS = (88, 168)  # [-] of 255: what black and white become in an Outdated Frame
+OUTDATED_STRIPE = QColor(38, 38, 38, 90)
+OUTDATED_STRIPE_PERIOD = 72  # [px] along x and y, far wider than the waves on screen usually are
+OUTDATED_STRIPE_WIDTH = 14  # [px]
+
+
+def greyed_out(image: np.ndarray) -> np.ndarray:
+    """An RGBA image ((height, width, 4) uint8, premultiplied) without its colours and most of its
+    contrast. Transparent pixels stay transparent. Takes 18 ms for a fullscreen view: fine once
+    per edit, but not for playback, which is never Outdated."""
+    lightness = image[..., :3] @ np.array([0.299, 0.587, 0.114], dtype=np.float32)  # [0, 255]
+    darkest, lightest = OUTDATED_GREYS
+    grey = darkest + lightness * ((lightest - darkest) / 255.0)
+    alpha = image[..., 3]
+    greyed = np.empty_like(image)
+    greyed[..., :3] = (grey * (alpha > 0))[..., np.newaxis]
+    greyed[..., 3] = alpha
+    return greyed
+
+
+def _stripes() -> QBrush:
+    """Diagonal stripes, to be painted in screen pixels."""
+    size = OUTDATED_STRIPE_PERIOD  # [px]
+    tile = QPixmap(size, size)
+    tile.fill(QColor(0, 0, 0, 0))
+    painter = QPainter(tile)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(QPen(OUTDATED_STRIPE, OUTDATED_STRIPE_WIDTH))
+    for shift in (-size, 0, size):  # the line x + y = size + shift, beyond the tile's corners
+        painter.drawLine(shift - size, 2 * size, shift + 2 * size, -size)
+    painter.end()
+    return QBrush(tile)
 
 
 class FrameItem(pg.GraphicsObject):
@@ -48,10 +89,24 @@ class FrameItem(pg.GraphicsObject):
 
     def __init__(self) -> None:
         super().__init__()
+        self.scene_rectangle = QRectF()  # [µm] of the Scene the image shows
         self._buffer: np.ndarray | None = None
         self._image: QImage | None = None
         self._rectangle = QRectF()
+        self._outdated = False
+        self._greyed: tuple[np.ndarray, QImage] | None = None  # made when it is first painted
         self.paint_count = 0  # [-] for measurements
+
+    @property
+    def is_outdated(self) -> bool:
+        """Whether the image is drawn greyed out."""
+        return self._outdated
+
+    def set_outdated(self, outdated: bool) -> None:
+        """Grey out the image, and those that follow, or show its own colours."""
+        if outdated != self._outdated:
+            self._outdated = outdated
+            self.update()
 
     def set_frame(self, image: np.ndarray, rectangle: QRectF) -> None:
         height, width, _ = image.shape
@@ -61,6 +116,7 @@ class FrameItem(pg.GraphicsObject):
         self._image = QImage(
             self._buffer.data, width, height, 4 * width, QImage.Format.Format_RGBA8888_Premultiplied
         )
+        self._greyed = None
         if rectangle != self._rectangle:
             self.prepareGeometryChange()
             self._rectangle = QRectF(rectangle)
@@ -72,7 +128,7 @@ class FrameItem(pg.GraphicsObject):
 
     def clear(self) -> None:
         """Draw nothing."""
-        self._buffer = self._image = None
+        self._buffer = self._image = self._greyed = None
         self.update()
 
     def boundingRect(self) -> QRectF:  # noqa: N802 (Qt override)
@@ -83,8 +139,28 @@ class FrameItem(pg.GraphicsObject):
             return
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
         # QImage row 0 goes to the rectangle's smallest y, which the view box shows at the bottom
-        painter.drawImage(self._rectangle, self._image)
+        if self._outdated:
+            self._paint_outdated(painter)
+        else:
+            painter.drawImage(self._rectangle, self._image)
         self.paint_count += 1
+
+    def _paint_outdated(self, painter: QPainter) -> None:
+        if self._greyed is None:
+            pixels = greyed_out(self._buffer)
+            height, width, _ = pixels.shape
+            image = QImage(
+                pixels.data, width, height, 4 * width, QImage.Format.Format_RGBA8888_Premultiplied
+            )
+            self._greyed = (pixels, image)  # the QImage borrows the pixels
+        painter.drawImage(self._rectangle, self._greyed[1])
+        # stripes over the Scene, not over the empty space around it, equally wide at any zoom
+        scene = self._rectangle.intersected(self.scene_rectangle)
+        on_screen = painter.transform().mapRect(scene)
+        painter.save()
+        painter.resetTransform()
+        painter.fillRect(on_screen, _stripes())
+        painter.restore()
 
 
 class WaveView(QWidget):
@@ -125,6 +201,7 @@ class WaveView(QWidget):
         # No pan limits: with the aspect ratio locked, they would keep a wide view from zooming
         # out far enough to show the Scene's full height.
         self.frame_item = FrameItem()
+        self.frame_run: PrecomputeRun | None = None  # where the image came from
         self.view_box.addItem(self.frame_item)
         self._outline = QGraphicsRectItem()
         pen = QPen(SCENE_OUTLINE)
@@ -203,11 +280,24 @@ class WaveView(QWidget):
         if self.frame_item.is_empty:
             self.header.colour_bar.show_range(colormap_of(display, self.quantity), None)
 
-    def show_frame(self, image: RenderedImage, request: ViewRequest) -> None:
-        """Show a rendered image and the value range it was coloured with."""
+    def show_frame(
+        self, image: RenderedImage, request: ViewRequest, run: PrecomputeRun | None
+    ) -> None:
+        """Show a rendered image of a run and the value range it was coloured with."""
+        self.frame_run = run
+        if run is not None:
+            scene = run.project.scene
+            self.frame_item.scene_rectangle = QRectF(
+                0.0, 0.0, scene.width / MICROMETRE, scene.height / MICROMETRE
+            )
         x_min, y_min, x_max, y_max = (value / MICROMETRE for value in request.view)  # [µm]
         self.frame_item.set_frame(image.pixels, QRectF(x_min, y_min, x_max - x_min, y_max - y_min))
         self.header.colour_bar.show_range(request.colormap, image.value_range, request.scale_unit)
+
+    def clear(self) -> None:
+        """Remove the image."""
+        self.frame_run = None
+        self.frame_item.clear()
 
 
 class LinkedViews(QSplitter):
@@ -227,6 +317,7 @@ class LinkedViews(QSplitter):
         super().__init__(Qt.Orientation.Vertical)
         self.setChildrenCollapsible(False)
         self._project = project
+        self._current_run: PrecomputeRun | None = None
         scene = project.scene
         self.field_view, self.intensity_view = (
             WaveView(quantity, (scene.width, scene.height), scene.cell_size)
@@ -278,22 +369,46 @@ class LinkedViews(QSplitter):
         for view in self.views:  # the last visible view can't be closed
             view.header.close_button.setEnabled(self.visible_views != (view,))
 
-    def frame_request(self, step_number: int) -> FrameRequest | None:
-        """The Frame of a step [-] that the visible views need, as they are on screen now."""
-        requests = [view.view_request(self._project) for view in self.views]
+    def frame_request(
+        self, step_number: int, computed_project: Project | None = None
+    ) -> FrameRequest | None:
+        """The Frame that the visible views need, as they are on screen now.
+
+        Args:
+            step_number: the step to show [-].
+            computed_project: what the Checkpoints were computed from, default: the Project shown.
+                The value range follows from its Sources, with the present Display settings.
+        """
+        project = self._project
+        if computed_project is not None and computed_project is not project:
+            project = replace(computed_project, display=project.display)
+        requests = [view.view_request(project) for view in self.views]
         views = tuple(request for request in requests if request is not None)
         return FrameRequest(step_number=step_number, views=views) if views else None
 
-    def show_frame(self, frame: Frame) -> None:
+    def show_frame(self, frame: Frame, run: PrecomputeRun | None = None) -> None:
+        """Show a Frame computed from a run's Checkpoints."""
         view_of = {view.quantity: view for view in self.views}
         for image, request in zip(frame.images, frame.request.views, strict=True):
-            view_of[request.quantity].show_frame(image, request)
+            view_of[request.quantity].show_frame(image, request, run)
+        self._grey_out()
+
+    def set_current_run(self, run: PrecomputeRun | None) -> None:
+        """Say which run is the present Scene's, if any. The images of all others are greyed out,
+        now and when they arrive."""
+        self._current_run = run
+        self._grey_out()
+
+    def _grey_out(self) -> None:
+        for view in self.views:
+            view.frame_item.set_outdated(view.frame_run is not self._current_run)
 
     def clear(self) -> None:
         """Remove the Frames, leaving the empty Scene."""
         for view in self.views:
-            view.frame_item.clear()
+            view.clear()
             view.show_display(self._project.display)
+        self._grey_out()
 
     # --------------------------------------------
     # Zoom

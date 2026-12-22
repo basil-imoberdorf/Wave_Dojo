@@ -150,9 +150,16 @@ class TransportBar(QWidget):
         self.time_slider.blockSignals(True)
         self.time_slider.setRange(0, last_step)
         self.time_slider.blockSignals(False)
+        self.set_enabled(enabled)
+        self.show_moment(0, playing=False)
+
+    def set_enabled(self, enabled: bool) -> None:
+        """Enable or disable playing and scrubbing. The moment shown stays."""
+        if not enabled:
+            self.time_slider.setSliderDown(False)  # an edit during a drag ends it
+            self._show_playing(False)
         for widget in (self.play_button, self.restart_button, self.time_slider):
             widget.setEnabled(enabled)
-        self.show_moment(0, playing=False)
 
     def show_moment(self, step_number: int, playing: bool) -> None:
         """Show a step [-], unless the user is dragging the slider."""
@@ -165,6 +172,9 @@ class TransportBar(QWidget):
             f"{time_value / self._period:7.2f} Periods ({time_value / FEMTOSECOND:,.1f} fs)"
             f"   step {step_number:,} / {self.time_slider.maximum():,}"
         )
+        self._show_playing(playing)
+
+    def _show_playing(self, playing: bool) -> None:
         if playing is not self._shows_pause:
             self._shows_pause = playing
             self.play_button.setIcon(self._pause_icon if playing else self._play_icon)

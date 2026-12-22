@@ -185,6 +185,35 @@ def test_the_application_starts_without_a_file_and_opens_and_plays_every_example
     assert report["recovery_files"] == [] and len(report["recent_files"]) == 5
 
 
+def test_a_new_machine_is_measured_first_and_the_status_bar_says_so():
+    report = run_scenario("--new-machine")
+    assert report["first_status"].startswith("Measuring this machine's speed first")
+    assert report["precomputes"] == 1 and report["calibration_saved"]
+
+
+@pytest.mark.performance
+def test_edits_during_and_after_precomputes():
+    """The acceptance criteria of WP2.4 with the real worker, offscreen."""
+    report = run_scenario("--edits")
+    # at no paint did a view show another Scene's waves in colour
+    assert report["false_pictures"] == []
+    assert report["paints"]["in colour"] > 100 and report["paints"]["greyed out"] > 20
+    assert report["plays_after_open"]
+    assert max(report["edit_to_frame_times"]) < 2.0  # [s] the delay of 0.5 s included
+    assert report["ten_edits_started"] == 1 and 0.45 < report["ten_edits_delay"] < 0.7
+    assert report["edit_cancels"] and report["edit_during_a_precompute_started"] == 1
+    assert report["undo_brings_the_run_back"] and report["undo_started"] == 0
+    assert max(report["moment_errors"]) <= 1.0  # [steps]
+    assert report["play_or_pause_kept"]
+    assert 0.5 <= report["cancelled_at"] < 0.7
+    assert report["slider_ends_there"] and report["cancelled_plays_to_its_end"]
+    assert report["refused"][0] == "REFUSED" and "needs 9.6 GiB" in report["refused"][1]
+    assert report["too_long"][0] == "TOO_LONG"
+    assert report["limits_started"] == 0 and report["button_started"] == 1
+    assert "no GPU memory left" in report["failure"] and report["works_after_the_failure"]
+    assert report["opened_plays"] and report["close_time"] < 5.0
+
+
 @pytest.mark.performance
 @pytest.mark.parametrize(
     ("example", "scale_mode"),

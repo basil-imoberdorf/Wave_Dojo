@@ -11,7 +11,9 @@ they were submitted.
 - ``submit(function, *args)`` runs ``function(simulation, *args)`` on the worker thread, for
   anything else that needs the solver.
 - The machine calibration is loaded from its cache when the worker starts. If there is none, the
-  first Precompute measures it (about 5 s) and caches it. ``calibrate()`` measures it again.
+  first Precompute measures it (about 7 s) and caches it. ``calibrate()`` measures it again.
+- A Precompute that needs more GPU memory than is available fails with
+  ``NotEnoughGpuMemoryError`` before it touches anything: the old Checkpoints stay.
 - ``close()`` cancels, frees the solver and shuts Taichi down on the worker thread. It is also
   registered to run at interpreter exit.
 
@@ -37,6 +39,8 @@ from wave_dojo.app.calibration import (
     measure_machine,
     save_calibration,
 )
+from wave_dojo.app.estimates import TAICHI_START_MEMORY, gpu_memory_estimate
+from wave_dojo.app.gpu_memory import NotEnoughGpuMemoryError, free_gpu_memory
 from wave_dojo.app.simulation import (
     PrecomputeResult,
     ProgressCallback,
@@ -44,7 +48,7 @@ from wave_dojo.app.simulation import (
     SolverFactory,
 )
 from wave_dojo.model import Project
-from wave_dojo.raster import prepare_rasterizer
+from wave_dojo.raster import grid_layout, prepare_rasterizer
 
 _THREAD_NAME = "wave-dojo-taichi"
 
@@ -124,6 +128,7 @@ class SimulationWorker:
 
         self._backend = initialize_taichi().name
         prepare_rasterizer()
+        free_gpu_memory()  # loads NVML here, so that the GUI doesn't wait for it
         calibration = None
         if self._calibration_path is not None:
             calibration = load_calibration(self._calibration_path, self._backend)
@@ -148,6 +153,10 @@ class SimulationWorker:
         self, project: Project, cancel_event: threading.Event, progress: ProgressCallback | None
     ) -> PrecomputeResult:
         self._calibrate(force=False)
+        needed = gpu_memory_estimate(grid_layout(project.scene))  # [byte]
+        available = self.available_gpu_memory()  # [byte]
+        if available is not None and needed > available:
+            raise NotEnoughGpuMemoryError(needed, available)
         return self._require_simulation().precompute(project, cancel_event, progress)
 
     def _shut_down(self) -> None:
@@ -160,6 +169,26 @@ class SimulationWorker:
     # --------------------------------------------
     # From any thread
     # --------------------------------------------
+
+    @property
+    def calibration(self) -> MachineCalibration | None:
+        """This machine's speeds, or None while they aren't measured yet (``calibrate``)."""
+        return None if self._simulation is None else self._simulation.calibration
+
+    def available_gpu_memory(self) -> int | None:
+        """GPU memory [byte] that the next Precompute can have: what no program has taken, and
+        what the solver holds now, because a new grid replaces the old one. What Taichi takes at
+        its start is already taken by then, or subtracted here. None: unknown.
+
+        It takes a few µs on any thread, but while a Precompute runs it can be wrong by the size
+        of a grid, because the solver may be replacing its fields. The Precompute itself checks
+        again on the worker thread, where the number is right."""
+        free = free_gpu_memory()  # [byte]
+        if free is None:
+            return None
+        if self._simulation is None:
+            return max(free - TAICHI_START_MEMORY, 0)
+        return free + self._simulation.gpu_memory
 
     def _enqueue(self, function: Callable, *arguments: Any) -> Future:
         future: Future = Future()
@@ -206,7 +235,7 @@ class SimulationWorker:
         return self.submit(Simulation.estimate, project)
 
     def calibrate(self, force: bool = True) -> "Future[MachineCalibration]":
-        """Measure this machine's speeds (about 5 s) and cache them. force=False only measures
+        """Measure this machine's speeds (about 7 s) and cache them. force=False only measures
         if no calibration is loaded."""
         return self._enqueue(self._calibrate, force)
 

@@ -16,7 +16,9 @@ Stepping goes in chunks of about 25 ms, each followed by ``synchronize``:
 - Taichi holds the GIL while it waits for the GPU, so short chunks keep other Python threads (the
   GUI) running.
 
-A cancelled Precompute keeps what it computed: seeks work up to its last step.
+A cancelled Precompute keeps what it computed: seeks work up to its last step. One that fails
+(no memory left, a grid the solver refuses) leaves nothing behind, not even the solver, which may
+have lost its fields. The next Precompute then starts with a new one.
 
 **Seek to step m.** Load the latest Checkpoint at or before m (or the state at rest), then step
 to m. If the solver is already between that Checkpoint and m (as in playback), it just steps
@@ -35,7 +37,12 @@ from dataclasses import dataclass, replace
 
 from wave_dojo.app.calibration import MachineCalibration
 from wave_dojo.app.checkpoints import CheckpointStore
-from wave_dojo.app.estimates import PrecomputeEstimate, estimate_precompute, system_memory
+from wave_dojo.app.estimates import (
+    PrecomputeEstimate,
+    estimate_precompute,
+    solver_gpu_memory,
+    system_memory,
+)
 from wave_dojo.model import Project, Scene
 from wave_dojo.raster import Overlap, rasterize
 from wave_dojo.solver import Medium, Solver
@@ -140,6 +147,15 @@ class Simulation:
         """The step [-] the solver is at."""
         return 0 if self._solver is None else self._solver.step_number
 
+    @property
+    def gpu_memory(self) -> int:
+        """GPU memory [byte] the solver holds now. A Precompute on another grid frees it first."""
+        solver = self._solver
+        if solver is None:
+            return 0
+        cells_x, cells_y = solver.shape
+        return solver_gpu_memory(cells_x * cells_y)
+
     def estimate(self, project: Project) -> PrecomputeEstimate:
         """The estimate (and Checkpoint plan) a Precompute of the Project would follow."""
         return estimate_precompute(project, self.calibration, self._total_memory)
@@ -157,6 +173,18 @@ class Simulation:
             cancel: set it (from any thread) to stop after the current chunk of steps.
             progress: called with (steps done, total steps) after each chunk, on this thread.
         """
+        try:
+            return self._precompute(project, cancel, progress)
+        except BaseException:
+            self._abandon_solver()
+            raise
+
+    def _precompute(
+        self,
+        project: Project,
+        cancel: threading.Event | None,
+        progress: ProgressCallback | None,
+    ) -> PrecomputeResult:
         start_time = time.perf_counter()  # [s]
         self._store = None  # free the previous run's Checkpoints first
         self._result = None
@@ -236,6 +264,13 @@ class Simulation:
             else:
                 solver.set_state(checkpoint)
         solver.step(step_number - solver.step_number)
+
+    def _abandon_solver(self) -> None:
+        """After a failure: free what can be freed, and let the next Precompute start afresh."""
+        try:
+            self.close()
+        except Exception:  # the failure that led here is the one to report
+            self._solver = None
 
     def close(self) -> None:
         """Free the solver and the Checkpoints."""

@@ -6,13 +6,16 @@
 - ``FileMenu`` with its ``Dialogs``,
 - ``LinkedViews``: the Field view and Intensity view, showing the Project, each below a
   ``ViewHeader`` with its display controls,
-- ``PrecomputeRunner``: Precomputes on the worker thread,
+- ``PrecomputeController`` (``wave_dojo.app``): when to Precompute, and which run is current,
+  with its ``PrecomputeBar`` in the status bar,
 - ``Player``: playback and the Frame loop,
 - ``TransportBar``: the row of controls below the views.
 
 **One direction.** Controls change the document (or the Player), never each other. The document
 reports what changed, and ``_on_document_change`` brings the parts up to date. So it makes no
-difference whether a change comes from a control, from undo or from another file.
+difference whether a change comes from a control, from undo or from another file. The document
+also tells the ``PrecomputeController``, and ``_show_precompute`` brings the views, the Player and
+the bars up to date with it, before Qt can paint anything: an edit greys out the Frames at once.
 
 **Threads.** The window lives on the GUI thread and never calls Taichi: Precomputes and Frames run
 on the ``SimulationWorker`` thread.
@@ -32,33 +35,36 @@ from PySide6.QtWidgets import (
     QDockWidget,
     QLabel,
     QMainWindow,
-    QProgressBar,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
 from wave_dojo.app import (
+    SIMULATION_PATH,
     Change,
     Document,
     FrameRequest,
-    PrecomputeEstimate,
+    PrecomputeController,
+    PrecomputePhase,
     PrecomputeResult,
+    PrecomputeRun,
     ProjectFiles,
     SimulationWorker,
     UserSettings,
     new_project,
     render_frame,
-    steps_per_period,
+    replace_node,
     with_colormap,
     with_gain,
     with_linked_views,
     with_scale_mode,
 )
 from wave_dojo.gui.dialogs import Dialogs
+from wave_dojo.gui.event_loop import QtEventLoop
 from wave_dojo.gui.file_menu import FileMenu
 from wave_dojo.gui.player import Player
-from wave_dojo.gui.precompute_runner import PrecomputeRunner
+from wave_dojo.gui.precompute_bar import PrecomputeBar, status_texts
 from wave_dojo.gui.transport import TransportBar
 from wave_dojo.gui.view_header import ViewHeader
 from wave_dojo.gui.views import LinkedViews
@@ -105,7 +111,6 @@ class EditorWindow(QMainWindow):
     ) -> None:
         super().__init__()
         self.worker = worker
-        self.result: PrecomputeResult | None = None  # the Precompute shown
         self._started = False
         self._closed = False
         self._status = ""
@@ -115,7 +120,7 @@ class EditorWindow(QMainWindow):
         self._settings = UserSettings(user_folder)
 
         self.views = LinkedViews(self.document.project)
-        self.runner = PrecomputeRunner(worker, self)
+        self.precomputes = PrecomputeController(worker, QtEventLoop(self), self._show_precompute)
         self.player = Player(self.views, self._submit_frame, self)
         self.transport = TransportBar()
         self._build_middle()
@@ -128,7 +133,14 @@ class EditorWindow(QMainWindow):
         self.document.add_listener(self._on_document_change)
         self._show_title()
         self._show_history()
+        self._show_simulation()
         self._show_display()
+
+    @property
+    def result(self) -> PrecomputeResult | None:
+        """The Precompute of the present Scene that can be played, or None."""
+        run = self.precomputes.current_run
+        return None if run is None else run.result
 
     def make_new_project(self) -> Project:
         """An empty Project whose Scene has one cell per pixel in a fullscreen window on this
@@ -178,12 +190,10 @@ class EditorWindow(QMainWindow):
         self.status_label = QLabel()
         # a long text is cut off instead of keeping the window wide; the tooltip has all of it
         self.status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.progress_bar = QProgressBar()
-        self.progress_bar.setMaximumWidth(220)
-        self.progress_bar.setFormat("Precompute %p%")
+        self.precompute_bar = PrecomputeBar()
+        self.progress_bar = self.precompute_bar.progress_bar
         self.statusBar().addWidget(self.status_label, stretch=1)
-        self.statusBar().addPermanentWidget(self.progress_bar)
-        self.progress_bar.hide()
+        self.statusBar().addPermanentWidget(self.precompute_bar)
 
     def _build_menus(self, dialogs: Dialogs) -> None:
         self.file_menu = FileMenu(
@@ -217,10 +227,10 @@ class EditorWindow(QMainWindow):
         view_menu.addAction("F&ullscreen", QKeySequence(Qt.Key.Key_F11), self.toggle_fullscreen)
 
     def _connect_parts(self) -> None:
-        self.runner.estimated.connect(self._on_estimated)
-        self.runner.progressed.connect(self._on_progress)
-        self.runner.finished.connect(self._on_precompute_finished)
-        self.runner.failed.connect(self._on_precompute_failed)
+        self.precompute_bar.precompute_clicked.connect(self.precomputes.precompute_now)
+        self.precompute_bar.cancel_clicked.connect(self.precomputes.cancel)
+        self.precompute_bar.automatic_chosen.connect(self.set_automatic_precompute)
+        self.player.run_opened.connect(self._on_run_opened)
         self.player.ticked.connect(self.transport.show_moment)
         self.player.failed.connect(lambda reason: self._show_status(f"Frame failed: {reason}"))
         self.transport.play_clicked.connect(self.player.toggle_play)
@@ -276,6 +286,14 @@ class EditorWindow(QMainWindow):
             )
         self._show_display()  # also when nothing changed: the menu has already switched its tick
 
+    def set_automatic_precompute(self, automatic: bool) -> None:
+        """Switch the automatic Precompute on or off: an Edit of the Simulation settings."""
+        project = self.document.project
+        simulation = replace(project.simulation, auto_precompute=automatic)
+        label = f"Switch automatic Precompute {'on' if automatic else 'off'}"
+        edit = replace_node(project, SIMULATION_PATH, simulation, label)
+        self.document.apply(replace(edit, selection=self.document.selection))
+
     def _on_document_change(self, change: Change) -> None:
         if change & (Change.OPENED | Change.SCENE | Change.DISPLAY):
             self.views.show_project(self.document.project)
@@ -285,10 +303,13 @@ class EditorWindow(QMainWindow):
             self._show_history()
         if change & (Change.OPENED | Change.SAVED_STATE):
             self._show_title()
+        if change & (Change.OPENED | Change.SIMULATION):
+            self._show_simulation()
         if change & Change.OPENED:
             self.views.fit_scene()
-            self._precompute()
+            self._start_over()
         elif change & (Change.SCENE | Change.SIMULATION):
+            self.precomputes.update(self.document.project)
             self._show_status(self._status)  # it also says if the recovery copy failed
 
     def _show_title(self) -> None:
@@ -302,6 +323,9 @@ class EditorWindow(QMainWindow):
         ):
             action.setEnabled(label is not None)
             action.setText(name if not label else f"{name} {label.replace('&', '&&')}")
+
+    def _show_simulation(self) -> None:
+        self.precompute_bar.show_automatic(self.document.project.simulation.auto_precompute)
 
     def _show_display(self) -> None:
         """Bring the controls up to date with the Display settings."""
@@ -323,67 +347,34 @@ class EditorWindow(QMainWindow):
         it after ``show``."""
         self.file_menu.offer_recovery()
         self._started = True
-        self._precompute()
+        self._start_over()
 
-    def _precompute(self) -> None:
-        """Precompute the open Project from scratch and play it from t = 0."""
-        self.player.close_run()
+    def _start_over(self) -> None:
+        """Another Project is open: play it from t = 0 as soon as it is Precomputed."""
+        self.player.start_over()
         self.transport.close_run()
         self.views.clear()
-        self.result = None
-        self.progress_bar.hide()
-        if not self._started:
-            return
-        project = self.document.project
-        if not project.scene.sources:
-            self.runner.abandon()
-            self._show_status("The Scene has no Source yet, so there is nothing to Precompute.")
-            return
-        self._show_status("Starting the Precompute…")
-        self.progress_bar.setRange(0, 1)
-        self.progress_bar.setValue(0)
-        self.progress_bar.show()
-        self.runner.start(project)
+        if self._started:
+            self.precomputes.open(self.document.project)
 
     def _submit_frame(self, request: FrameRequest) -> Future:
         return self.worker.submit(render_frame, request)
 
-    def _on_estimated(self, estimate: PrecomputeEstimate) -> None:
-        cells_x, cells_y = estimate.layout.visible_cells_x, estimate.layout.visible_cells_y
-        duration = (
-            "measuring this machine's speed first (once, about 7 s)"
-            if estimate.precompute_time is None
-            else f"about {estimate.precompute_time:.1f} s"
-        )
-        text = (
-            f"Precompute: {cells_x} × {cells_y} cells, {estimate.total_steps:,} steps, {duration}"
-        )
-        self._show_status(text, *estimate.warnings)
+    def _show_precompute(self) -> None:
+        """Bring everything up to date with the ``PrecomputeController``."""
+        controller = self.precomputes
+        if controller.phase is PrecomputePhase.NO_SOURCE:
+            # without a Source there are no waves, not even Outdated ones
+            self.player.show_run(None, is_current=False)
+            self.views.clear()
+        else:
+            self.player.show_run(controller.run, controller.current_run is not None)
+        self.transport.set_enabled(self.player.enabled)
+        self.precompute_bar.show_state(controller)
+        self._show_status(*status_texts(controller))
 
-    def _on_progress(self, steps_done: int, total_steps: int) -> None:
-        self.progress_bar.setMaximum(max(total_steps, 1))
-        self.progress_bar.setValue(steps_done)
-
-    def _on_precompute_finished(self, result: PrecomputeResult) -> None:
-        self.result = result
-        self.progress_bar.hide()
-        project = self.document.project
-        self.transport.open_run(project, result.last_step)
-        self.player.open_run(
-            steps_per_period(project), result.last_step, project.display.playback_speed
-        )
-        texts = [
-            f"Precomputed {result.last_step:,} steps in {result.elapsed_time:.1f} s, "
-            f"{result.checkpoint_count} Checkpoints ({result.checkpoint_memory / 2**20:,.0f} MiB)"
-        ]
-        if result.overlaps:
-            texts.append(f"{len(result.overlaps)} overlapping Optical Element pairs")
-        self._show_status(*texts)
-        self.player.play()
-
-    def _on_precompute_failed(self, reason: str) -> None:
-        self.progress_bar.hide()
-        self._show_status(f"Precompute failed: {reason}")
+    def _on_run_opened(self, run: PrecomputeRun) -> None:
+        self.transport.open_run(run.project, run.result.last_step)
 
     def _show_status(self, *texts: str) -> None:
         """Show a message, with everything that stays true until it is dealt with."""
@@ -392,8 +383,9 @@ class EditorWindow(QMainWindow):
         if self.files.recovery_error is not None:
             notes.append(f"no recovery copy: {self.files.recovery_error}")
         text = "   ·   ".join(note for note in notes if note)
-        self.status_label.setText(text)
-        self.status_label.setToolTip(text)
+        if text != self.status_label.text():
+            self.status_label.setText(text)
+            self.status_label.setToolTip(text)
 
     # ============================================
     # Window and layout
@@ -430,8 +422,8 @@ class EditorWindow(QMainWindow):
             return
         self._closed = True
         self._save_layout()
-        self.player.close_run()
-        self.runner.abandon()
+        self.precomputes.close()
+        self.player.start_over()  # no more Frames
         self.files.close()
         if self.worker is not None:
             self.worker.close()
