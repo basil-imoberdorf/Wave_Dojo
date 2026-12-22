@@ -165,9 +165,9 @@ Nearly equal wavelengths beat too slowly for any useful average. The Intensity v
 ## 4. Architecture
 
 ```
-gui (PySide6 + pyqtgraph)          M1: minimal viewer   M2+: full editor
+gui (PySide6 + pyqtgraph)          the editor window: views, panels, dialogs
   │
-app services                        Precompute, playback clock, estimates, document and undo (M2)
+app services                        Precompute, playback clock, estimates, document and undo
   │
   ├── model   (pure Python)         Project / Scene / elements / Material Library, JSON I/O
   ├── raster  (Python+NumPy+Numba)  Scene → grid fields (c²/c₀² = 1/n², reflective mask, σ)
@@ -186,7 +186,7 @@ app services                        Precompute, playback clock, estimates, docum
   - `sample_line(start, end, sample_count, field or intensity)` for Probes: points in Scene coordinates, interpolated bilinearly between cell centres. Between the outermost cell centres and the grid edge, the nearest centre's value is used. Points outside the grid are an error.
 
   It must stay small enough to reimplement with CuPy or Warp.
-- **Threading:** all Taichi calls happen on one dedicated worker thread. The GUI talks to it through a queue and never blocks on it. The worker thread also initializes Taichi, because Taichi is bound to the thread that initialized it: it compiles kernels only there, and only that thread holds the CUDA context. Taichi holds the GIL during its calls (about 35 ms per Checkpoint copy at 2048², and while it waits for the GPU), so the worker steps in chunks of about 25 ms. Compiling a kernel holds it for about 0.12 s, so the kernels that render Frames are compiled together with a new grid's fields, with a pause after each, not when the first Frames need them (WP2.6).
+- **Threading:** all Taichi calls happen on one dedicated worker thread. The GUI talks to it through a queue and never blocks on it. The worker thread also initializes Taichi, because Taichi is bound to the thread that initialized it: it compiles kernels only there, and only that thread holds the CUDA context. Taichi holds the GIL during its calls (about 35 ms per Checkpoint copy at 2048², and while it waits for the GPU), so the worker steps in chunks of about 25 ms. Compiling a kernel holds it for about 0.12 s if Taichi's cache on the disk has the kernel, and for up to 0.4 s if not, which is common after a change of grid within a session (WP2.9). So the kernels that render Frames are compiled together with a new grid's fields, with a pause after each, not when the first Frames need them (WP2.6).
 - **Rendering:** crop, resample, colormap and scale on the GPU. Only the screen-sized image crosses to the host: 1.7 ms for 1024² pixels and 3 ms for 1920 × 1080, kernel included (about 0.3 ms more since the auto scale, WP2.3). Full-field copies are only for tests and export.
 - **Frames:** the GUI keeps at most one Frame request with the worker. Newer requests replace a waiting one, so playback, scrubbing and zooming always show the newest state and never queue up.
 
@@ -213,7 +213,7 @@ app services                        Precompute, playback clock, estimates, docum
 
 - GPU memory ≈ 5 float32 fields per cell, including the Sponge Layer. Taichi 1.7.4 allocates in 32 MiB blocks and takes one extra block, so the estimate is the fields rounded up to whole blocks, plus one (measured: 128 MiB at 2048², where the bare fields take 80 MiB). What Taichi takes at its start is not included: about 220 MiB per process, of which 80 MiB are random number state that Taichi reserves for every thread it may launch (§8, WP1.16).
 - Checkpoint memory = 12 bytes per cell per Checkpoint.
-- Precompute time = Scene set-up (rasterizing it and loading its Medium onto the GPU) + the sum of the times per step + Checkpoints × time to save one. The time of a step is the larger of active cells (§3.3) / measured throughput (with or without an absorbing Material, §3.4) and the measured launch cost of one step (which limits small grids and small active regions). The active cells per step are known in advance, from the positions and start times of the Sources. Kernel compilation after a change of grid shape (about 1 s at 2048²) is not included.
+- Precompute time = Scene set-up (rasterizing it and loading its Medium onto the GPU) + the sum of the times per step + Checkpoints × time to save one. The time of a step is the larger of active cells (§3.3) / measured throughput (with or without an absorbing Material, §3.4) and the measured launch cost of one step (which limits small grids and small active regions). The active cells per step are known in advance, from the positions and start times of the Sources. Kernel compilation after a change of grid shape is not included: about 1.5 s at 2048² with Taichi's cache, about 3 s without (WP2.9).
 - Longest seek = time to load a Checkpoint + the longest recompute between two Checkpoints, with the same times per step. This is an upper bound: after loading a Checkpoint the solver takes the box of non-zero cells as the active region, which is smaller than the one counted here while the light hasn't crossed the Scene yet.
 - Beyond 20 million time steps or 2³² cells there is no estimate, and no Precompute: the interface asks for a shorter duration or fewer cells.
 - The speeds are measured once per machine (a 2048² grid with Sources, with and without an absorbing Material, a tiny grid, Checkpoint save and load, and setting up a typical Scene; about 7 s) and cached in the user's local cache folder. One large grid is enough, because the throughput doesn't depend on the grid size (§8). Measured on a quiet GPU (WP1.16), a Precompute takes between 0.3% less and 6% more than the estimate, at 1024², 2048² and 4096².
@@ -417,9 +417,9 @@ These automated tests must pass before M1 is complete. Scenes are built in code,
 ## 8. Performance targets (RTX 2070 SUPER, 8 GB VRAM, 16 GB RAM)
 
 - **Solver:** at least 12 G cell-updates/s at 2048² and at 4096² with the full medium. The step kernel is bound by memory bandwidth, so its speed follows the bytes it moves per cell-update: 16 for u^n, u^(n−1), C and u^(n+1), plus 8 for the Intensity on every second step (§3.6), plus 4 for the damping field in Scenes with an absorbing Material (§3.4). Measured (WP1.16), the same from 2048² to 4416²: 19.5 G/s without an absorbing Material (20 bytes on average), 16.3 G/s with one (24 bytes), and 32 G/s for the bare 5-point stencil (12 bytes). Each is about 390 GB/s, 87% of the memory's 448 GB/s. The neighbour and reflectivity reads of the fourth-order stencil come from the cache (WP1.15). **That needs enough blocks per launch:** with Taichi's default limit of 1280 blocks, threads jump across large grids and the neighbour rows are read from memory again, which cost 11% at 2048² and 43% at 4096². `initialize_taichi` raises the limit to 32,768 (WP1.16).
-- **Playback:** 60 Frames per second at 2048² and default speed, with the Scene overlays shown. 4096² is the stretch goal.
+- **Playback:** 60 Frames per second at 2048² and default speed, with the Scene overlays shown. 4096² is the stretch goal. Measured (WP2.9) with the whole editor fullscreen on 2560 × 1440, both views, all panels and a selected Lens: 62 Frames/s with the fixed and the auto scale, 95% of the intervals below 17.3 ms, the longest 48 ms. No limit is set for how long the interface may stand still during an automatic Precompute at 2048². Measured: at most 0.07 s on an unchanged grid, and 0.15 to 0.38 s on a new one, while kernels compile (§4).
 - **Rasterization:** under 0.2 s at 2048² and under 1 s at 4096² for any Scene, warm (WP1.11). The first call in a process takes about 0.5 s more (importing Numba, loading its cached kernel), which the worker does when it starts.
-- **Seeking:** under 0.5 s with the default Checkpoint budget.
+- **Seeking:** under 0.5 s with the default Checkpoint budget. Measured at 2048² (WP2.9): at most 0.30 s, from the time slider to the new Frame.
 
 ## 9. Open questions
 

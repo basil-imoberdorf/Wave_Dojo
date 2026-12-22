@@ -452,6 +452,42 @@ The packages build on each other: do them in order, one at a time.
   - 60 Frames per second at 2048² with overlays, both views and all panels open. Seeks under 0.5 s.
   - The whole test suite passes, the performance tests on an idle GPU.
   - A dimensional check of every conversion between the interface and the model (µm, Periods, degrees, absorption length).
+- **Remains open:** the user's own test (first point above), and the complete test run including everything marked `performance`.
+- **Notes:**
+  - **Scripted scenario:** `tests/test_gui_scenario.py` (0.8 s, offscreen, fake worker). Empty Project → Scene size typed → Line Source and plano-convex Lens dropped → values typed → Lens dragged into place, dragged away, undone → saved, New, opened. The Scene equals the one built in code (the typed ramp time and the cell size to 12 digits), the rasterized fields are identical bit for bit, and the glass covers the area that the Lens formulas give within 3%. `Hands` (typing and clicking in the panels) moved from `test_gui_properties.py` to `gui_mouse.py`.
+  - **Measured** 2026-12-22, 17:37 to 17:41, idle GPU (1%, 300 MHz), one run at a time. Real fullscreen window 2560 × 1440, 2048² Lens example, both views (1806 × 605 px), all three panels, overlays, Lens selected. Two runs:
+    - **Playback:** 62.3 to 62.6 Frames/s in 8 × 3 s, fixed and auto scale. 95% of the intervals at most 17.3 ms. Longest gap 48 ms (once, auto scale), otherwise 18 to 36 ms.
+    - **Longest seek:** 0.296 s in both runs, from the time slider to the new Frame (the last step before each of the 4 Checkpoints, the end, and 12 random steps). The estimate said 0.256 s.
+    - **Longest GUI stall in an automatic Precompute:** 0.045 to 0.069 s when a Lens moved (first new Frame after 1.8 to 1.9 s). **On a new grid** (cells per wavelength 20 → 19 → 20 → 18 → 20) 0.22 to 0.38 s and 4.8 to 5.1 s until the Frame in the first run, 0.15 to 0.18 s and 3.1 to 3.5 s when the second run repeated the same steps.
+    - Cause, inferred from comparing the runs and not looked up in Taichi: a grid changed within a session often gets kernels that Taichi's cache on the disk doesn't have, also when that shape was used before. Compiling them takes about 3 s instead of 1.5 s, and a single one holds the GIL for up to 0.38 s. SPEC §4, §4.2 and §8 are corrected.
+  - **The 0.28 s stall of the playback test looks gone.** The test's own scenario, 8 runs from 17:40 to 17:41 and one at 17:56 (5%, 300 MHz just before it): longest stall 0.13 to 0.17 s (limit 0.25 s), always while the step kernels compile and never at the end of the Precompute any more. A cache miss could still exceed the limit, for example right after a change of the kernels' source.
+  - **No measurement is deferred.** The user needed the GPU again shortly after 17:56, when all of the above had been taken. What remains for an idle GPU is the final run, one command after the other:
+    - `C:\Windows\System32\nvidia-smi.exe --query-gpu=utilization.gpu,clocks.sm,memory.used --format=csv,noheader` (idle is a few %)
+    - `uv run pytest -m performance` (contains the playback test that had failed)
+    - To see a single stall in detail: `uv run python tests/gui_scenarios.py --offscreen`, which prints when each one happened.
+  - **Review of the M2 code.** Changed:
+    - Removed, used by nothing but their tests: `FRAME_INTERVAL`, `PlaybackClock.restart`, `FramePipeline.request(force=…)`, `PrecomputeJob.cancel_requested`, `SimulationWorker.estimate`.
+    - `MICROMETRE`, `FEMTOSECOND`, `MEBIBYTE` and `GIBIBYTE` were defined up to four times, or written as bare numbers. They are in `app/number_text.py` now.
+    - **Bug:** an absorption length took only µm and nm, not um, μm (Greek) or mm like every other length.
+    - Docstrings that no longer fitted: compile times (`taichi_solver`, `worker`, `simulation`, `estimates`), the example in `playback`, the parts of the window in `gui/__init__`. In `taichi_solver.py` nothing but the docstring changed (same syntax tree without docstrings).
+    - **Tests that could not fail:** `pytest.approx` also allows an absolute 1e-12 by default, which is more than any simulated time here [s]. Eleven comparisons of times, among them those of Δt and τ_I, now have `abs=0`. All pass. **For later tests: give `abs=0` when comparing times in seconds.**
+    - `test_absurd_input…` typed 1e-300, which failed after solver tests in the same process: Taichi rounds numbers below 1e-308 to 0 on the thread it starts on. In the application that is the worker's, so only the test was wrong. It types 1e-290 now.
+    - Glossary: *Scene overlays*.
+  - **Dimensional check**, `tests/test_interface_units.py`: 45 cases typed or shown, against values computed there from c₀ = 299 792 458 m/s in SI, to 12 digits (typed) and 9 digits (shown). All agree.
+    - Lengths µm, nm, mm → [m]. Fraction and % of the Scene · [m] = [m]. ° · π/180 = [rad]. GiB · 2³⁰ = [byte].
+    - Times: Periods · λ [m] / c₀ [m/s] = [s], with the Design Wavelength for the duration and a Source's start, and the Source's own for its ramp and envelope. fs · 10⁻¹⁵ = [s].
+    - THz: c₀ [m/s] / (f · 10¹² [1/s]) = [m]. Cells per wavelength: shortest λ [m] / cells [-] = [m].
+    - Absorption length [m] ↔ σ [1/s], against c² k² = ω² + iσω, solved with complex numbers: 1 / Im k = [m].
+    - By hand, with a script: views (px ↔ µm ↔ m), click, drag, time slider, status bar and the calculated values (cell size, grid, τ_I, GPU memory, steps). All agree.
+  - **README** for users, with two new pictures from a real window in `docs/images/` (there were none before).
+  - **Tests** run and passed, without `performance`: `test_interface_units`, `test_gui_scenario`, `test_app_property_editor`, `_conversions`, `_defaults`, `_playback`, `_node_dragging`, `_estimates`, `_number_text`, `_precompute_controller`, `_worker`, `_simulation`, `test_model_validation`, `_model_imports`, `test_solver_interface`, `_solver_taichi`, `test_gui_precompute`, `_overlays`, `_viewer`, `_properties`, `_builder`, `_node_dragging`, `_transport`. In the first run of 870 two failed: the 1e-300 case above, and a tolerance I had just changed wrongly. `gui_scenarios.py --application --offscreen` opened and played all examples, without a Traceback.
+    - **Not run:** all other files, and everything marked `performance`.
+  - **For M3:**
+    - Changing the grid (cells per wavelength, Scene size, Design Wavelength, or a Source with a shorter wavelength) compiles for up to 3 s, with short stalls. Worth finding out what Taichi's cache key contains, and whether the kernels can be made to hit it.
+    - Two double-clicks on Builder items put the second on top of the first.
+    - A Source with a short wavelength makes the whole grid finer (half of it: 4 times the memory, 8 times as long). The limits are reported, but not which Source is the cause.
+    - `with_wavelength` and `with_design_wavelength` (`app/conversions.py`) are used by tests only. The Properties panel uses the functions below them, because of the Draft. Remove them, or use them in M3.
+    - `property_editor.py` and `properties.py` are the largest files of the interface (638 and 1,099 lines). Not a problem yet, but handles, Gaps and Probes will add to them.
 - **Then:** move the M2 packages to `docs/plan/M2.md` and plan M3 with the user.
 
 ## M3: Optical design convenience (outline)

@@ -171,6 +171,10 @@ _Avoid_: Field plot, wave plot
 The plot showing intensity, defined as the exponential moving average of u² with a time constant of two Periods, or up to ten where Continuous Waves of different wavelengths beat.
 _Avoid_: Intensity plot, energy plot, amplitude plot
 
+**Scene overlays**:
+The outlines of the Scene and everything in it, drawn over the waves in both views. They always show the present Scene, also over Outdated Frames.
+_Avoid_: Annotations, decorations, markers
+
 **Gain**:
 The display multiplier applied to the wave's amplitude before it is coloured, used to make weak waves visible. The Intensity view multiplies by its square. Both views share one Gain unless they are unlinked.
 _Avoid_: Colour intensity, brightness, contrast
