@@ -289,10 +289,10 @@ The packages build on each other: do them in order, one at a time.
   - **Glass has one n for all of them, at the Design Wavelength,** until M4 (the grid holds one c² per cell). So there is no dispersion: prisms don't split colours. For N-BK7 between 450 and 650 nm this leaves out about 2% in focal length. The panel says so visibly wherever wavelengths differ.
   - The shortest wavelength in use sets the cell size, for the chosen cells per wavelength.
   - **Wavelength or frequency:** a switch chooses which of the two is typed, by default the wavelength. The other one is calculated, f = c₀/λ, and greyed out (550 nm = 545.1 THz). The wavelength is stored. For Sources and for the Design Wavelength.
+  - **A Source's ramp time and envelope width count in Periods of its own wavelength,** so a Pulse has the same number of oscillations at any wavelength. The duration and the playback speed stay in Periods of the Design Wavelength.
 - **Deliverables:** the above in model, file, solver, estimates and panel. SPEC §1, §2, §3.4 to §3.6, §4.2, §5, the glossary (*Design Wavelength* is no longer shared by every Source) and an ADR if it meets the criteria.
 - **To settle at the start, with the user where it is a matter of taste:**
   - **The Intensity average** τ_I = 2 Periods doesn't average out the beat of two wavelengths, whose period is 1/|f₁ − f₂| (450 and 650 nm: 2.7 Periods at 550 nm), so the Intensity view will flicker. A longer τ_I follows changes more slowly, and nearly equal wavelengths beat too slowly for any τ_I.
-  - **Periods** stay those of the Design Wavelength for the duration and the speed. Should a Source's ramp and envelope count in its own?
 - **Watch out:**
   - `GridSource` already has its own phase per step. `load_sources` takes one wavelength for all.
   - The Sponge Layer (width 4 λ, σ_max = ω) is tuned for the Design Wavelength. Measure it for the longest and the shortest one in use, and take its width from the longest if needed.
