@@ -331,3 +331,10 @@ def test_sample_line_rejects_points_outside_the_grid(open_solver):
         open_solver.sample_line((outside_x, 0.0), (0.0, 0.0), 5)
     with pytest.raises(ValueError, match="sample_count"):
         open_solver.sample_line((0.0, 0.0), (1e-7, 0.0), 0)
+
+
+def test_the_kernel_cache_on_disk_is_large_enough_for_many_grid_shapes(taichi_gpu):
+    """At Taichi's own limit of 100 MiB it deletes kernels that are needed again (WP2.9)."""
+    from taichi.lang import impl
+
+    assert impl.current_cfg().offline_cache_max_size_of_files == 2**30  # [byte]

@@ -134,6 +134,10 @@ _EDGE_TOLERANCE_CELLS = 1e-6  # [-] sample points this close outside the grid st
 # Blocks of 128 threads per launch. High enough that threads hardly jump at 4096² (131,072 blocks'
 # worth of cells), low enough not to slow down loops that always launch the full number: those
 # whose length is an argument, as in ``_render`` (module docstring, WP1.16).
+# Every grid shape has compiled kernels of its own, which Taichi keeps on disk. At its default
+# limit of 100 MiB it deletes the oldest ones, and compiling them again while the window is open
+# freezes it for up to 0.4 s, against 0.15 s when they are loaded from the disk (WP2.9).
+KERNEL_CACHE_SIZE = 1024 * 2**20  # [byte]
 MAXIMUM_BLOCKS_PER_LAUNCH = 32_768  # [-]
 GIL_PAUSE = 0.01  # [s] after a compilation: long enough for the GUI thread to catch up
 THREADS_PER_BLOCK = 128  # [-] Taichi's default for every loop, here also the most it allows
@@ -154,6 +158,7 @@ def initialize_taichi(require_gpu: bool = True):
             log_level=ti.WARN,
             saturating_grid_dim=MAXIMUM_BLOCKS_PER_LAUNCH,
             max_block_dim=THREADS_PER_BLOCK,
+            offline_cache_max_size_of_files=KERNEL_CACHE_SIZE,
         )
     arch = impl.current_cfg().arch
     if require_gpu and arch not in GPU_ARCHS:
