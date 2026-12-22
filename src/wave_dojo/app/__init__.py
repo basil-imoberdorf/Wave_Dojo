@@ -56,6 +56,7 @@ from wave_dojo.app.checkpoints import (
     CHECKPOINT_BYTES_PER_CELL,
     CheckpointPlan,
     CheckpointStore,
+    checkpoint_memory,
     plan_checkpoints,
 )
 from wave_dojo.app.colormaps import COLORMAP_NAMES, TABLE_SIZE, Colormap, colormap_table
@@ -262,6 +263,7 @@ __all__ = [
     "builder_node",
     "cells_per_vacuum_wavelength",
     "cells_per_wavelength",
+    "checkpoint_memory",
     "colormap_of",
     "colormap_table",
     "damping_from_absorption_length",

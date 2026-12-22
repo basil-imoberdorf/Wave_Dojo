@@ -1,4 +1,5 @@
-"""The Sources in the form the CUDA step kernel reads: sorted by tile (ADR 0007).
+"""The tiles of the CUDA step kernel, and the Sources in the form it reads, sorted by tile
+(ADR 0007).
 
 The step kernel advances the grid in tiles that overlap (``wave_kernels.cu``). Each tile adds the
 Sources by itself, in its halo too, because the halo has to be right for as long as the inner part
@@ -22,6 +23,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from wave_dojo.solver.active_region import CellBox
 from wave_dojo.solver.cuda_kernels import (
     HALO_CELLS,
     INNER_CELLS,
@@ -46,6 +48,24 @@ class PackedSources:
 def tile_counts(shape: tuple[int, int]) -> tuple[int, int]:
     """How many tiles [-] along x and y cover a grid."""
     return math.ceil(shape[0] / INNER_CELLS[0]), math.ceil(shape[1] / INNER_CELLS[1])
+
+
+def tile_count(shape: tuple[int, int]) -> int:
+    """How many tiles [-] cover a grid."""
+    tiles_x, tiles_y = tile_counts(shape)
+    return tiles_x * tiles_y
+
+
+def touched_tiles(box: CellBox) -> tuple[int, int, int, int]:
+    """The tiles whose inner part has a cell in the box, which are the ones a launch works on: the
+    number of the first one along x and along y, and how many there are along x and along y [-]."""
+    first_x, first_y = box.x_start // INNER_CELLS[0], box.y_start // INNER_CELLS[1]
+    return (
+        first_x,
+        first_y,
+        -(-box.x_stop // INNER_CELLS[0]) - first_x,  # rounded up
+        -(-box.y_stop // INNER_CELLS[1]) - first_y,
+    )
 
 
 def copies_along_axis(indices: np.ndarray, cells: int, axis: int) -> tuple[np.ndarray, np.ndarray]:

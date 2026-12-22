@@ -28,6 +28,7 @@ from wave_dojo.app.estimates import (
     resolution_warning,
 )
 from wave_dojo.app.focal_points import FocalPoint, focal_points
+from wave_dojo.app.gpu_memory import CUDA_CONTEXT_MEMORY
 from wave_dojo.app.number_text import (
     FEMTOSECOND,
     MICROMETRE,
@@ -180,9 +181,16 @@ def _of_the_simulation(
             tooltip="Waves are shorter in a denser Material, by the factor n. "
             f"At least {MINIMUM_CELLS_PER_WAVELENGTH:.0f} are recommended.",
         ),
-        DerivedValue(label="GPU memory", text=format_memory(gpu_memory_estimate(layout))),
     ]
     if isinstance(estimate, str):
+        grid_memory = gpu_memory_estimate(scene) + CUDA_CONTEXT_MEMORY  # [byte]
+        values.append(
+            DerivedValue(
+                label="GPU memory",
+                text=format_memory(grid_memory),
+                tooltip="For the grid and for CUDA, without any Checkpoints",
+            )
+        )
         resolution = resolution_warning(scene)
         warnings = (estimate,) if resolution is None else (estimate, resolution)
         return DerivedValues(
@@ -193,11 +201,17 @@ def _of_the_simulation(
     precompute_time, seek_time = estimate.precompute_time, estimate.longest_seek_time  # [s]
     values += [
         DerivedValue(
+            label="GPU memory",
+            text=format_memory(estimate.total_gpu_memory),
+            tooltip=f"In all: {format_memory(estimate.gpu_memory)} for the grid, "
+            f"{format_memory(estimate.checkpoint_memory)} for Checkpoints, and "
+            f"{format_memory(CUDA_CONTEXT_MEMORY)} that CUDA takes for any Scene",
+        ),
+        DerivedValue(
             label="Checkpoint memory",
             text=f"{format_memory(estimate.checkpoint_memory)} ({plan.checkpoint_count:,} "
             "Checkpoints)",
-            tooltip="GPU memory for the saved states from which playback starts, beside that of "
-            "the grid",
+            tooltip="The part of the GPU memory for the saved states from which playback starts",
         ),
         DerivedValue(label="Time steps", text=f"{estimate.total_steps:,}"),
         DerivedValue(

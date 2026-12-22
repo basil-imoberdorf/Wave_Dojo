@@ -1,4 +1,5 @@
-"""How much GPU memory the solver and its Checkpoints may take (SPEC §4.1).
+"""How much GPU memory the solver and its Checkpoints may take (SPEC §4.1), and how much an array
+takes (SPEC §4.2).
 
 **The rule** (``gpu_memory_limit``): they may take what is free, except 1 GB, which stays free for
 the other programs. The more those use, the fewer Checkpoints there are. The limit is checked before
@@ -14,14 +15,29 @@ and before allocating.
 
 It reads the first GPU, which is also the one the solver takes unless ``CUDA_VISIBLE_DEVICES`` says
 otherwise. If NVML can't be asked, 5 GB are assumed.
+
+**What an array takes** (``allocated_memory``). CUDA hands out memory in blocks of 2 MiB. An array
+above 1 MiB gets blocks of its own, and smaller ones share blocks. Measured with NVML (WP3.4, driver
+616.92): 5 arrays of 4.65 MiB take 30 MiB instead of 23, 6 of 1.1 MiB take 12, and 6 of 0.9 MiB
+take 6. At 1024² the solver takes 36 MiB, of which its arrays fill 26.
+
+**The CUDA context** (``CUDA_CONTEXT_MEMORY``) exists before the first Precompute, so the free
+memory that NVML reports is already without it. It belongs to what the program takes in all, but
+must not be counted against ``gpu_memory_limit`` a second time.
 """
 
 import ctypes
 import functools
+import math
 import sys
 
 GPU_MEMORY_KEPT_FREE = 10**9  # [byte] on the whole GPU, for the other programs
 ASSUMED_MEMORY_LIMIT = 5 * 10**9  # [byte] where the free memory is unknown. It suits an 8 GB card
+MEMORY_BLOCK = 2**21  # [byte] what CUDA hands out at a time
+_LARGEST_SHARING_ARRAY = 2**20  # [byte] a larger array gets blocks of its own
+# [byte] the context with the compiled kernels, once per process, before any array. Measured with
+# NVML on the RTX 2070 SUPER (WP3.4). It is only shown, nothing is decided with it
+CUDA_CONTEXT_MEMORY = 93 * 2**20
 
 
 class NotEnoughGpuMemoryError(RuntimeError):
@@ -72,6 +88,19 @@ def free_gpu_memory() -> int | None:
     if library.nvmlDeviceGetMemoryInfo(device, ctypes.byref(memory)):
         return None
     return memory.free
+
+
+def whole_blocks(byte_count: int) -> int:
+    """A size [byte] rounded up to whole blocks of GPU memory."""
+    return math.ceil(byte_count / MEMORY_BLOCK) * MEMORY_BLOCK
+
+
+def allocated_memory(byte_count: int) -> int:
+    """GPU memory [byte] that one array of byte_count ≥ 1 takes: whole blocks, or its share of a
+    block if it is small (module docstring)."""
+    if byte_count > _LARGEST_SHARING_ARRAY:
+        return whole_blocks(byte_count)
+    return MEMORY_BLOCK // (MEMORY_BLOCK // byte_count)
 
 
 def gpu_memory_limit(held: int) -> int:

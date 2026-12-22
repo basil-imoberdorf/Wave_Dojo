@@ -328,7 +328,7 @@ The package in brackets has the details in `docs/plan/M2.md`.
     - Saving: (12 [byte/cell] · cells) / ([byte/s]) = [s]. At 2208² this gives 58.5·10⁶ / 24.2·10⁹ = 2.4 ms, as measured.
 
 ### WP3.4: Calibration and estimates
-- [ ] **Status**: open
+- [x] **Status**: done (2026-12-22)
 - **Depends on:** WP3.3
 - **Deliverables:**
   1. **GPU memory:** the bytes the solver really allocates (5 float32 fields, 2 bytes of material code, the Source lists) and what its CUDA context takes. Taichi's blocks and start memory go.
@@ -346,6 +346,47 @@ The package in brackets has the details in `docs/plan/M2.md`.
   - Estimated GPU memory, Checkpoints included, is within 5% of what NVML shows.
   - Around the 10 s limit, a Scene just below starts by itself and one just above waits for the button.
   - The Checkpoints never take more than the memory left for them, for any number of steps, and room for one gives one (if the run is long enough to be worth it).
+- **Notes:**
+  - **Built:** memory counted in the blocks that CUDA hands out (`allocated_memory` in `app/gpu_memory.py`), the time model with launches and tiles (`MachineCalibration`, `active_tiles_per_launch`), a new calibration (version 8, so each machine measures itself again at the next start), and the Checkpoint that was never used. How it works is in the docstrings, the rules in SPEC §4.1 and §4.2. `CudaSolver` and the estimate now take the tiles from the same function, `touched_tiles`. The kernels are unchanged.
+  - **Shown:** "GPU memory" in the Properties panel is now everything: grid, Checkpoints and CUDA. The tooltip splits it up. The refusal of a Scene still names only what the grid needs, because only that is compared with the limit.
+  - **Times** (`test_the_precompute_time_estimate_holds_for_the_examples`; medians of 5 runs one after another, nothing else on the GPU):
+
+    | [ms] | Estimated | Measured | Difference |
+    |---|---|---|---|
+    | Lens / double slit / prism / concave mirror 1024² | 80 / 86 / 81 / 107 | 78 / 87 / 78 / 106 | +2.6 / −0.9 / +3.9 / +1.0% |
+    | the same at 2048² | 515 / 562 / 520 / 722 | 516 / 564 / 526 / 738 | −0.3 / −0.3 / −1.2 / −2.1% |
+    | Lens 4096² | 3814 | 3925 | −2.8% |
+    | Lens 1500², concave mirror 3000² | 218, 2155 | 216, 2237 | +1.0, −3.7% |
+    | Lens 4096² and concave mirror 2048², run for about 10 s (2 runs) | 10,240, 9690 | 10,520, 9970 | −2.6, −2.8% |
+
+    The fifth example, `plano_convex_lens_2048`, is the same as the Lens at equal size (+4.4 and −0.5%).
+  - **Memory** by NVML, Lens with room for 2 GB, estimated and measured [MiB]: 1865 and 1865 at 1024², 1997 and 1997 at 2048², 1857 and 1857 at 4096².
+  - **The calibration takes 1.4 to 1.5 s** and repeats within 1% for the launches, also when the GPU's clocks were low at its start.
+  - **Two choices in the calibration were made after looking at the examples:**
+    - Launches are timed without Sources. The calibration Scene's long focused Gaussian Beam makes them up to 8% faster than in any example. The reason is not known, only guessed (docstring of `calibration.py`).
+    - The grids are 1104² and 2208², which are 1024² and 2048² visible cells. With 1024² and 2048² padded cells the estimate also kept to the 10%, but the Lens at 4096² was 7.2% off, because 2048² divides into tiles in a way that is 3% faster. The sizes 1500² and 3000² in the table are the check that this isn't just fitted.
+  - **Left out of the estimate:** freeing the old Checkpoints (about 1%), and the images of the Frames (about 6 MiB). Setting up a Scene is estimated 10 to 30% too long for the examples, because the calibration Scene has more elements.
+  - **The slow first run is the GPU's clocks** (`studies/precompute_timing.py`, with all numbers). When the GPU has had no work for 2 s, its driver lowers them, and they rise again only after 0.2 to 0.5 s of load. The guess was tried to be refuted: nearly all the time is lost in stepping, by about as much as the clocks drop. At 375/5000 MHz (graphics/memory) a launch takes 4.6 times as long, with the graphics clock 5.2 times lower. At 300/405 MHz it takes 17 to 22 times as long, with the memory clock 16.8 times lower. A CPU at work during the pause doesn't help (0.47 s), a GPU at work does (0.077 s).
+    - **It is not rare: it hits every edit after a pause of 2 s or more.** Lens at 1024²: 0.24 to 0.34 instead of 0.077 s. At 2048²: 0.69 to 0.76 instead of 0.51 s. It also happens after playing the run for 10 s (0.24 s at 1024²).
+    - **What could be done, for the user to decide** (none is built, 2 and 3 are not tried, and the power that 2 to 4 cost is not measured):
+      1. Nothing. The Previews of WP3.5 show the waves on their way, so the wait is less noticeable.
+      2. Give the GPU work as soon as an edit begins, for example when a drag starts. The clocks would be up by the release, if the drag takes longer than about 0.5 s. This costs power only while editing. It doesn't help a typed number or an undo.
+      3. "Prefer maximum performance" for this program in the NVIDIA control panel. No code, but the card then takes more power for as long as the program is open.
+      4. Work for the GPU all the time. A load of about half the time was enough, playback was not. Costs power all the time, too.
+  - **For WP3.5:**
+    - After a pause the targets with the playhead at 90% (0.2 s at 1024², 0.65 s at 2048²) will probably be missed: the whole Precompute alone takes 0.24 to 0.34 and 0.69 to 0.76 s then. Those at 5% need only little of the run and may still be met. Measure both cases, as the plan says, and pause at least 10 s for the second. A series of edits less than 1.5 s apart never shows the problem.
+    - Greying out after 0.2 s will therefore show at single edits, unless the moment on screen is early in the run.
+    - The estimate takes 0.5 ms at 1024² and 0.7 ms at 2048² (1.6 and 3.1 ms before).
+    - `simulation_2048` holds up to 5 GB after the test of the Lens at 4096². Close it before measuring memory: on a full GPU, NVML showed 180 to 350 MiB less than the program had allocated.
+    - The fake speeds of the tests (`gui_fakes.py`) are now those of the `CudaSolver`. To get above 10 s, their Scenes need 50 cells per wavelength instead of 40.
+  - **Tests:** the affected files, 858 tests without `performance` and 29 with it. All passed, after corrections in the tests: four had failed at first because of the tests themselves (a wrong grid size, memory counted in blocks against bytes, speeds that made Checkpoints pointless, the 40 cells above), and the memory test at two sizes because the GPU was full. The full suite was not run: it runs at the end of WP3.5.
+  - **Dimensional check:**
+    - Launch: max([s], [s] + [s/tile] · [tiles]) = [s]. At 2208²: 0.2 µs + 0.378 µs · 1736 = 656 µs, measured 645 to 665 µs.
+    - Set-up: [s] + [cells] / [cells/s] = [s]. Saving: [s] + ([byte/cell] · [cells]) / [byte/s] = [s]. At 2208²: 0.23 + 58.5·10⁶ / 28.9·10⁹ = 2.3 ms.
+    - Precompute: [s] + Σ [s] + [-] · [s] = [s].
+    - Shortest interval: ([s] / [-]) / [s per launch] = [launches], times 6 [steps/launch] = [steps].
+    - Interval from the memory: [steps] / [-] = [steps]. Checkpoints that fit: [byte] / [byte] = [-].
+    - Memory: Σ ceil([byte] / [byte]) · [byte] = [byte].
 
 ### WP3.5: The waves follow at once
 - [ ] **Status**: open

@@ -2,18 +2,28 @@
 (SPEC §4.2).
 
 The Precompute time and seek time estimates, and the shortest worthwhile Checkpoint interval,
-come from six measured numbers (``MachineCalibration``):
+come from a few measured numbers (``MachineCalibration``). They follow from how the ``CudaSolver``
+works:
 
-- the step throughput in cell-updates/s on a 2048² grid with the full medium and Sources, and
-  every cell active: once with an absorbing Material, once without. (That made a difference
-  with Taichi. The ``CudaSolver`` is about equally fast, so WP3.4 will drop one of them.)
-- the shortest time per step, on a tiny grid with a Source. It is the launch cost, which limits
-  small grids and small active regions,
-- the speed of saving and loading a Checkpoint (``save_state``, ``set_state``) in bytes/s. Both
-  stay within GPU memory. Saving includes getting the memory for it, which takes most of the time,
-- the Scene set-up speed in cells/s, on a typical Scene, warm: rasterizing it (WP1.11), making
-  the Medium and copying it to the GPU. The copy takes about three times as long as the
-  rasterization (WP1.16).
+- **A launch** advances the waves by up to 6 steps and works on whole tiles of 40 × 72 cells
+  (``solver/cuda_solver.py``). On the GPU it takes a fixed time plus a time per tile, whatever is in
+  the tiles, and a launch of fewer steps counts as a full one. The CPU queues the launches while the
+  GPU works, so on a small grid or a small active region the CPU can be the slower of the two. Then
+  a launch takes what a launch on a tiny grid takes.
+- **Setting up a Scene** (rasterizing it, making the Medium, copying it to the GPU, and preparing
+  the Sources) takes a fixed time plus a time per cell.
+- **Saving a Checkpoint** (``save_state``) too: a fixed time plus a time per byte. Getting the
+  memory for it takes most of that. Loading one (``set_state``) is only a copy within GPU memory.
+
+A fixed part and a part that grows need two sizes, so the same Scene is measured at 1024² and at
+2048² visible cells. The time per tile depends a little on how the grid divides into tiles: on 28
+grids from 1000² to 6500² it was between 0.37 and 0.41 µs, mostly 0.38 (WP3.4).
+
+**The launches are timed without Sources and with every cell active.** What is in the cells makes no
+difference, nor does an absorbing Material. But Sources do: at 2208² a launch takes 652 µs without
+any, 640 to 660 µs in the example Projects, and only 600 to 620 µs with a long focused Gaussian
+Beam (WP3.4). Probably the tiles with Source cells take longer, and so keep the others from all
+reading the memory at the same moment. The slower number is the typical one.
 
 ``measure_machine`` needs the GPU. The rest of this module is pure Python: the dataclass and its
 JSON cache, keyed by the names of the GPU and of the machine. A cache from another machine, GPU or
@@ -21,11 +31,12 @@ JSON cache, keyed by the names of the GPU and of the machine. A cache from anoth
 """
 
 import json
+import math
 import platform
 import statistics
 import time
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import numpy as np
@@ -33,57 +44,60 @@ import numpy as np
 from wave_dojo.app.checkpoints import CHECKPOINT_BYTES_PER_CELL
 from wave_dojo.app.user_settings import default_user_folder
 from wave_dojo.solver.cuda_kernels import STEPS_PER_LAUNCH
+from wave_dojo.solver.tile_sources import tile_count
 
-CALIBRATION_VERSION = 7  # [-] bump when the measurement or the solver changes in speed
-CALIBRATION_GRID_CELLS = 2048  # [-] padded edge of the calibration grid (SPEC §8 target size)
+CALIBRATION_VERSION = 8  # [-] bump when the measurement or the solver changes in speed
+# [-] padded edges of the two grids, the large one first: 2048² and 1024² visible cells and the
+# Sponge Layers of 40 cells
+CALIBRATION_GRIDS = (2208, 1104)
 LAUNCH_GRID_CELLS = 64  # [-] edge of the tiny grid that measures the launch cost
-_TIMED_RUN_DURATION = 0.3  # [s] wall-clock time of each timed stepping run
+_WARM_UP_TIME = 0.4  # [s] of stepping before the first measurement, so that the GPU's clocks rise
+_TIMED_RUN_DURATION = 0.08  # [s] wall-clock time of each timed stepping run
 _TIMED_RUNS = 3  # [-]
-_CHUNK_STEPS = 10 * STEPS_PER_LAUNCH  # [-] steps between synchronizations while timing
 
 
 @dataclass(frozen=True, kw_only=True)
 class MachineCalibration:
-    """Measured speeds of this machine, and the time models built on them."""
+    """Measured speeds of this machine, and the time models built on them (module docstring)."""
 
-    cell_update_rate: float  # [1/s] cell-updates per second on a 2048² grid, no absorbing Material
-    absorbing_cell_update_rate: float  # [1/s] the same with an absorbing Material
-    minimum_step_time: float  # [s] time per step on a tiny grid (launch cost)
-    checkpoint_save_rate: float  # [byte/s] save_state
+    tile_time: float  # [s] per tile of a launch
+    launch_overhead: float  # [s] of a launch, whatever its number of tiles
+    minimum_launch_time: float  # [s] of a launch on a tiny grid, where the CPU sets the pace
+    scene_setup_overhead: float  # [s] to set up a Scene, whatever its size
+    scene_setup_rate: float  # [1/s] cells per second beyond that
+    checkpoint_save_overhead: float  # [s] to save a Checkpoint, whatever its size
+    checkpoint_save_rate: float  # [byte/s] beyond that
     checkpoint_load_rate: float  # [byte/s] set_state
-    scene_setup_rate: float  # [1/s] cells per second to rasterize a Scene and load its Medium
     backend: str  # the GPU's name (``cuda_driver.device_name``)
     machine: str  # platform.node()
     calibration_version: int = CALIBRATION_VERSION
 
-    def update_rate(self, absorbing: bool = False) -> float:
-        """Cell-updates per second [1/s] with or without an absorbing Material in the Scene."""
-        return self.absorbing_cell_update_rate if absorbing else self.cell_update_rate
+    def launch_times(self, tile_counts: np.ndarray) -> np.ndarray:
+        """Wall-clock time [s] of launches of up to ``STEPS_PER_LAUNCH`` steps that work on so many
+        tiles [-] each."""
+        return np.maximum(
+            self.minimum_launch_time, self.launch_overhead + self.tile_time * tile_counts
+        )
 
-    def step_time(self, cell_count: int, absorbing: bool = False) -> float:
-        """Wall-clock time [s] of one step that computes cell_count cells, averaged over a step
-        that updates the Intensity and one that doesn't. Launches are queued, so the GPU time
-        and the launch time overlap: the larger one counts."""
-        return max(self.minimum_step_time, cell_count / self.update_rate(absorbing))
-
-    def step_times(self, cell_counts: np.ndarray, absorbing: bool = False) -> np.ndarray:
-        """``step_time`` [s] for an array of cell counts [-], one per step."""
-        return np.maximum(self.minimum_step_time, cell_counts / self.update_rate(absorbing))
+    def launch_time(self, shape: tuple[int, int]) -> float:
+        """Wall-clock time [s] of a launch on a grid of a shape [cells], all of it active."""
+        return float(self.launch_times(np.array(tile_count(shape))))
 
     def checkpoint_save_time(self, cell_count: int) -> float:
         """Time [s] to save one Checkpoint of cell_count cells."""
-        return CHECKPOINT_BYTES_PER_CELL * cell_count / self.checkpoint_save_rate
+        size = CHECKPOINT_BYTES_PER_CELL * cell_count  # [byte]
+        return self.checkpoint_save_overhead + size / self.checkpoint_save_rate
 
     def checkpoint_load_time(self, cell_count: int) -> float:
         """Time [s] to load one Checkpoint of cell_count cells."""
         return CHECKPOINT_BYTES_PER_CELL * cell_count / self.checkpoint_load_rate
 
     def scene_setup_time(self, cell_count: int) -> float:
-        """Time [s] to rasterize a typical Scene of cell_count cells and load its Medium onto the
-        GPU, warm. Rasterizing Scenes with large covered areas takes up to about 1.5× longer
-        (WP1.11). The first call in a process takes about 0.5 s more unless
+        """Time [s] to set up a typical Scene of cell_count cells, warm: rasterize it, and load its
+        Medium and Sources onto the GPU. Rasterizing Scenes with large covered areas takes up to
+        about 1.5× longer (WP1.11). The first call in a process takes about 0.5 s more unless
         ``prepare_rasterizer`` ran (the worker runs it)."""
-        return cell_count / self.scene_setup_rate
+        return self.scene_setup_overhead + cell_count / self.scene_setup_rate
 
 
 def current_machine() -> str:
@@ -124,9 +138,14 @@ def save_calibration(calibration: MachineCalibration, path: Path) -> None:
 # ============================================
 
 
-def calibration_project():
-    """A typical Project on a 2048² padded grid: Lens, Curved Mirror, prism, absorbing stop,
-    absorbing Edges, and a focused Continuous Wave Gaussian Beam active at every step."""
+def calibration_project(grid_cells: int = CALIBRATION_GRIDS[0], periods: float = 100.0):
+    """A typical Project: Lens, Curved Mirror, prism, absorbing stop, absorbing Edges, and a focused
+    Continuous Wave Gaussian Beam active at every step.
+
+    Args:
+        grid_cells: edge of the square grid [-], with 80 cells for the Sponge Layers.
+        periods: simulated duration [Periods].
+    """
     from wave_dojo.model import (
         AbsorbingMaterial,
         BasicShape,
@@ -149,7 +168,7 @@ def calibration_project():
 
     cell_size = 50e-9  # [m] λ = 500 nm, inside N-BK7's range
     design_wavelength = 10 * cell_size  # [m] 10 cells per wavelength, Sponge Layer 40 cells
-    size = (CALIBRATION_GRID_CELLS - 2 * 40) * cell_size  # [m] visible width and height
+    size = (grid_cells - 2 * 40) * cell_size  # [m] visible width and height
     centre_y = size / 2  # [m]
     scene = Scene(
         width=size,
@@ -199,26 +218,12 @@ def calibration_project():
         ],
     )
     period = design_wavelength / 299_792_458.0  # [s]
-    return Project(scene=scene, simulation=SimulationSettings(duration=100 * period))
-
-
-def timed_step_rate(solver, run_duration: float = _TIMED_RUN_DURATION) -> float:
-    """Steps per second [1/s] over about run_duration of chunked, synchronized stepping (the way
-    a Precompute steps)."""
-    steps = 0
-    start = time.perf_counter()  # [s]
-    while True:
-        solver.step(_CHUNK_STEPS)
-        solver.synchronize()
-        steps += _CHUNK_STEPS
-        elapsed = time.perf_counter() - start  # [s]
-        if elapsed >= run_duration:
-            return steps / elapsed
+    return Project(scene=scene, simulation=SimulationSettings(duration=periods * period))
 
 
 def _activate_every_cell(solver) -> None:
     """Give every cell a non-zero Intensity, so the solver's active region (WP1.12) covers the
-    whole grid and a timed step computes all of it."""
+    whole grid and a timed launch computes all of it."""
     from wave_dojo.solver import SolverState
 
     at_rest = SolverState.zeros(solver.shape)
@@ -232,100 +237,169 @@ def _activate_every_cell(solver) -> None:
     )
 
 
-def _median_time(action: Callable[[], object], repeats: int = 3) -> float:
-    """Median wall-clock time [s] of an action."""
-    times = []
-    for _ in range(repeats):
-        start = time.perf_counter()
-        action()
-        times.append(time.perf_counter() - start)
-    return statistics.median(times)
+def _elapsed_time(solver, action: Callable[[], object]) -> float:
+    """Wall-clock time [s] of an action, until the GPU has finished it."""
+    solver.synchronize()
+    start = time.perf_counter()  # [s]
+    action()
+    solver.synchronize()
+    return time.perf_counter() - start
+
+
+def _median_time(solver, action: Callable[[], object], repeats: int = 3) -> float:
+    """Median of ``_elapsed_time`` [s]."""
+    return statistics.median(_elapsed_time(solver, action) for _ in range(repeats))
+
+
+def _measured_launch_time(solver) -> float:
+    """Wall-clock time [s] of a full launch in a long row of them, as in a Precompute, which waits
+    for the GPU only every 25 ms."""
+
+    def run(launches: int) -> float:
+        return _elapsed_time(solver, lambda: solver.step(launches * STEPS_PER_LAUNCH))
+
+    launches = 20  # [-]
+    launches = max(1, math.ceil(launches * _TIMED_RUN_DURATION / run(launches)))
+    return statistics.median(run(launches) for _ in range(_TIMED_RUNS)) / launches
+
+
+@dataclass(frozen=True, kw_only=True)
+class _GridTimes:
+    """What ``_measure_grid`` found on one grid."""
+
+    cell_count: int  # [-]
+    tile_count: int  # [-]
+    setup_time: float  # [s]
+    launch_time: float  # [s]
+    save_time: float  # [s]
+    load_time: float  # [s]
+
+
+def _measure_grid(solver, scene) -> _GridTimes:
+    """Set up a Scene on the solver, step it with every cell active, and save and load
+    Checkpoints."""
+    from wave_dojo.raster import rasterize
+    from wave_dojo.solver import Medium
+
+    def set_up() -> None:
+        solver.load_medium(
+            Medium.from_rasterized(rasterize(scene), scene.design_wavelength, scene.sources)
+        )
+        solver.load_sources(scene.sources, scene.design_wavelength)
+
+    setup_time = _median_time(solver, set_up)  # [s] on a grid that is there already
+    solver.load_sources([], scene.design_wavelength)
+    _activate_every_cell(solver)
+    launch_time = _measured_launch_time(solver)  # [s]
+    checkpoints = []
+    try:
+        # five, because one in a few takes twice as long (WP3.4)
+        save_time = _median_time(
+            solver, lambda: checkpoints.append(solver.save_state()), repeats=5
+        )  # [s]
+        load_time = _median_time(solver, lambda: solver.set_state(checkpoints[0]))  # [s]
+    finally:
+        for checkpoint in checkpoints:
+            checkpoint.free()
+    return _GridTimes(
+        cell_count=solver.shape[0] * solver.shape[1],
+        tile_count=tile_count(solver.shape),
+        setup_time=setup_time,
+        launch_time=launch_time,
+        save_time=save_time,
+        load_time=load_time,
+    )
+
+
+def _measured_minimum_launch_time(solver_factory, scene) -> float:
+    """Wall-clock time [s] of a launch on a tiny grid of vacuum with a Point Source."""
+    from wave_dojo.model import ContinuousWave, PointSource, Pose, Source
+    from wave_dojo.solver import Medium
+
+    shape = (LAUNCH_GRID_CELLS, LAUNCH_GRID_CELLS)
+    coefficient = np.ones(shape, dtype=np.float32)
+    coefficient[[0, -1], :] = 0.0  # reflective outer rows, as the rasterizer guarantees
+    coefficient[:, [0, -1]] = 0.0
+    medium = Medium(
+        coefficient=coefficient,
+        damping=np.zeros(shape, dtype=np.float32),
+        cell_size=scene.cell_size,
+        intensity_time_constant=1e-14,  # [s] makes no difference
+    )
+    centre = LAUNCH_GRID_CELLS / 2 * scene.cell_size  # [m]
+    source = Source(
+        pose=Pose(x=centre, y=centre),
+        amplitude=1.0,
+        shape=PointSource(),
+        time_signal=ContinuousWave.with_default_ramp(scene.design_wavelength),
+    )
+    with solver_factory(medium) as solver:
+        solver.load_sources([source], scene.design_wavelength)
+        return _measured_launch_time(solver)
+
+
+def fixed_and_growing(
+    small: tuple[float, float], large: tuple[float, float]
+) -> tuple[float, float]:
+    """Split a time that was measured at two sizes into a fixed part [s] and one per unit of size
+    [s/unit].
+
+    Args:
+        small, large: (size, time [s]) each.
+
+    Neither part comes out negative, which two inaccurate times could otherwise give: then the
+    whole time grows with the size, as measured at the large one."""
+    (small_size, small_time), (large_size, large_time) = small, large
+    growth = (large_time - small_time) / (large_size - small_size)  # [s/unit]
+    fixed = small_time - growth * small_size  # [s]
+    if growth <= 0.0 or fixed < 0.0:
+        return 0.0, large_time / large_size
+    return fixed, growth
 
 
 def measure_machine(backend: str, solver_factory=None) -> MachineCalibration:
-    """Measure this machine.
+    """Measure this machine, in about 2 s.
 
     Args:
         backend: the name of the GPU, which the result is cached under.
         solver_factory: makes a Solver from a Medium; default ``CudaSolver``.
     """
-    from wave_dojo.model import ContinuousWave, PointSource, Pose, Source
     from wave_dojo.raster import rasterize
     from wave_dojo.solver import Medium
 
     if solver_factory is None:
         from wave_dojo.solver.cuda_solver import CudaSolver as solver_factory
 
-    project = calibration_project()
-    scene = project.scene
-    medium = Medium.from_rasterized(rasterize(scene), scene.design_wavelength)
-    cell_count = medium.shape[0] * medium.shape[1]  # [-]
-    checkpoint_bytes = CHECKPOINT_BYTES_PER_CELL * cell_count  # [byte]
-
+    scenes = [calibration_project(grid_cells).scene for grid_cells in CALIBRATION_GRIDS]
+    first = scenes[0]
+    medium = Medium.from_rasterized(rasterize(first), first.design_wavelength, first.sources)
     with solver_factory(medium) as solver:
-        step_rates = {}
-        # the Scene has an absorbing stop. It is last, so its state is the one saved
-        for absorbing in (False, True):
-            solver.load_medium(
-                medium if absorbing else replace(medium, damping=np.zeros(medium.shape))
-            )
-            solver.load_sources(scene.sources, scene.design_wavelength)
-            _activate_every_cell(solver)
+        _activate_every_cell(solver)
+        start = time.perf_counter()  # [s]
+        while time.perf_counter() - start < _WARM_UP_TIME:
+            solver.step(20 * STEPS_PER_LAUNCH)
             solver.synchronize()
-            step_rates[absorbing] = statistics.median(
-                timed_step_rate(solver) for _ in range(_TIMED_RUNS)
-            )
-        checkpoints = []
+        large, small = (_measure_grid(solver, scene) for scene in scenes)
 
-        def save() -> None:
-            checkpoints.append(solver.save_state())
-            solver.synchronize()
-
-        def load() -> None:
-            solver.set_state(checkpoints[0])
-            solver.synchronize()
-
-        try:
-            save_time = _median_time(save)  # [s]
-            load_time = _median_time(load)  # [s]
-        finally:
-            for checkpoint in checkpoints:
-                checkpoint.free()
-
-        def set_up_scene() -> None:
-            solver.load_medium(Medium.from_rasterized(rasterize(scene), scene.design_wavelength))
-            solver.synchronize()
-
-        setup_time = _median_time(set_up_scene)  # [s] warm: every step ran once before
-
-    shape = (LAUNCH_GRID_CELLS, LAUNCH_GRID_CELLS)
-    coefficient = np.ones(shape, dtype=np.float32)
-    coefficient[[0, -1], :] = 0.0  # reflective outer rows, as the rasterizer guarantees
-    coefficient[:, [0, -1]] = 0.0
-    tiny_medium = Medium(
-        coefficient=coefficient,
-        damping=np.zeros(shape, dtype=np.float32),
-        cell_size=medium.cell_size,
-        intensity_time_constant=medium.intensity_time_constant,
-    )
-    tiny_centre = LAUNCH_GRID_CELLS / 2 * medium.cell_size  # [m]
-    tiny_source = Source(
-        pose=Pose(x=tiny_centre, y=tiny_centre),
-        amplitude=1.0,
-        shape=PointSource(),
-        time_signal=ContinuousWave.with_default_ramp(scene.design_wavelength),
-    )
-    with solver_factory(tiny_medium) as tiny_solver:
-        tiny_solver.load_sources([tiny_source], scene.design_wavelength)
-        tiny_step_rate = statistics.median(timed_step_rate(tiny_solver) for _ in range(_TIMED_RUNS))
-
+    launch_overhead, tile_time = fixed_and_growing(
+        (small.tile_count, small.launch_time), (large.tile_count, large.launch_time)
+    )  # [s], [s]
+    setup_overhead, setup_time_per_cell = fixed_and_growing(
+        (small.cell_count, small.setup_time), (large.cell_count, large.setup_time)
+    )  # [s], [s]
+    save_overhead, save_time_per_byte = fixed_and_growing(
+        (CHECKPOINT_BYTES_PER_CELL * small.cell_count, small.save_time),
+        (CHECKPOINT_BYTES_PER_CELL * large.cell_count, large.save_time),
+    )  # [s], [s/byte]
     return MachineCalibration(
-        cell_update_rate=step_rates[False] * cell_count,
-        absorbing_cell_update_rate=step_rates[True] * cell_count,
-        minimum_step_time=1.0 / tiny_step_rate,
-        checkpoint_save_rate=checkpoint_bytes / save_time,
-        checkpoint_load_rate=checkpoint_bytes / load_time,
-        scene_setup_rate=cell_count / setup_time,
+        tile_time=tile_time,
+        launch_overhead=launch_overhead,
+        minimum_launch_time=_measured_minimum_launch_time(solver_factory, first),
+        scene_setup_overhead=setup_overhead,
+        scene_setup_rate=1.0 / setup_time_per_cell,
+        checkpoint_save_overhead=save_overhead,
+        checkpoint_save_rate=1.0 / save_time_per_byte,
+        checkpoint_load_rate=CHECKPOINT_BYTES_PER_CELL * large.cell_count / large.load_time,
         backend=backend,
         machine=current_machine(),
     )

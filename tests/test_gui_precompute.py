@@ -577,7 +577,7 @@ def test_no_frame_of_another_scene_is_ever_shown_in_colour(make_window, applicat
         replace(scene, cell_size=scene.design_wavelength / 12),
         replace(scene, width=scene.width / 2),
         replace(scene, sources=()),
-        replace(scene, cell_size=scene.design_wavelength / 40),
+        replace(scene, cell_size=scene.design_wavelength / 50),  # above 10 s
     ]
     worker = SerialWorker(pieces=2)
     window = make_window(worker, base)

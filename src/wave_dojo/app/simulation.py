@@ -154,8 +154,9 @@ class Simulation:
         solver, store = self._solver, self._store
         held = 0 if store is None else store.nbytes  # [byte]
         if solver is not None:
-            cells_x, cells_y = solver.shape
-            held += solver_gpu_memory(cells_x * cells_y)
+            held += solver_gpu_memory(
+                solver.shape, sum(source.cell_count for source in solver.sources)
+            )
         return held
 
     @property

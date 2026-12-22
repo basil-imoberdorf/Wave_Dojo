@@ -3,16 +3,20 @@
 Pure Python and NumPy: everything here follows from the Project, without rasterizing or touching
 the GPU.
 
-- **GPU memory** of the solver: 22 bytes per cell (SPEC §4.2). The CUDA context (about 90 MiB, once
-  per process), the lists of the Sources and the images of the Frames are not included.
+- **GPU memory** of the solver: 22 bytes per cell in six arrays, and one block for everything
+  small (``solver_gpu_memory``). Counted as CUDA hands it out, in blocks of 2 MiB (``gpu_memory``).
 - **Checkpoint memory:** 12 bytes per cell per Checkpoint, in GPU memory too
   (``checkpoints.CheckpointPlan``). They get what the solver leaves of the memory limit
   (``gpu_memory.gpu_memory_limit``).
-- **Precompute time:** Scene set-up (rasterizing it and loading its Medium onto the GPU) + the time
-  of every step + Checkpoints × time to save one, from the ``MachineCalibration``. A step costs
-  the cells of its active region (``active_cells_per_step``), which is known in advance for a run
-  from rest, at the measured throughput with or without an absorbing Material
-  (``has_absorbing_material``).
+- **What the program takes in all** (``PrecomputeEstimate.total_gpu_memory``) is both, and the CUDA
+  context. The images of the Frames are not included: they take 4 bytes per screen pixel.
+- **Precompute time:** Scene set-up + the time of every launch + Checkpoints × time to save one,
+  from the ``MachineCalibration``. A Precompute runs in launches of 6 steps from the start to the
+  end, and only the last one may be shorter: Checkpoints and chunks consist of whole launches. The
+  time of a launch follows from the tiles that the active region touches
+  (``active_tiles_per_launch``), which are known in advance for a run from rest. It holds for a GPU
+  at work. After 2 s without any its clocks are low, and a Precompute takes 0.2 to 0.4 s longer
+  (SPEC §4.2).
 - **Longest seek:** loading a Checkpoint plus the longest recompute from it. SPEC §4.1 warns
   above 0.5 s.
 - **Cells per wavelength** in the densest Material, λ / (n_max dx), with λ the shortest vacuum
@@ -26,7 +30,12 @@ import numpy as np
 
 from wave_dojo.app.calibration import MachineCalibration
 from wave_dojo.app.checkpoints import CheckpointPlan, plan_checkpoints
-from wave_dojo.app.gpu_memory import ASSUMED_MEMORY_LIMIT
+from wave_dojo.app.gpu_memory import (
+    ASSUMED_MEMORY_LIMIT,
+    CUDA_CONTEXT_MEMORY,
+    allocated_memory,
+    whole_blocks,
+)
 from wave_dojo.model import (
     EdgeKind,
     MaterialKind,
@@ -38,21 +47,28 @@ from wave_dojo.model import (
 from wave_dojo.raster import GridLayout, grid_layout
 from wave_dojo.solver import stable_time_step
 from wave_dojo.solver.active_region import CellBox, SourceCells, advanced_box
+from wave_dojo.solver.cuda_kernels import (
+    MAXIMUM_MATERIAL_VALUES,
+    SOURCE_ENTRY,
+    STEPS_PER_LAUNCH,
+    TILE_SOURCE_CELL,
+)
 from wave_dojo.solver.sources import DIPOLE_REACH
+from wave_dojo.solver.tile_sources import tile_count, touched_tiles
 
 SEEK_TIME_LIMIT = 0.5  # [s] longest acceptable seek (SPEC §4.1, §8)
 MINIMUM_CELLS_PER_WAVELENGTH = 6.0  # [-] below this the Scene warns (SPEC §3.3, ADR 0005)
 # The longest wave that the Sponge Layer absorbs within the limits of V4 (SPEC §3.4): 0.24% of the
 # amplitude comes back at 0°, and 4.1% at 45°
 LONGEST_ABSORBED_WAVELENGTH = 2.5  # [Design Wavelengths]
-# [byte] the CudaSolver's arrays: u^n and u^(n−1) twice and I as float32, a 2-byte material code
-SOLVER_BYTES_PER_CELL = 22
+# [byte] per cell of the CudaSolver's arrays: u^n and u^(n−1) twice, I, and the material code
+SOLVER_ARRAYS = (4, 4, 4, 4, 4, 2)
 # The shortest worthwhile Checkpoint interval: the recompute between two Checkpoints should take
 # CHECKPOINT_SAVE_SHARE⁻¹ = 20 times as long as saving one (so saving costs at most about 5% of
 # the Precompute), but never more than CHECKPOINT_RECOMPUTE_CAP, which keeps seeks quick.
 CHECKPOINT_SAVE_SHARE = 0.05  # [-]
 CHECKPOINT_RECOMPUTE_CAP = 0.25  # [s]
-MAXIMUM_STEPS = 20_000_000  # [-] 40 min of stepping at best; estimating it takes 0.2 s
+MAXIMUM_STEPS = 20_000_000  # [-] about 1 min of stepping at best, on a tiny grid
 MAXIMUM_CELLS = 2**32  # [-] 88 GiB of GPU memory
 _STEP_ROUNDING_TOLERANCE = 1e-9  # [-] relative, so a duration of exactly N Δt gives N steps
 
@@ -71,16 +87,6 @@ def maximum_refractive_index(scene: Scene) -> float:
         if element.material.kind is MaterialKind.TRANSPARENT
     ]
     return max([1.0, *indices])
-
-
-def has_absorbing_material(scene: Scene) -> bool:
-    """Whether any placed Optical Element is absorbing, so that the step kernel reads the
-    damping field and runs about 1.17× slower (WP1.13). Elements hidden under others or outside
-    the visible Scene count too, which errs on the slow side."""
-    return any(
-        element.material.kind is MaterialKind.ABSORBING
-        for element in scene.placed_optical_elements()
-    )
 
 
 def cells_per_wavelength(scene: Scene) -> float:
@@ -119,15 +125,43 @@ def reflection_warning(scene: Scene) -> str | None:
     )
 
 
-def solver_gpu_memory(cell_count: int) -> int:
-    """GPU memory [byte] of a solver with cell_count cells [-], Sponge Layer included (module
-    docstring)."""
-    return SOLVER_BYTES_PER_CELL * cell_count
+def solver_gpu_memory(shape: tuple[int, int], source_cell_count: int) -> int:
+    """GPU memory [byte] that a solver takes, without Checkpoints and the CUDA context.
+
+    Args:
+        shape: the grid's cells along x and y [-], Sponge Layer included.
+        source_cell_count: cells into which the Sources inject [-], added up over the Sources.
+    """
+    cell_count = shape[0] * shape[1]  # [-]
+    # Beside the arrays of the grid: the damping profiles of the Sponge Layer, the table of
+    # materials, and the lists of the Sources, where a cell appears in each tile that holds it (≤ 4)
+    small = (
+        4 * (shape[0] + shape[1])
+        + 8 * MAXIMUM_MATERIAL_VALUES
+        + 4 * (tile_count(shape) + 1)
+        + (SOURCE_ENTRY.itemsize + 4 * TILE_SOURCE_CELL.itemsize) * source_cell_count
+    )  # [byte]
+    arrays = [bytes_per_cell * cell_count for bytes_per_cell in SOLVER_ARRAYS] + [small]
+    return whole_blocks(sum(allocated_memory(byte_count) for byte_count in arrays))
 
 
-def gpu_memory_estimate(layout: GridLayout) -> int:
-    """GPU memory [byte] that the solver takes on this grid, without Checkpoints."""
-    return solver_gpu_memory(layout.cell_count)
+def _source_cell_count(source: Source, layout: GridLayout) -> int:
+    """About how many cells [-] a Source injects into, rather too many than too few: a line is
+    two cells wide along x or y, three where it runs at an angle, and the dipole of a one-sided one
+    adds two on each side."""
+    if isinstance(source.shape, PointSource):
+        return 1
+    longest = math.hypot(layout.visible_cells_x, layout.visible_cells_y)  # [cells] the diagonal
+    length = min(source.shape.length / layout.cell_size, longest) + 2  # [cells]
+    return math.ceil(length * (3 + 2 * DIPOLE_REACH * source.shape.one_sided))
+
+
+def gpu_memory_estimate(scene: Scene) -> int:
+    """GPU memory [byte] that the solver takes for a Scene, without Checkpoints and the CUDA
+    context. It is what counts against the memory limit (SPEC §4.1)."""
+    layout = grid_layout(scene)
+    source_cell_count = sum(_source_cell_count(source, layout) for source in scene.sources)  # [-]
+    return solver_gpu_memory(layout.padded_shape, source_cell_count)
 
 
 def _source_cells(source: Source, layout: GridLayout, time_step: float) -> SourceCells | None:
@@ -163,9 +197,9 @@ def _source_cells(source: Source, layout: GridLayout, time_step: float) -> Sourc
     return SourceCells(CellBox(*bounds), first_step)
 
 
-def active_cells_per_step(scene: Scene, layout: GridLayout, step_count: int) -> np.ndarray:
-    """Cells [-] the solver computes at each of the first step_count steps of a run from rest:
-    the active region around the Sources (``solver/active_region.py``)."""
+def active_tiles_per_launch(scene: Scene, layout: GridLayout, step_count: int) -> np.ndarray:
+    """Tiles [-] that each launch works on in a run of step_count steps from rest: those that the
+    active region around the Sources touches (``solver/active_region.py``)."""
     shape = layout.padded_shape
     closed_axes = (not layout.periodic_x, not layout.periodic_y)
     time_step = stable_time_step(scene.cell_size)  # [s]
@@ -174,44 +208,50 @@ def active_cells_per_step(scene: Scene, layout: GridLayout, step_count: int) -> 
         for source in scene.sources
         if (cells := _source_cells(source, layout, time_step)) is not None
     ]
-    counts = np.zeros(step_count)
+    counts = np.zeros(math.ceil(step_count / STEPS_PER_LAUNCH))
     if not sources:
         return counts
     last_start = max(source.first_step for source in sources)  # [-]
     box = None
-    for step in range(min(source.first_step for source in sources), step_count):
-        next_box = advanced_box(box, step, 1, sources, shape, closed_axes)
+    first_launch = min(source.first_step for source in sources) // STEPS_PER_LAUNCH  # [-]
+    for launch in range(first_launch, counts.size):
+        step = launch * STEPS_PER_LAUNCH  # [-]
+        next_box = advanced_box(box, step, STEPS_PER_LAUNCH, sources, shape, closed_axes)
+        _, _, tiles_x, tiles_y = touched_tiles(next_box)
         if next_box == box and (step > last_start or box.cell_count == layout.cell_count):
-            counts[step:] = box.cell_count  # it has stopped growing
+            counts[launch:] = tiles_x * tiles_y  # it has stopped growing
             break
         box = next_box
-        counts[step] = box.cell_count
+        counts[launch] = tiles_x * tiles_y
     return counts
 
 
-def _longest_recompute_time(plan: CheckpointPlan, step_times: np.ndarray) -> float:
+def _longest_recompute_time(plan: CheckpointPlan, launch_times: np.ndarray) -> float:
     """The longest time [s] to step from a Checkpoint (or from rest) to the step just before the
-    next one, or to the end."""
-    elapsed = np.concatenate([[0.0], np.cumsum(step_times)])  # [s] until each step
-    interval = plan.total_steps + 1 if plan.interval is None else plan.interval  # [-]
-    starts = np.arange(0, plan.total_steps + 1, interval)
-    ends = np.minimum(starts + interval - 1, plan.total_steps)
+    next one, or to the end. Its last launch has fewer steps, but takes as long as a full one."""
+    elapsed = np.concatenate([[0.0], np.cumsum(launch_times)])  # [s] until each launch
+    launches = launch_times.size  # [-]
+    interval = plan.total_steps + 1 if plan.interval is None else plan.interval  # [steps]
+    launches_apart = math.ceil(interval / STEPS_PER_LAUNCH)  # [-]
+    starts = np.arange(0, launches + 1, launches_apart)
+    ends = np.minimum(starts + launches_apart, launches)
     return float(np.max(elapsed[ends] - elapsed[starts]))
 
 
 def minimum_checkpoint_interval(
-    calibration: MachineCalibration | None, cell_count: int, absorbing: bool = False
+    calibration: MachineCalibration | None, shape: tuple[int, int]
 ) -> int:
-    """The shortest worthwhile Checkpoint interval [-] on this machine (module docstring), for
-    a Scene with or without an absorbing Material. Without a calibration: 1, which leaves the
-    interval to the memory alone (SPEC §4.1)."""
+    """The shortest worthwhile Checkpoint interval [-] on this machine (module docstring), for a
+    grid of a shape [cells]. Without a calibration: 1, which leaves the interval to the memory alone
+    (SPEC §4.1)."""
     if calibration is None:
         return 1
     recompute_time = min(
-        calibration.checkpoint_save_time(cell_count) / CHECKPOINT_SAVE_SHARE,
+        calibration.checkpoint_save_time(shape[0] * shape[1]) / CHECKPOINT_SAVE_SHARE,
         CHECKPOINT_RECOMPUTE_CAP,
     )  # [s]
-    return max(1, math.ceil(recompute_time / calibration.step_time(cell_count, absorbing)))
+    launches = math.ceil(recompute_time / calibration.launch_time(shape))  # [-]
+    return max(1, launches) * STEPS_PER_LAUNCH
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -222,7 +262,7 @@ class PrecomputeEstimate:
     layout: GridLayout
     time_step: float  # [s] Δt
     checkpoint_plan: CheckpointPlan
-    gpu_memory: int  # [byte] of the solver, without the Checkpoints
+    gpu_memory: int  # [byte] of the solver, without the Checkpoints and the CUDA context
     cells_per_wavelength: float  # [-] in the densest Material
     precompute_time: float | None  # [s] None without a MachineCalibration
     longest_seek_time: float | None  # [s] None without a MachineCalibration
@@ -242,6 +282,12 @@ class PrecomputeEstimate:
     def checkpoint_memory(self) -> int:
         """GPU memory [byte] of all Checkpoints."""
         return self.checkpoint_plan.memory
+
+    @property
+    def total_gpu_memory(self) -> int:
+        """GPU memory [byte] that the program takes during and after the Precompute, but for the
+        images of the Frames."""
+        return CUDA_CONTEXT_MEMORY + self.gpu_memory + self.checkpoint_memory
 
 
 def estimate_precompute(
@@ -275,13 +321,12 @@ def estimate_precompute(
             f"{project.simulation.duration / time_step:.2g} time steps are too many. Use a "
             "shorter duration"
         )
-    absorbing = has_absorbing_material(scene)
-    solver_memory = gpu_memory_estimate(layout)  # [byte]
+    solver_memory = gpu_memory_estimate(scene)  # [byte]
     plan = plan_checkpoints(
         total_steps(project.simulation.duration, time_step),
         cell_count,
         max(memory_limit - solver_memory, 0),
-        minimum_checkpoint_interval(calibration, cell_count, absorbing),
+        minimum_checkpoint_interval(calibration, layout.padded_shape),
     )
     warnings = [
         warning
@@ -292,16 +337,16 @@ def estimate_precompute(
     precompute_time = None
     longest_seek_time = None
     if calibration is not None:
-        step_times = calibration.step_times(
-            active_cells_per_step(scene, layout, plan.total_steps), absorbing
+        launch_times = calibration.launch_times(
+            active_tiles_per_launch(scene, layout, plan.total_steps)
         )  # [s]
         precompute_time = (
             calibration.scene_setup_time(cell_count)
-            + float(step_times.sum())
+            + float(launch_times.sum())
             + plan.checkpoint_count * calibration.checkpoint_save_time(cell_count)
         )
         longest_seek_time = calibration.checkpoint_load_time(cell_count) + _longest_recompute_time(
-            plan, step_times
+            plan, launch_times
         )
         if longest_seek_time > SEEK_TIME_LIMIT:
             warnings.append(

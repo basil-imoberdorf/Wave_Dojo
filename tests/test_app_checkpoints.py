@@ -6,24 +6,30 @@ from dataclasses import dataclass
 
 import pytest
 
-from wave_dojo.app import CHECKPOINT_BYTES_PER_CELL, CheckpointStore, plan_checkpoints
+from wave_dojo.app import (
+    CHECKPOINT_BYTES_PER_CELL,
+    CheckpointStore,
+    checkpoint_memory,
+    plan_checkpoints,
+)
 from wave_dojo.solver.cuda_kernels import STEPS_PER_LAUNCH
 
 CELLS = 1000  # [-]
-CHECKPOINT_BYTES = CHECKPOINT_BYTES_PER_CELL * CELLS  # [byte]
+CHECKPOINT_BYTES = checkpoint_memory(CELLS)  # [byte]
 
 
-def test_the_interval_is_the_total_divided_by_the_checkpoints_that_fit():
-    plan = plan_checkpoints(total_steps=960, cell_count=CELLS, budget=8 * CHECKPOINT_BYTES)
-    assert plan.interval == 120
-    assert list(plan.checkpoint_steps) == [120 * k for k in range(1, 9)]
+def test_the_checkpoints_that_fit_cut_the_run_into_one_part_more():
+    """Up to WP3.4 the last one was planned for the very end of the run, where it is of no use."""
+    plan = plan_checkpoints(total_steps=1000, cell_count=CELLS, budget=8 * CHECKPOINT_BYTES)
+    assert plan.interval == 114  # 1000 / 9 = 111.1, in whole launches
+    assert list(plan.checkpoint_steps) == [114 * k for k in range(1, 9)]
     assert plan.memory == 8 * CHECKPOINT_BYTES
-    assert plan.longest_recompute == 119
+    assert plan.longest_recompute == 113
 
 
 def test_the_interval_is_rounded_up_to_whole_launches():
     assert STEPS_PER_LAUNCH == 6
-    for total_steps, minimum_interval, interval in ((1000, 1, 126), (960, 121, 126), (3, 1, 6)):
+    for total_steps, minimum_interval, interval in ((1000, 1, 114), (960, 121, 126), (3, 1, 6)):
         plan = plan_checkpoints(
             total_steps, CELLS, budget=8 * CHECKPOINT_BYTES, minimum_interval=minimum_interval
         )
@@ -31,14 +37,36 @@ def test_the_interval_is_rounded_up_to_whole_launches():
     assert plan.checkpoint_count == 0  # 3 steps end before the first launch does
 
 
-def test_the_checkpoints_never_exceed_the_budget():
-    for total_steps in (1, 7, 999, 1001, 12_345):
-        for fitting in (1, 3, 8, 50):
+def test_the_checkpoints_never_exceed_the_budget_and_none_is_left_out():
+    """For every length of a run up to 1000 steps, and some longer ones. The interval is the
+    shortest one of whole launches that keeps to the budget."""
+    for total_steps in (*range(1001), 4470, 4800, 12_345, 1_000_000):
+        for fitting in (1, 2, 3, 8, 50):
             budget = fitting * CHECKPOINT_BYTES + CHECKPOINT_BYTES // 2
             plan = plan_checkpoints(total_steps=total_steps, cell_count=CELLS, budget=budget)
             assert plan.checkpoint_count <= fitting
             assert plan.memory <= budget
             assert all(step <= total_steps for step in plan.checkpoint_steps)
+            shorter = plan.interval - STEPS_PER_LAUNCH  # [-]
+            assert shorter == 0 or total_steps // shorter > fitting
+
+
+def test_room_for_one_checkpoint_gives_one():
+    """Near the middle of the run, unless that is over within a launch."""
+    for total_steps in (6, 12, 13, 100, 4470):
+        plan = plan_checkpoints(total_steps, CELLS, budget=CHECKPOINT_BYTES)
+        assert plan.checkpoint_count == 1
+        assert 0 <= plan.interval - total_steps / 2 <= STEPS_PER_LAUNCH
+    assert plan_checkpoints(5, CELLS, budget=CHECKPOINT_BYTES).checkpoint_count == 0
+
+
+def test_a_checkpoint_counts_in_the_blocks_that_the_gpu_hands_out():
+    """At 1104² cells 13.95 MiB take 14, which decides here whether the fourth one fits."""
+    cells = 1104**2  # [-]
+    assert CHECKPOINT_BYTES_PER_CELL * cells < checkpoint_memory(cells) == 14 * 2**20
+    for budget, count in ((4 * 14 * 2**20, 4), (4 * 14 * 2**20 - 1, 3)):
+        plan = plan_checkpoints(total_steps=2235, cell_count=cells, budget=budget)
+        assert plan.checkpoint_count == count and plan.memory <= budget
 
 
 def test_the_minimum_interval_wins_over_a_large_budget():
@@ -70,7 +98,7 @@ class StateStub:
     """A ``SavedState`` without a solver."""
 
     step_number: int  # [-]
-    nbytes: int = CHECKPOINT_BYTES
+    nbytes: int = CHECKPOINT_BYTES_PER_CELL * CELLS
     freed: bool = False
 
     def free(self) -> None:
@@ -78,7 +106,9 @@ class StateStub:
 
 
 def test_the_store_finds_the_checkpoint_at_or_before_a_step():
-    plan = plan_checkpoints(total_steps=96, cell_count=CELLS, budget=4 * CHECKPOINT_BYTES)
+    plan = plan_checkpoints(
+        total_steps=96, cell_count=CELLS, budget=4 * CHECKPOINT_BYTES, minimum_interval=24
+    )
     store = CheckpointStore(plan)
     for step_number in plan.checkpoint_steps:
         store.add(StateStub(step_number))
@@ -93,14 +123,14 @@ def test_the_store_finds_the_checkpoint_at_or_before_a_step():
 
 def test_a_partly_filled_store_returns_its_last_checkpoint():
     """After a cancelled Precompute only the first Checkpoints exist."""
-    plan = plan_checkpoints(total_steps=96, cell_count=CELLS, budget=4 * CHECKPOINT_BYTES)
+    plan = plan_checkpoints(total_steps=100, cell_count=CELLS, budget=4 * CHECKPOINT_BYTES)
     store = CheckpointStore(plan)
     store.add(StateStub(24))
     assert store.at_or_before(95).step_number == 24
 
 
 def test_the_store_rejects_checkpoints_out_of_plan_and_frees_all_it_has():
-    plan = plan_checkpoints(total_steps=96, cell_count=CELLS, budget=4 * CHECKPOINT_BYTES)
+    plan = plan_checkpoints(total_steps=100, cell_count=CELLS, budget=4 * CHECKPOINT_BYTES)
     store = CheckpointStore(plan)
     with pytest.raises(ValueError):
         store.add(StateStub(48))  # 24 comes first

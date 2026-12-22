@@ -13,12 +13,14 @@ from wave_dojo.solver.rendering import AutomaticRange, RenderedImage
 
 # the speeds of the machine that Wave Dojo is developed on, rounded
 FAKE_CALIBRATION = MachineCalibration(
-    cell_update_rate=19e9,
-    absorbing_cell_update_rate=16e9,
-    minimum_step_time=110e-6,
-    checkpoint_save_rate=2.5e9,
-    checkpoint_load_rate=2.7e9,
-    scene_setup_rate=40e6,
+    tile_time=0.36e-6,
+    launch_overhead=8e-6,
+    minimum_launch_time=17e-6,
+    scene_setup_overhead=3e-3,
+    scene_setup_rate=80e6,
+    checkpoint_save_overhead=0.2e-3,
+    checkpoint_save_rate=28e9,
+    checkpoint_load_rate=110e9,
     backend="fake",
     machine="fake",
 )

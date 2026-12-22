@@ -17,10 +17,12 @@ from test_app_simulation import check_a_failed_precompute, small_project
 from test_examples import EXAMPLES_FOLDER
 from test_solver_throughput import full_medium, measured_rate
 
-from wave_dojo.app import Simulation, solver_gpu_memory
+from wave_dojo.app import Simulation, gpu_memory_estimate, solver_gpu_memory
+from wave_dojo.app.estimates import active_tiles_per_launch
+from wave_dojo.app.gpu_memory import MEMORY_BLOCK, whole_blocks
 from wave_dojo.model.project_json import load_project
-from wave_dojo.raster import rasterize
-from wave_dojo.solver import Medium, SolverState, cuda_driver, cuda_kernels
+from wave_dojo.raster import grid_layout, rasterize
+from wave_dojo.solver import Medium, SolverState, cuda_driver, cuda_kernels, cuda_solver
 from wave_dojo.solver.active_region import CellBox
 from wave_dojo.solver.cuda_driver import (
     CudaError,
@@ -30,6 +32,7 @@ from wave_dojo.solver.cuda_driver import (
     load_module,
 )
 from wave_dojo.solver.cuda_solver import CudaSolver
+from wave_dojo.solver.tile_sources import touched_tiles
 
 REQUIRED_CELL_UPDATES_PER_SECOND = 40e9  # [1/s] acceptance of WP3.2
 LONGEST_MEDIUM_LOADING = 0.020  # [s] at 2048², acceptance of WP3.2
@@ -243,15 +246,49 @@ def allocated(cuda_gpu, monkeypatch) -> dict[int, int]:
 
 
 def test_the_solver_takes_as_much_as_the_estimate_says(allocated):
-    """22 bytes per cell. The Sponge Layer's profiles and the materials are small beside it."""
-    shape = (700, 900)
-    with CudaSolver(vacuum(shape)) as solver:
-        solver_memory = sum(allocated.values())  # [byte]
-        assert solver_memory == pytest.approx(solver_gpu_memory(700 * 900), rel=1e-3)
+    """The arrays of the grid exactly, and everything small in the block that is counted for it.
+    That the GPU hands out blocks is measured in ``test_app_simulation.py`` (WP3.4)."""
+    project = load_project(EXAMPLES_FOLDER / "double_slit.json")
+    scene = project.scene
+    medium = Medium.from_rasterized(rasterize(scene), scene.design_wavelength, scene.sources)
+    with CudaSolver(medium) as solver:
+        solver.load_sources(scene.sources, scene.design_wavelength)
+        cells = medium.shape[0] * medium.shape[1]  # [-]
+        sizes = sorted(allocated.values(), reverse=True)  # [byte]
+        assert sizes[:6] == [4 * cells] * 5 + [2 * cells]
+        small = sum(sizes[6:])  # [byte]
+        assert small < MEMORY_BLOCK
+        blocks = sum(whole_blocks(size) for size in sizes[:6]) + MEMORY_BLOCK  # [byte]
+        source_cells = sum(source.cell_count for source in solver.sources)  # [-]
+        assert solver_gpu_memory(medium.shape, source_cells) == blocks
+        assert gpu_memory_estimate(scene) == blocks
+        before = sum(sizes)
         saved = solver.save_state()
-        assert sum(allocated.values()) - solver_memory == saved.nbytes == 12 * 700 * 900
+        assert sum(allocated.values()) - before == saved.nbytes == 12 * cells
         saved.free()
     assert allocated == {}
+
+
+@pytest.mark.parametrize("name", ["double_slit", "concave_mirror"])
+def test_the_estimate_counts_the_tiles_that_the_solver_launches(cuda_gpu, monkeypatch, name):
+    """Launch by launch, from the Scene alone. The time estimate rests on it (WP3.4)."""
+    launched = []
+
+    def recording(box):
+        tiles = touched_tiles(box)
+        launched.append(tiles[2] * tiles[3])
+        return tiles
+
+    monkeypatch.setattr(cuda_solver, "touched_tiles", recording)
+    scene = load_project(EXAMPLES_FOLDER / f"{name}.json").scene
+    medium = Medium.from_rasterized(rasterize(scene), scene.design_wavelength, scene.sources)
+    with CudaSolver(medium) as solver:
+        solver.load_sources(scene.sources, scene.design_wavelength)
+        solver.step(3000)
+    counts = active_tiles_per_launch(scene, grid_layout(scene), 3000)
+    assert len(launched) == counts.size == 500
+    assert np.all(counts >= launched)
+    assert counts.sum() <= 1.01 * sum(launched)
 
 
 def test_a_saved_state_that_fails_leaves_no_memory_behind(allocated, monkeypatch):
@@ -280,8 +317,9 @@ def test_new_grids_and_cancelled_precomputes_leave_no_memory_behind(allocated):
         projects.append(replace(project, scene=larger))
 
     def held() -> int:
-        """GPU memory [byte] beside the Checkpoints."""
-        return sum(allocated.values()) - simulation.result.checkpoint_memory
+        """GPU memory [byte] beside the Checkpoints, which take 12 bytes per cell."""
+        cells_x, cells_y = simulation.solver.shape
+        return sum(allocated.values()) - simulation.result.checkpoint_count * 12 * cells_x * cells_y
 
     after = []  # [byte]
     for index in range(20):

@@ -62,7 +62,6 @@ from wave_dojo.app.gpu_memory import NotEnoughGpuMemoryError
 from wave_dojo.app.simulation import PrecomputeResult, SimulationInputs, simulation_inputs
 from wave_dojo.app.worker import SimulationWorker
 from wave_dojo.model import Project
-from wave_dojo.raster import grid_layout
 
 EDIT_DELAY = 0.5  # [s] from the last edit to the automatic Precompute (SPEC §4.1)
 AUTOMATIC_TIME_LIMIT = 10.0  # [s] a longer Precompute waits for the button (SPEC §4.1)
@@ -342,7 +341,7 @@ class PrecomputeController:
 
     def _next_phase(self) -> PrecomputePhase:
         if self._job is None and not self._measuring:
-            needed = gpu_memory_estimate(grid_layout(self._project.scene))  # [byte]
+            needed = gpu_memory_estimate(self._project.scene)  # [byte]
             available = self._worker.available_gpu_memory()  # [byte]
             if needed > available:
                 self.gpu_memory_shortage = NotEnoughGpuMemoryError(needed, available)

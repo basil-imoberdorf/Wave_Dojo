@@ -12,6 +12,7 @@ from wave_dojo.app import (
     CheckpointStore,
     NotEnoughGpuMemoryError,
     Simulation,
+    checkpoint_memory,
     free_gpu_memory,
     gpu_memory,
     gpu_memory_limit,
@@ -19,6 +20,7 @@ from wave_dojo.app import (
     solver_gpu_memory,
 )
 from wave_dojo.app import worker as worker_module
+from wave_dojo.app.gpu_memory import allocated_memory
 
 NVIDIA_SMI = shutil.which("nvidia-smi") or "C:/Windows/System32/nvidia-smi.exe"
 MIB = 2**20  # [byte]
@@ -71,8 +73,26 @@ def test_the_limit_is_what_is_free_except_1_gb(monkeypatch, free, held, limit):
     assert gpu_memory_limit(round(held * GB)) == round(limit * GB)
 
 
+@pytest.mark.parametrize(
+    ("size", "taken"),
+    [  # [MiB], as NVML showed them (WP3.4)
+        (4.65, 6),
+        (13.95, 14),
+        (2.1, 4),
+        (2.0, 2),
+        (1.1, 2),
+        (1.0, 1),  # from here on they share blocks: two in one
+        (0.9, 1),
+        (0.4, 0.4),  # five in one
+    ],
+)
+def test_an_array_takes_whole_blocks_or_a_share_of_one(size, taken):
+    assert allocated_memory(round(size * MIB)) == pytest.approx(taken * MIB, abs=1)
+
+
 class SolverStub:
     shape = (2208, 2208)  # [-] cells
+    sources = ()
 
 
 def test_the_worker_counts_what_its_solver_and_checkpoints_hold(monkeypatch):
@@ -86,12 +106,14 @@ def test_the_worker_counts_what_its_solver_and_checkpoints_hold(monkeypatch):
     assert worker.available_gpu_memory() == 2 * GB
     worker._simulation._solver = SolverStub()
     cells = 2208 * 2208  # [-]
-    assert worker.available_gpu_memory() == 2 * GB + solver_gpu_memory(cells)
+    solver_memory = solver_gpu_memory(SolverStub.shape, source_cell_count=0)  # [byte]
+    assert solver_memory == 112 * MIB  # five arrays of 18.6 and one of 9.3 MiB, and a block
+    assert worker.available_gpu_memory() == 2 * GB + solver_memory
     plan = plan_checkpoints(total_steps=60, cell_count=cells, budget=GB, minimum_interval=30)
     worker._simulation._store = CheckpointStore(plan)
     for step_number in plan.checkpoint_steps:
         worker._simulation._store.add(StateStub(step_number, nbytes=12 * cells))
-    assert worker.available_gpu_memory() == 2 * GB + (22 + 2 * 12) * cells
+    assert worker.available_gpu_memory() == 2 * GB + solver_memory + 2 * checkpoint_memory(cells)
 
 
 def test_the_error_carries_both_numbers():

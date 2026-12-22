@@ -1,12 +1,42 @@
-"""The Sources sorted by tile (WP3.2), against going through every cell of every tile."""
+"""The tiles that a box of cells touches (WP3.4), and the Sources sorted by tile (WP3.2), against
+going through every cell of every tile."""
 
 import numpy as np
 import pytest
 from test_solver_reference import SCENES, medium_of
 
 from wave_dojo.solver import grid_source
+from wave_dojo.solver.active_region import CellBox
 from wave_dojo.solver.cuda_kernels import HALO_CELLS, INNER_CELLS, TILE_CELLS
-from wave_dojo.solver.tile_sources import copies_along_axis, pack_sources, tile_counts
+from wave_dojo.solver.tile_sources import (
+    copies_along_axis,
+    pack_sources,
+    tile_count,
+    tile_counts,
+    touched_tiles,
+)
+
+
+def test_a_box_touches_the_tiles_that_hold_its_cells():
+    random = np.random.default_rng(3)
+    shape = (161, 145)  # [-] cells
+    edges = [np.sort(random.integers(0, [size, size], size=(50, 2))) for size in shape]
+    for (x_start, x_last), (y_start, y_last) in zip(*edges, strict=True):
+        box = CellBox(x_start, x_last + 1, y_start, y_last + 1)
+        tiles_with_a_cell = {
+            (ix // INNER_CELLS[0], iy // INNER_CELLS[1])
+            for ix in range(x_start, x_last + 1)
+            for iy in range(y_start, y_last + 1)
+        }
+        first_x, first_y, tiles_x, tiles_y = touched_tiles(box)
+        assert tiles_with_a_cell == {
+            (first_x + tile_x, first_y + tile_y)
+            for tile_x in range(tiles_x)
+            for tile_y in range(tiles_y)
+        }
+    whole_grid = CellBox(0, shape[0], 0, shape[1])
+    assert touched_tiles(whole_grid) == (0, 0, *tile_counts(shape))
+    assert tile_count(shape) == 5 * 3
 
 
 @pytest.mark.parametrize("axis", [0, 1])

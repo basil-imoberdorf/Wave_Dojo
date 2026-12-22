@@ -11,8 +11,9 @@ a seek before the first Checkpoint starts from rest.
 The interval is the larger of two numbers, rounded up to whole launches of the solver
 (``STEPS_PER_LAUNCH``), because a launch of fewer steps takes about as long as a full one:
 
-- **budget:** ceil(N / Checkpoints that fit the memory left for them), so they never exceed it
-  (SPEC §4.1).
+- **memory:** the shortest interval of which at most as many multiples fit into the run as
+  Checkpoints fit into the memory left for them (SPEC §4.1). That is floor(N / (fitting + 1)) + 1.
+  So K Checkpoints cut the run into K + 1 parts, and room for one puts it in the middle.
 - **minimum interval:** set by the caller from the machine's measured speed
   (``estimates.minimum_checkpoint_interval``). Saving a Checkpoint takes as long as about 20 steps
   (2.4 ms at 2048², most of it for getting the memory). Without a minimum, a short run would fill
@@ -22,10 +23,17 @@ The interval is the larger of two numbers, rounded up to whole launches of the s
 import math
 from dataclasses import dataclass
 
+from wave_dojo.app.gpu_memory import allocated_memory
 from wave_dojo.solver import SavedState
 from wave_dojo.solver.cuda_kernels import STEPS_PER_LAUNCH
 
 CHECKPOINT_BYTES_PER_CELL = 12  # [byte] u^n, u^(n−1) and I^n as float32 (SPEC §4.2)
+
+
+def checkpoint_memory(cell_count: int) -> int:
+    """GPU memory [byte] that one Checkpoint of cell_count cells [-] takes: one array of 12 bytes
+    per cell, in blocks (``gpu_memory``)."""
+    return allocated_memory(CHECKPOINT_BYTES_PER_CELL * cell_count)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -33,13 +41,13 @@ class CheckpointPlan:
     """When a Precompute saves Checkpoints, and how much memory they take."""
 
     total_steps: int  # [-] N, the length of the Precompute
-    interval: int | None  # [-] steps between Checkpoints. None: not even one fits the budget
+    interval: int | None  # [-] steps between Checkpoints. None: there is no memory for even one
     cell_count: int  # [-] cells per state, Sponge Layer included
 
     @property
     def bytes_per_checkpoint(self) -> int:
-        """GPU memory [byte] of one Checkpoint: 12 bytes per cell."""
-        return CHECKPOINT_BYTES_PER_CELL * self.cell_count
+        """GPU memory [byte] of one Checkpoint."""
+        return checkpoint_memory(self.cell_count)
 
     @property
     def checkpoint_steps(self) -> range:
@@ -82,10 +90,10 @@ def plan_checkpoints(
             f"invalid Checkpoint plan: total_steps {total_steps}, cell_count {cell_count}, "
             f"budget {budget} byte, minimum_interval {minimum_interval}"
         )
-    fitting = budget // (CHECKPOINT_BYTES_PER_CELL * cell_count)  # [-] Checkpoints in the budget
+    fitting = budget // checkpoint_memory(cell_count)  # [-] Checkpoints in the budget
     if fitting == 0:
         return CheckpointPlan(total_steps=total_steps, interval=None, cell_count=cell_count)
-    interval = max(minimum_interval, math.ceil(total_steps / fitting), 1)  # [-]
+    interval = max(minimum_interval, total_steps // (fitting + 1) + 1)  # [-]
     interval = math.ceil(interval / STEPS_PER_LAUNCH) * STEPS_PER_LAUNCH  # [-] whole launches
     return CheckpointPlan(total_steps=total_steps, interval=interval, cell_count=cell_count)
 
@@ -129,5 +137,5 @@ class CheckpointStore:
 
     @property
     def nbytes(self) -> int:
-        """Memory [byte] the stored Checkpoints take. Callable from any thread."""
-        return sum(state.nbytes for state in tuple(self._states))
+        """GPU memory [byte] the stored Checkpoints take. Callable from any thread."""
+        return sum(allocated_memory(state.nbytes) for state in tuple(self._states))

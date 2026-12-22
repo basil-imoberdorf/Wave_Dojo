@@ -32,9 +32,10 @@ from pathlib import Path
 from wave_dojo.app import Simulation, free_gpu_memory, measure_machine
 from wave_dojo.app.calibration import calibration_project
 from wave_dojo.app.estimates import SEEK_TIME_LIMIT
-from wave_dojo.model import SPEED_OF_LIGHT, Project, Scene, SimulationSettings
+from wave_dojo.model import SPEED_OF_LIGHT, Project
 from wave_dojo.model.project_json import load_project
 from wave_dojo.solver.cuda_driver import device_name
+from wave_dojo.solver.cuda_kernels import STEPS_PER_LAUNCH
 from wave_dojo.solver.cuda_solver import prepare_cuda_solver
 
 MIB = 2**20  # [byte]
@@ -50,56 +51,7 @@ def example_project(name: str, visible_cells: int) -> Project:
 
 def scaled_project(visible_cells: int, periods: float) -> Project:
     """The calibration Scene, scaled to visible_cells × visible_cells at the same cell size."""
-    base = calibration_project().scene
-    scale = visible_cells * base.cell_size / base.width  # [-]
-
-    def scale_pose(pose):
-        return dataclasses.replace(pose, x=pose.x * scale, y=pose.y * scale)
-
-    def scale_element(element):
-        changes = {"pose": scale_pose(element.pose)}
-        for name in ("radius_1", "radius_2", "radius", "centre_thickness", "clear_aperture"):
-            if hasattr(element, name):
-                changes[name] = getattr(element, name) * scale
-        if hasattr(element, "thickness"):
-            changes["thickness"] = element.thickness * scale
-        if hasattr(element, "geometry"):
-            geometry = element.geometry
-            geometry_changes = {
-                name: getattr(geometry, name) * scale
-                for name in ("width", "height", "radius")
-                if hasattr(geometry, name)
-            }
-            if hasattr(geometry, "vertices"):
-                geometry_changes["vertices"] = [
-                    (x * scale, y * scale) for x, y in geometry.vertices
-                ]
-            changes["geometry"] = dataclasses.replace(geometry, **geometry_changes)
-        return dataclasses.replace(element, **changes)
-
-    sources = [
-        dataclasses.replace(
-            source,
-            pose=scale_pose(source.pose),
-            shape=dataclasses.replace(
-                source.shape,
-                waist=source.shape.waist * scale,
-                focus_distance=source.shape.focus_distance * scale,
-            ),
-        )
-        for source in base.sources
-    ]
-    scene = Scene(
-        width=base.width * scale,
-        height=base.height * scale,
-        cell_size=base.cell_size,
-        design_wavelength=base.design_wavelength,
-        edges=base.edges,
-        optical_elements=[scale_element(element) for element in base.optical_elements],
-        sources=sources,
-    )
-    period = base.design_wavelength / SPEED_OF_LIGHT  # [s]
-    return Project(scene=scene, simulation=SimulationSettings(duration=periods * period))
+    return calibration_project(visible_cells + 2 * 40, periods)  # 40 cells per Sponge Layer
 
 
 def longest_quick_seek_periods(project: Project, simulation: Simulation) -> float:
@@ -137,7 +89,8 @@ def benchmark_project(
         f"{estimate.total_steps} steps:"
     )
     print(
-        f"    GPU memory estimate {estimate.gpu_memory / MIB:.0f} MiB; Checkpoints: interval "
+        f"    GPU memory estimate {estimate.total_gpu_memory / MIB:.0f} MiB in all, "
+        f"{estimate.gpu_memory / MIB:.0f} of them for the grid; Checkpoints: interval "
         f"{plan.interval}, {plan.checkpoint_count} × {plan.bytes_per_checkpoint / MIB:.0f} MiB = "
         f"{plan.memory / MIB:.0f} MiB"
     )
@@ -175,12 +128,15 @@ def main() -> None:
     calibration = measure_machine(device_name())
     print(f"calibration ({time.perf_counter() - start:.1f} s):")
     print(
-        f"    {calibration.cell_update_rate / 1e9:.2f} G cell-updates/s "
-        f"({calibration.absorbing_cell_update_rate / 1e9:.2f} with an absorbing Material), "
-        f"minimum step time "
-        f"{calibration.minimum_step_time * 1e6:.0f} µs, Checkpoint save "
-        f"{calibration.checkpoint_save_rate / 1e9:.2f} GB/s, load "
-        f"{calibration.checkpoint_load_rate / 1e9:.2f} GB/s, Scene set-up "
+        f"    launch {calibration.launch_overhead * 1e6:.1f} µs + "
+        f"{calibration.tile_time * 1e6:.4f} µs per tile, at least "
+        f"{calibration.minimum_launch_time * 1e6:.1f} µs ("
+        f"{STEPS_PER_LAUNCH * 2048**2 / calibration.launch_time((2048, 2048)) / 1e9:.1f} "
+        "G cell-updates/s at 2048²);\n"
+        f"    Checkpoint save {calibration.checkpoint_save_overhead * 1e3:.2f} ms + "
+        f"{calibration.checkpoint_save_rate / 1e9:.1f} GB/s, load "
+        f"{calibration.checkpoint_load_rate / 1e9:.1f} GB/s; Scene set-up "
+        f"{calibration.scene_setup_overhead * 1e3:.1f} ms + "
         f"{calibration.scene_setup_rate / 1e6:.1f} M cells/s"
     )
     print(f"{device_name()}, {free_gpu_memory() / 1e9:.1f} GB of GPU memory free")

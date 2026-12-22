@@ -5,14 +5,14 @@ a process takes on the GPU. Each prints its result as JSON on the last line of s
 
 Usage:
     python tests/app_scenarios.py worker
-    python tests/app_scenarios.py gpu-memory NVIDIA_SMI
+    python tests/app_scenarios.py gpu-memory VISIBLE_CELLS
     python tests/app_scenarios.py memory-limit
     python tests/app_scenarios.py take-memory BYTES
 
 Arguments:
     worker        SimulationWorker: Precompute, seek, cancel and close from the main thread
-    gpu-memory    GPU memory [byte] that a short Precompute of the 2048² test Scene adds, measured
-                  with nvidia-smi (path NVIDIA_SMI, str), and that of its Checkpoints
+    gpu-memory    the Lens example at VISIBLE_CELLS² (int): the GPU memory [byte] that this process
+                  takes in all, by NVML and as estimated, and that of its Checkpoints
     memory-limit  the Lens example at 4096² visible cells, alone and beside a process that has taken
                   4 GB: GPU memory by NVML [byte], Checkpoints, times [s], whether the waves agree
     take-memory   take so much GPU memory [byte] (int), say so, and keep it until stdin is closed
@@ -27,31 +27,29 @@ import time
 import numpy as np
 
 
-def used_gpu_memory(nvidia_smi: str) -> int:
-    """GPU memory in use on device 0 [byte], after a pause for the reading to settle."""
-    time.sleep(0.7)
-    output = subprocess.run(
-        [nvidia_smi, "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-    return int(output.splitlines()[0]) * 2**20
+def gpu_memory(visible_cells: int) -> None:
+    from test_app_simulation import example_project
 
-
-def gpu_memory(nvidia_smi: str) -> None:
-    from test_app_simulation import project_2048
-
-    from wave_dojo.app import Simulation
+    from wave_dojo.app import Simulation, free_gpu_memory
     from wave_dojo.solver.cuda_solver import prepare_cuda_solver
 
+    free_before = free_gpu_memory()  # [byte] NVML needs no CUDA context
     prepare_cuda_solver()
-    before = used_gpu_memory(nvidia_smi)
-    simulation = Simulation(memory_limit=lambda held: 10**9)  # [byte]
-    result = simulation.precompute(project_2048(periods=3))
-    after = used_gpu_memory(nvidia_smi)
+    simulation = Simulation(calibration=None, memory_limit=lambda held: 2 * 10**9)  # [byte]
+    result = simulation.precompute(example_project("plano_convex_lens", visible_cells))
+    time.sleep(0.7)  # [s] for the reading to settle
+    measured = free_before - free_gpu_memory()  # [byte]
     simulation.close()
-    print(json.dumps({"measured": after - before, "checkpoint_memory": result.checkpoint_memory}))
+    print(
+        json.dumps(
+            {
+                "measured": measured,
+                "estimate": result.estimate.total_gpu_memory,
+                "checkpoint_memory": result.checkpoint_memory,
+                "checkpoint_count": result.checkpoint_count,
+            }
+        )
+    )
 
 
 def take_memory(byte_count: int) -> None:
@@ -135,12 +133,14 @@ def worker() -> None:
     from wave_dojo.app.calibration import MachineCalibration, current_machine
 
     calibration = MachineCalibration(
-        cell_update_rate=12e9,
-        absorbing_cell_update_rate=10e9,
-        minimum_step_time=150e-6,
-        checkpoint_save_rate=2e9,
-        checkpoint_load_rate=3e9,
-        scene_setup_rate=8e6,
+        tile_time=0.36e-6,
+        launch_overhead=8e-6,
+        minimum_launch_time=900e-6,  # slow, so that Checkpoints are worth it on a tiny grid
+        scene_setup_overhead=3e-3,
+        scene_setup_rate=80e6,
+        checkpoint_save_overhead=0.2e-3,
+        checkpoint_save_rate=28e9,
+        checkpoint_load_rate=110e9,
         backend="cuda",
         machine=current_machine(),
     )
@@ -241,7 +241,7 @@ if __name__ == "__main__":
     if sys.argv[1] == "worker":
         worker()
     elif sys.argv[1] == "gpu-memory":
-        gpu_memory(sys.argv[2])
+        gpu_memory(int(sys.argv[2]))
     elif sys.argv[1] == "memory-limit":
         memory_limit()
     elif sys.argv[1] == "take-memory":

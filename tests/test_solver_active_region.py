@@ -1,6 +1,7 @@
 """The active region (WP1.12): stepping only the cells the wave can have reached gives the same
-bits as stepping the whole grid, and the estimates count the same cells."""
+bits as stepping the whole grid, and the estimates count the tiles that hold them (WP3.4)."""
 
+import math
 from collections.abc import Sequence
 
 import numpy as np
@@ -9,7 +10,7 @@ from solver_checks import CELL_SIZE, random_medium, random_state, step_whole_gri
 from test_examples import EXAMPLE_NAMES, EXAMPLES_FOLDER
 
 from wave_dojo.app import Simulation, estimate_precompute
-from wave_dojo.app.estimates import active_cells_per_step
+from wave_dojo.app.estimates import active_tiles_per_launch
 from wave_dojo.model import (
     ContinuousWave,
     EdgeKind,
@@ -39,6 +40,8 @@ from wave_dojo.solver.active_region import (
     grown_box,
     nonzero_box,
 )
+from wave_dojo.solver.cuda_kernels import STEPS_PER_LAUNCH
+from wave_dojo.solver.tile_sources import tile_count, touched_tiles
 
 WAVELENGTH = 1e-6  # [m] 10 cells
 PERIOD = WAVELENGTH / 299_792_458.0  # [s]
@@ -227,7 +230,7 @@ def test_late_sources_and_periodic_axes_match_the_whole_grid(
 ):
     scene = edge_scene(periodic_x, periodic_y, one_sided)
     layout = grid_layout(scene)
-    counts = active_cells_per_step(scene, layout, 200)
+    counts = active_tiles_per_launch(scene, layout, 200)
     with solver_class(Medium.from_rasterized(rasterize(scene), WAVELENGTH)) as solver:
         solver.load_sources(scene.sources, WAVELENGTH)
         checked = (1, 8, 9, 12, 20, 33, 40, 87, 100, 200)
@@ -245,10 +248,14 @@ def test_late_sources_and_periodic_axes_match_the_whole_grid(
             step_whole_grid(solver, state.step_number - solver.step_number)
             assert solver.get_state().is_identical_to(state), f"step {state.step_number}"
     assert np.abs(states[-1].field).max() > 0.1
-    # the estimate counts the same cells from the Scene alone, never fewer
-    cells = np.array([0 if box is None else box.cell_count for box in boxes])
-    assert np.all(counts >= cells)
-    assert counts.sum() <= 1.05 * cells.sum()
+    # the estimate counts the tiles of the same cells from the Scene alone, never fewer
+    after_each_launch = [*boxes[STEPS_PER_LAUNCH - 1 :: STEPS_PER_LAUNCH], boxes[-1]]
+    tiles = np.array(
+        [0 if box is None else math.prod(touched_tiles(box)[2:]) for box in after_each_launch]
+    )
+    assert counts.size == tiles.size == 34
+    assert np.all(counts >= tiles)
+    assert counts.sum() <= 1.05 * tiles.sum()
 
 
 @pytest.fixture(scope="module")
@@ -292,11 +299,12 @@ def test_the_estimate_waits_for_a_late_source_and_ends_at_the_whole_grid():
         sources=[scene.sources[2]],
     )
     layout = grid_layout(late)
-    counts = active_cells_per_step(late, layout, 1000)
-    first = int(np.ceil(5 * PERIOD / stable_time_step(CELL_SIZE))) - 1  # [-]
+    counts = active_tiles_per_launch(late, layout, 1000)
+    first_step = int(np.ceil(5 * PERIOD / stable_time_step(CELL_SIZE))) - 1  # [-]
+    first = first_step // STEPS_PER_LAUNCH  # [-]
     assert np.all(counts[:first] == 0) and counts[first] > 0
     assert np.all(np.diff(counts) >= 0)
-    assert counts[-1] == layout.cell_count
+    assert counts[-1] == tile_count(layout.padded_shape)
 
 
 def test_a_growing_region_costs_less_than_the_whole_grid():
@@ -304,9 +312,11 @@ def test_a_growing_region_costs_less_than_the_whole_grid():
 
     project = load_project(EXAMPLES_FOLDER / "plano_convex_lens.json")
     estimate = estimate_precompute(project, CALIBRATION)
-    counts = active_cells_per_step(project.scene, estimate.layout, estimate.total_steps)
-    assert 0.3 * estimate.cell_count < counts.mean() < 0.95 * estimate.cell_count
-    whole_grid_time = estimate.total_steps * CALIBRATION.step_time(estimate.cell_count)  # [s]
-    stepping_time = CALIBRATION.step_times(counts).sum()  # [s]
-    assert stepping_time <= whole_grid_time
+    shape = estimate.layout.padded_shape
+    counts = active_tiles_per_launch(project.scene, estimate.layout, estimate.total_steps)
+    assert counts.size == math.ceil(estimate.total_steps / STEPS_PER_LAUNCH)
+    assert 0.3 * tile_count(shape) < counts.mean() < 0.95 * tile_count(shape)
+    whole_grid_time = counts.size * CALIBRATION.launch_time(shape)  # [s]
+    stepping_time = CALIBRATION.launch_times(counts).sum()  # [s]
+    assert stepping_time < whole_grid_time
     assert estimate.precompute_time > stepping_time

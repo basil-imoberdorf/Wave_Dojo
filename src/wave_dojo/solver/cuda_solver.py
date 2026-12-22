@@ -36,7 +36,6 @@ releases the GIL.
 """
 
 import functools
-import math
 from collections.abc import Callable, Sequence
 
 import numpy as np
@@ -45,7 +44,6 @@ from wave_dojo.model import Source
 from wave_dojo.solver.active_region import CellBox, advanced_box, closed_axes, nonzero_box
 from wave_dojo.solver.cuda_driver import CudaError, GpuArray, cuda_context, synchronize
 from wave_dojo.solver.cuda_kernels import (
-    INNER_CELLS,
     STEPS_PER_LAUNCH,
     RenderArguments,
     SampleArguments,
@@ -64,7 +62,7 @@ from wave_dojo.solver.rendering import (
     pack_colormap,
 )
 from wave_dojo.solver.sources import GridSource, active_source_cells, grid_source
-from wave_dojo.solver.tile_sources import pack_sources, tile_counts
+from wave_dojo.solver.tile_sources import pack_sources, tile_counts, touched_tiles
 
 
 def _in_context(method: Callable) -> Callable:
@@ -379,9 +377,7 @@ class CudaSolver(Solver):
                 if self._sources_active(self._step_number, count)
                 else 0
             )
-            first_x, first_y = box.x_start // INNER_CELLS[0], box.y_start // INNER_CELLS[1]
-            tiles_x = math.ceil(box.x_stop / INNER_CELLS[0]) - first_x  # [-]
-            tiles_y = math.ceil(box.y_stop / INNER_CELLS[1]) - first_y  # [-]
+            first_x, first_y, tiles_x, tiles_y = touched_tiles(box)
             arguments.first_tile_x, arguments.first_tile_y = first_x, first_y
             arguments.step_number = self._step_number
             arguments.step_count = count

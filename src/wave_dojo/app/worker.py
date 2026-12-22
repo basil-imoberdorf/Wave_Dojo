@@ -10,7 +10,7 @@ they were submitted.
 - ``submit(function, *args)`` runs ``function(simulation, *args)`` on the worker thread, for
   anything else that needs the solver.
 - The machine calibration is loaded from its cache when the worker starts. If there is none, the
-  first Precompute measures it (about 3 s) and caches it. ``calibrate()`` measures it again.
+  first Precompute measures it (about 2 s) and caches it. ``calibrate()`` measures it again.
 - A Scene whose solver alone needs more GPU memory than it may have fails with
   ``NotEnoughGpuMemoryError`` before anything is touched: the old Checkpoints stay.
 - ``close()`` cancels, and frees the solver and the Checkpoints on the worker thread. It is also
@@ -47,7 +47,7 @@ from wave_dojo.app.simulation import (
     SolverFactory,
 )
 from wave_dojo.model import Project
-from wave_dojo.raster import grid_layout, prepare_rasterizer
+from wave_dojo.raster import prepare_rasterizer
 
 _THREAD_NAME = "wave-dojo-solver"
 
@@ -150,7 +150,7 @@ class SimulationWorker:
         self, project: Project, cancel_event: threading.Event, progress: ProgressCallback | None
     ) -> PrecomputeResult:
         self._calibrate(force=False)
-        needed = gpu_memory_estimate(grid_layout(project.scene))  # [byte]
+        needed = gpu_memory_estimate(project.scene)  # [byte]
         available = self.available_gpu_memory()  # [byte]
         if needed > available:
             raise NotEnoughGpuMemoryError(needed, available)
@@ -220,7 +220,7 @@ class SimulationWorker:
         return self.submit(Simulation.seek, step_number)
 
     def calibrate(self, force: bool = True) -> "Future[MachineCalibration]":
-        """Measure this machine's speeds (about 3 s) and cache them. force=False only measures
+        """Measure this machine's speeds (about 2 s) and cache them. force=False only measures
         if no calibration is loaded."""
         return self._enqueue(self._calibrate, force)
 

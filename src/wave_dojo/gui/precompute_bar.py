@@ -46,7 +46,8 @@ def _run_texts(run: PrecomputeRun) -> list[str]:
     result = run.result
     texts = [
         f"Precomputed {result.last_step:,} steps in {result.elapsed_time:.1f} s, "
-        f"{result.checkpoint_count} Checkpoints ({result.checkpoint_memory / MEBIBYTE:,.0f} MiB)"
+        f"{result.checkpoint_count} Checkpoints ({result.checkpoint_memory / MEBIBYTE:,.0f} MiB "
+        "of GPU memory)"
     ]
     if not result.completed:
         periods = result.last_step / steps_per_period(run.project)  # [Periods]
@@ -71,12 +72,12 @@ def status_texts(controller: PrecomputeController) -> list[str]:
     if phase is PrecomputePhase.NO_SOURCE:
         texts = ["The Scene has no Source yet, so there is nothing to Precompute."]
         if controller.measuring:
-            texts.append("Measuring this machine's speed (once, about 3 s)")
+            texts.append("Measuring this machine's speed (once, about 2 s)")
         return texts
     if phase is PrecomputePhase.SETTLING:
         return ["The Scene has changed."]
     if phase is PrecomputePhase.MEASURING:
-        return ["Measuring this machine's speed first (once, about 3 s). The Precompute follows."]
+        return ["Measuring this machine's speed first (once, about 2 s). The Precompute follows."]
     if phase is PrecomputePhase.REFUSED:
         shortage = controller.gpu_memory_shortage
         return [

@@ -8,7 +8,9 @@ Acceptance criteria tested here:
 - seeking to step m gives the same state, bit for bit, as running straight to m,
 - cancelling stops within 0.2 s (2048², marker ``performance``),
 - the Checkpoints fit the memory there is, and the plan followed is the one reported,
-- the estimates are within 20% of measured values at 2048² (``performance``),
+- the estimated time of a Precompute is within 10% of the measured one for every example at 1024²
+  and 2048², and the estimated GPU memory within 5% (``performance``, WP3.4),
+- the estimated longest seek is within 20% at 2048² (``performance``),
 - seeking takes under 0.1 s at 2048² (``performance``),
 - the Lens at 4096² keeps to the memory limit, also beside a program that has taken 4 GB
   (``performance``).
@@ -17,7 +19,6 @@ Acceptance criteria tested here:
 import json
 import math
 import random
-import shutil
 import statistics
 import subprocess
 import sys
@@ -28,13 +29,14 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from test_examples import EXAMPLE_NAMES, EXAMPLES_FOLDER
 
 from wave_dojo.app import (
     Simulation,
+    checkpoint_memory,
     estimate_precompute,
     gpu_memory_estimate,
     measure_machine,
-    solver_gpu_memory,
 )
 from wave_dojo.model import (
     BasicShape,
@@ -57,6 +59,7 @@ from wave_dojo.model import (
     SimulationSettings,
     Source,
 )
+from wave_dojo.model.project_json import load_project
 from wave_dojo.raster import grid_layout, rasterize
 from wave_dojo.solver import Medium, Solver, stable_time_step
 
@@ -119,8 +122,13 @@ def small_project(duration_steps: int = 600) -> Project:
 
 def memory_for(checkpoints: int) -> int:
     """GPU memory [byte] for the solver of ``small_project`` and so many Checkpoints."""
-    cells = grid_layout(small_project().scene).cell_count  # [-]
-    return solver_gpu_memory(cells) + checkpoints * 12 * cells
+    scene = small_project().scene
+    return gpu_memory_estimate(scene) + checkpoints * one_checkpoint()
+
+
+def one_checkpoint() -> int:
+    """GPU memory [byte] of a Checkpoint of ``small_project``."""
+    return checkpoint_memory(grid_layout(small_project().scene).cell_count)
 
 
 def room_for_five(held: int) -> int:
@@ -155,9 +163,9 @@ def test_seeking_gives_the_same_bits_as_running_straight(solver_class, small_sim
     plan = result.estimate.checkpoint_plan
     assert result.completed
     assert result.last_step == result.total_steps == 600
-    assert plan.interval == 120 and result.checkpoint_count == 5
+    assert plan.interval == 102 and result.checkpoint_count == 5
     # forward and backward, on, before and after Checkpoints, from rest, to the end
-    targets = [600, 0, 359, 360, 361, 1, 119, 120, 599, 250, 251, 480, 480, 17]
+    targets = [600, 0, 305, 306, 307, 1, 101, 102, 599, 250, 251, 408, 408, 510, 17]
     reference = straight_run_states(solver_class, project, targets)
     assert np.abs(reference[600].field).max() > 0.1
     for step_number in targets:
@@ -199,7 +207,7 @@ def test_the_precompute_follows_the_plan_made_with_the_memory_there_is(solver_cl
 
     simulation = Simulation(solver_factory=solver_class, memory_limit=limit)
     try:
-        for run, (room, interval) in enumerate(((5, 126), (3, 204), (0, None))):
+        for run, (room, interval) in enumerate(((5, 108), (3, 156), (0, None))):
             progress = []
             result = simulation.precompute(
                 project, progress=lambda done, total, progress=progress: progress.append(done)
@@ -208,8 +216,8 @@ def test_the_precompute_follows_the_plan_made_with_the_memory_there_is(solver_cl
             plan = result.estimate.checkpoint_plan
             assert plan == estimate_precompute(project, None, memory_for(room)).checkpoint_plan
             assert plan.interval == interval
-            assert result.checkpoint_count == plan.checkpoint_count == {5: 4, 3: 3, 0: 0}[room]
-            assert result.checkpoint_memory == plan.memory <= room * 12 * 13_000
+            assert result.checkpoint_count == plan.checkpoint_count == room
+            assert result.checkpoint_memory == plan.memory <= room * one_checkpoint()
             assert simulation.gpu_memory == solver_memory + result.checkpoint_memory
             assert progress == sorted(progress) and progress[-1] == 612
             assert result.overlaps == ()
@@ -231,7 +239,7 @@ def test_a_cancelled_precompute_keeps_what_it_computed(solver_class, small_simul
     result = small_simulation.precompute(project, cancel, progress)
     assert not result.completed
     assert 250 <= result.last_step < 600
-    assert result.checkpoint_count == result.last_step // 120
+    assert result.checkpoint_count == result.last_step // 102
     reference = straight_run_states(solver_class, project, [result.last_step, 130])
     small_simulation.seek(130)
     assert small_simulation.solver.get_state().is_identical_to(reference[130])
@@ -417,7 +425,7 @@ def test_the_precompute_time_and_checkpoint_memory_estimates_hold_at_2048(simula
     )
     assert result.completed
     assert result.checkpoint_memory == estimate.checkpoint_memory
-    assert estimate.precompute_time == pytest.approx(statistics.median(measured), rel=0.2)
+    assert estimate.precompute_time == pytest.approx(statistics.median(measured), rel=0.1)
 
 
 @pytest.mark.performance
@@ -443,23 +451,50 @@ def test_seeking_takes_under_0_1_s_at_2048(simulation_2048):
     )
 
 
-NVIDIA_SMI = shutil.which("nvidia-smi") or (
-    "C:/Windows/System32/nvidia-smi.exe"
-    if Path("C:/Windows/System32/nvidia-smi.exe").exists()
-    else None
-)
+def example_project(name: str, visible_cells: int) -> Project:
+    """An example Project with its cell size changed to give visible_cells across its width."""
+    project = load_project(EXAMPLES_FOLDER / f"{name}.json")
+    scene = replace(project.scene, cell_size=project.scene.width / visible_cells)
+    return replace(project, scene=scene)
 
 
 @pytest.mark.performance
-@pytest.mark.skipif(NVIDIA_SMI is None, reason="nvidia-smi is needed to measure GPU memory")
-def test_the_gpu_memory_estimate_holds_at_2048():
-    """Solver and Checkpoints, measured from outside with nvidia-smi."""
+@pytest.mark.parametrize(
+    ("name", "visible_cells"),
+    [(name, size) for size in (1024, 2048) for name in EXAMPLE_NAMES]
+    + [("plano_convex_lens", 4096)]
+    # sizes for which the calibration has no grid
+    + [("plano_convex_lens", 1500), ("concave_mirror", 3000)],
+)
+def test_the_precompute_time_estimate_holds_for_the_examples(simulation_2048, name, visible_cells):
+    """Within 10% (WP3.4). The first run raises the GPU's clocks and isn't counted: after a pause
+    of a few seconds it takes longer (studies/precompute_timing.py)."""
+    project = example_project(name, visible_cells)
+    estimate = simulation_2048.estimate(project)
+    simulation_2048.precompute(project)
+    times = [simulation_2048.precompute(project).elapsed_time for _ in range(5)]  # [s]
+    measured = statistics.median(times)  # [s]
+    print(
+        f"{name} at {visible_cells}², {estimate.total_steps} steps, "
+        f"{estimate.checkpoint_plan.checkpoint_count} Checkpoints: estimated "
+        f"{estimate.precompute_time * 1e3:.0f} ms, measured {measured * 1e3:.0f} ms "
+        f"({min(times) * 1e3:.0f} to {max(times) * 1e3:.0f}): "
+        f"{estimate.precompute_time / measured - 1:+.1%}"
+    )
+    assert estimate.precompute_time == pytest.approx(measured, rel=0.1)
+
+
+@pytest.mark.performance
+@pytest.mark.parametrize("visible_cells", [1024, 2048, 4096])
+def test_the_gpu_memory_estimate_holds(simulation_2048, visible_cells):
+    """All that the program takes, by NVML: the CUDA context, the solver and its Checkpoints."""
+    simulation_2048.close()  # up to 5 GB. On a full GPU Windows moves memory out, unseen by NVML
     completed = subprocess.run(
         [
             sys.executable,
             str(Path(__file__).with_name("app_scenarios.py")),
             "gpu-memory",
-            NVIDIA_SMI,
+            str(visible_cells),
         ],
         capture_output=True,
         text=True,
@@ -467,15 +502,14 @@ def test_the_gpu_memory_estimate_holds_at_2048():
     )
     assert completed.returncode == 0, completed.stderr
     report = json.loads(completed.stdout.strip().splitlines()[-1])
-    measured, checkpoint_memory = report["measured"], report["checkpoint_memory"]  # [byte]
-    estimate = gpu_memory_estimate(grid_layout(scene_2048())) + checkpoint_memory
+    estimate, measured = report["estimate"], report["measured"]  # [byte]
     print(
-        f"GPU memory at 2048²: estimated {estimate / 2**20:.0f} MiB, "
-        f"{checkpoint_memory / 2**20:.0f} of them for Checkpoints, measured "
-        f"{measured / 2**20:.0f} MiB"
+        f"GPU memory at {visible_cells}²: estimated {estimate / 2**20:.0f} MiB, "
+        f"{report['checkpoint_memory'] / 2**20:.0f} of them for {report['checkpoint_count']} "
+        f"Checkpoints, measured {measured / 2**20:.0f} MiB: {estimate / measured - 1:+.1%}"
     )
-    assert checkpoint_memory > 0
-    assert estimate == pytest.approx(measured, rel=0.1)
+    assert report["checkpoint_count"] > 0
+    assert estimate == pytest.approx(measured, rel=0.05)
 
 
 @pytest.mark.performance

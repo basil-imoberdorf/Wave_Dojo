@@ -21,6 +21,7 @@ from wave_dojo.app import (
     tree_entries,
     tree_names,
 )
+from wave_dojo.app.number_text import format_memory
 from wave_dojo.model import AxisEntry, CustomIndexMaterial, OpticalAxis, Pose, Probe
 from wave_dojo.raster import rasterize
 
@@ -128,8 +129,11 @@ def test_the_grid_and_the_costs():
     assert values["Cell size"] == "0.055 µm"
     assert values["Grid"].startswith("1,020 × ")
     assert values["Cells per wavelength in the densest Material"] == "10.0 (n = 1)"
-    assert values["GPU memory"].endswith("MiB")
-    assert "Checkpoint" in values["Checkpoint memory"]
+    estimate = estimate_precompute(project_with(), FAKE_CALIBRATION)
+    assert values["GPU memory"] == format_memory(estimate.total_gpu_memory)
+    checkpoint_text = values["Checkpoint memory"]
+    assert checkpoint_text.startswith(format_memory(estimate.checkpoint_memory))
+    assert "Checkpoint" in checkpoint_text
     assert values["Precompute time"].startswith("about ")
     assert values["Longest seek"].startswith("up to ")
     assert warnings == ()

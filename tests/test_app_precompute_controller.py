@@ -9,7 +9,9 @@ import random
 from dataclasses import replace
 from pathlib import Path
 
+import numpy as np
 import pytest
+from gui_fakes import FAKE_CALIBRATION
 from precompute_fakes import GIB, FakeEventLoop, SerialWorker
 
 from wave_dojo.app import (
@@ -37,7 +39,6 @@ from wave_dojo.app import (
 )
 from wave_dojo.model import Pose, Probe
 from wave_dojo.model.project_json import load_project
-from wave_dojo.raster import grid_layout
 from wave_dojo.solver import Quantity
 
 EXAMPLES = Path(__file__).parents[1] / "examples"
@@ -403,7 +404,7 @@ def test_without_a_source_nothing_is_precomputed_and_the_first_one_starts_it():
 
 
 def test_above_ten_seconds_it_waits_for_the_button():
-    desk = Desk(with_resolution(with_source(empty_project()), 40))
+    desk = Desk(with_resolution(with_source(empty_project()), 50))
     precompute_time = desk.controller.estimate().precompute_time  # [s]
     assert precompute_time > AUTOMATIC_TIME_LIMIT
     desk.loop.advance(5.0)
@@ -417,6 +418,27 @@ def test_above_ten_seconds_it_waits_for_the_button():
     assert desk.phase is Phase.TOO_LONG and len(desk.worker.jobs) == 1
 
 
+def test_around_ten_seconds_the_estimate_decides_whether_it_starts_by_itself():
+    """Durations just below and just above the limit, 1% apart (WP3.4 acceptance)."""
+    project = with_resolution(with_source(empty_project()), 30)
+    long_run = replace(project.simulation, duration=20 * project.simulation.duration)
+    estimate = estimate_precompute(replace(project, simulation=long_run), FAKE_CALIBRATION, 4 * GIB)
+    # once the whole grid is active, the time grows in proportion to the duration
+    limit = long_run.duration * AUTOMATIC_TIME_LIMIT / estimate.precompute_time  # [s]
+    phases = []
+    for duration in np.arange(0.9, 1.1, 0.01) * limit:
+        simulation = replace(project.simulation, duration=float(duration))
+        desk = Desk(replace(project, simulation=simulation))
+        precompute_time = desk.controller.estimate().precompute_time  # [s]
+        assert precompute_time == pytest.approx(AUTOMATIC_TIME_LIMIT, rel=0.15)
+        expected = Phase.RUNNING if precompute_time <= AUTOMATIC_TIME_LIMIT else Phase.TOO_LONG
+        assert desk.phase is expected
+        assert len(desk.worker.jobs) == (1 if expected is Phase.RUNNING else 0)
+        phases.append(desk.phase)
+    assert {Phase.RUNNING, Phase.TOO_LONG} == set(phases)
+    assert phases == sorted(phases, key=lambda phase: phase is Phase.TOO_LONG)  # one change
+
+
 def test_a_scene_too_large_for_the_gpu_is_refused_with_both_numbers_and_editing_goes_on():
     """99 × 33 µm at 200 cells per wavelength (WP2.4 acceptance)."""
     desk = Desk(with_source(empty_project()))
@@ -427,7 +449,7 @@ def test_a_scene_too_large_for_the_gpu_is_refused_with_both_numbers_and_editing_
     desk.loop.advance(0.5)
     assert desk.phase is Phase.REFUSED and len(desk.worker.jobs) == 1
     shortage = desk.controller.gpu_memory_shortage
-    assert shortage.needed == gpu_memory_estimate(grid_layout(scene)) > 9.5 * GIB
+    assert shortage.needed == gpu_memory_estimate(scene) > 9.5 * GIB
     assert shortage.available == 4 * GIB
     desk.controller.precompute_now()  # the button doesn't override this limit
     assert desk.phase is Phase.REFUSED and len(desk.worker.jobs) == 1
@@ -443,7 +465,7 @@ def test_a_scene_too_large_for_the_gpu_is_refused_with_both_numbers_and_editing_
 def test_the_estimate_counts_the_checkpoints_that_the_memory_allows():
     desk = Desk(with_source(empty_project()))
     project = desk.document.project
-    solver_memory = gpu_memory_estimate(grid_layout(project.scene))  # [byte]
+    solver_memory = gpu_memory_estimate(project.scene)  # [byte]
     desk.worker.available_memory = solver_memory + 5 * 10**7
     desk.move_source()
     estimate = desk.controller.estimate()
@@ -656,7 +678,7 @@ def test_after_any_sequence_of_events_only_the_present_scene_counts_as_current()
         base.scene,
         with_resolution(base, 12).scene,
         replace(base.scene, sources=()),
-        with_resolution(base, 40).scene,  # above 10 s
+        with_resolution(base, 50).scene,  # above 10 s
         with_resolution(base, 200).scene,  # more than the GPU has
     ]
     phases_seen, runs_seen = set(), 0
