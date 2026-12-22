@@ -49,8 +49,7 @@ What later packages must know, with the package whose notes in `docs/plan/M1.md`
 
 **Hooks for the editor** (WP1.8, WP1.10)
 - `worker.start_precompute` cancels a running Precompute, so a new edit needs no extra code. `PrecomputeResult.overlaps` carries the overlap warnings. `estimate_precompute(project, load_calibration(path, backend))` works without the worker, for the Properties panel.
-- `ViewerWindow` is a `QMainWindow` with a vertical `QSplitter` of the two views above a transport row. After a Precompute: `pipeline.reset()` and a new `PlaybackClock` (`_on_precompute_finished`). The viewer requests no Frames during a Precompute, which is where greying out the old Frames fits. A hidden view costs nothing (`view_request` returns None).
-- The `progress` callback runs on the worker thread: marshal it to Qt with a signal.
+- The M1 viewer's window is gone: `EditorWindow` replaces it (WP2.2 notes). It requests no Frames during a Precompute. A hidden view costs nothing (`view_request` returns None).
 
 **For the in-app help and M3** (WP1.6, WP1.7, WP1.9)
 - A focused Gaussian Beam peaks short of its focus distance, and the lensmaker's f overstates where a Lens focuses (3.8% at NA 0.25, 6.6% at NA 0.33, from physics alone). Show the expected peak, not d or f.
@@ -59,7 +58,7 @@ What later packages must know, with the package whose notes in `docs/plan/M1.md`
 
 **Performance and tests**
 - **Timing tests and benchmarks are only valid on an idle GPU.** Another session running tests slows stepping by up to 40% (WP1.10, WP1.11), a browser animating a page by about 12%, also in a calibration, which is then cached (WP1.16). Rerun timing failures alone.
-- **The whole suite in under 5 minutes instead of 6.5:** run the tests not marked `performance` in parallel processes, then `pytest -m performance` alone. In three groups, (1) `test_examples`, `test_app_simulation`, `test_app_worker` and (3) everything else took 50 s each, but (2) `test_solver_validation`, `test_solver_taichi`, `test_solver_sources`, `test_solver_active_region` took 210 s, so split that one further (WP2.1).
+- **The whole suite in under 5 minutes instead of 6.5:** run the tests not marked `performance` in parallel processes, then `pytest -m performance` alone. In three groups, (1) `test_examples`, `test_app_simulation`, `test_app_worker` and (3) everything else took 50 s each, but (2) `test_solver_validation`, `test_solver_taichi`, `test_solver_sources`, `test_solver_active_region` took 210 s, so split that one further (WP2.1). With `test_solver_validation` on its own, four groups took 173 s (WP2.2).
 - At 4096² the Lens example plays at 58 Frames/s, scrubs take up to 0.6 s, and a Precompute stalls the GUI for up to 0.34 s (WP1.16).
 - Taichi must be started with `initialize_taichi`: its two settings keep large grids fast and save 0.6 GB of GPU memory. Loops can't have more than 128 threads per block (WP1.16).
 - `_KernelLauncher` relies on Taichi 1.7.4 internals: check it before any Taichi upgrade (WP1.12).
@@ -78,7 +77,7 @@ The packages build on each other: do them in order, one at a time.
 | Package | Status | Depends on |
 |---|---|---|
 | WP2.1 Editor core | done | M1 |
-| WP2.2 Window and files | open | WP2.1 |
+| WP2.2 Window and files | done | WP2.1 |
 | WP2.3 Display controls | open | WP2.2 |
 | WP2.4 Automatic Precompute | open | WP2.2 |
 | WP2.5 Project tree and Properties panel | open | WP2.4 |
@@ -124,7 +123,7 @@ The packages build on each other: do them in order, one at a time.
   - **Tests:** 658, all passed: 641 in three parallel groups, then the 17 marked `performance` alone. All five examples open and play in the viewer.
 
 ### WP2.2: Window and files
-- [ ] **Status**
+- [x] **Status**: done 2026-12-22
 - **Depends on:** WP2.1
 - **Deliverables:**
   1. **`EditorWindow`** replaces `ViewerWindow`, around the document of WP2.1. Move the existing playback and Frame loop into parts of their own instead of growing the 440-line class: this is the last cheap moment for it.
@@ -144,6 +143,18 @@ The packages build on each other: do them in order, one at a time.
   - A process killed after an edit leaves a recovery copy equal to the edited Project, and a normal exit leaves none.
   - F11 on 2560 × 1440 with the default panels gives plots of 1800 px (± 20).
   - `tests/gui_scenarios.py` still passes: 60 Frames per second at 2048², scrubs under 0.5 s.
+- **Notes:**
+  - **Built.** Without Qt, in `app/`: `project_files.py` (`ProjectFiles`: the file of the open Project, recent files, recovery copy), `recovery.py`, `user_settings.py`. In `gui/`: `editor_window.py` (`EditorWindow` only connects the parts), `views.py` (`LinkedViews`), `player.py` (`Player`: clock and Frame loop), `transport.py` (`TransportBar`, `TimeSlider`), `precompute_runner.py`, `file_menu.py`, `dialogs.py`, `theme.py`. `viewer.py` is gone.
+  - **How a change travels:** controls change the document (`window.change_display(gain=2.0)`, `document.apply(…)`) and never each other. `EditorWindow._on_document_change` then updates the parts. New parts add a line there. Controls show the Display settings without writing their rounding back.
+  - **User data in tests:** `EditorWindow` and `ProjectFiles` take the user folder as an argument, and `wave-dojo --user-folder FOLDER` does the same for a trial by hand. Always pass a temporary one. `tests/gui_fakes.py` has a fake worker, dialogs and clock.
+  - **For WP2.3:** `LinkedViews` takes everything from the Project (`show_project`). Its `_supported` and `notes` stand in for the missing colormaps and auto scale: delete them. The Gain still sits in `TransportBar`. For the ×, call `EditorWindow.set_view_visible`, which refuses the last view. A header takes height: a fullscreen plot is now 603 px high, just enough for a new Scene to be limited by its width (0.96 px per cell, with the 2% margin around it). Every pixel less shrinks it, so let the header replace pyqtgraph's title row. If anything changes the width beside the plots, adjust `WIDTH_BESIDE_PLOTS`, which sets the size of a new Project.
+  - **For WP2.4:** `EditorWindow._precompute` is the single place that starts a Precompute, and today only New, Open and `start` call it. An edit, undo or redo changes the Scene but **not** the Frames, which stay on screen ungreyed. Nothing in the interface can edit yet. `PrecomputeRunner` numbers its starts and drops the reports of older ones, also the result of a cancelled one, so cancelling by hand needs a way that keeps it. `Player.close_run` drops the Frames still under way. `_on_precompute_finished` assumes that the document still holds the Project that was Precomputed.
+  - **For WP2.5 and WP2.8:** put the widgets into `tree_panel`, `properties_panel` and `builder_panel` with `setWidget`. Their minimum widths must stay under 400 and 280 px. The Edit menu lacks Duplicate and Delete. Text fields keep the Space key without any extra code (tested for four kinds).
+  - **Decided here, not in the spec before** (now in SPEC §6): the first start is maximized, fullscreen is remembered, the zoom stays or the Scene stays fitted when a view changes size, a click at the very end of the slider stays there, and what happens to recovery copies (open, delete or ask again; Save goes to the original file). Saving or undoing to the saved state removes the copy.
+  - **Dark theme:** `setColorScheme(Dark)` also darkens the title bar and the native file dialogs, if it is called before the first window is shown (a window already open keeps a light title bar). Qt's offscreen platform ignores it, so offscreen screenshots look light.
+  - **Offscreen tests:** the default screen is 800 × 800 and clamps restored windows. `run_on_screen` in `test_gui_editor_window.py` sets another size and scaling. The offscreen fonts are wider than the real ones.
+  - **Measured:** fullscreen plots 1806 px wide on the real 2560 × 1440 screen, and a new Project of 1800 × 600 cells. In that window the 2048² example plays at 62 Frames/s, with 8 random seeks in at most 0.14 s. The offscreen scenario at 2048²: 62 Frames/s, scrubs up to 0.35 s, longest stall 0.15 s. A click on the slider is within 0.5 steps of 25, 50 and 75% of the handle's travel. An Edit with its recovery copy takes 1.0 ms with 60 elements.
+  - **Tests:** 739, all passed: 721 in four parallel groups, then the 18 marked `performance` alone. `gui_scenarios.py --application` runs the real command line without a file, opens and plays all five examples, and quits.
 
 ### WP2.3: Display controls
 - [ ] **Status**

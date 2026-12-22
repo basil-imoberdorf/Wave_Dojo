@@ -1,14 +1,15 @@
-"""Command-line entry point of the minimal viewer (WP1.10).
+"""Command-line entry point of the editor.
 
 Usage:
-    wave-dojo PROJECT
-    python -m wave_dojo PROJECT
+    wave-dojo [PROJECT] [--user-folder FOLDER]
+    python -m wave_dojo [PROJECT] [--user-folder FOLDER]
 
 Arguments:
-    PROJECT  path to a Project file (str, JSON, SPEC §5), e.g. examples/plano_convex_lens.json
-
-Opens the Project, Precomputes it on the GPU and plays it back. Space plays and pauses, the
-mouse wheel zooms about the cursor and dragging pans.
+    PROJECT        path to a Project file (str, JSON, SPEC §5), e.g.
+                   examples/plano_convex_lens.json. Without it, a new Project is opened.
+    --user-folder  folder (str) for the settings, the window layout and the recovery copies,
+                   default: the user's local application folder. Scripts that try out the
+                   application pass a temporary one, to leave the user's own alone.
 """
 
 import argparse
@@ -18,27 +19,35 @@ from pathlib import Path
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="wave-dojo", description="Precompute a Wave Dojo Project and play it back."
+        prog="wave-dojo", description="Build 2D optical setups and watch waves travel through them."
     )
-    parser.add_argument("project", type=Path, help="path to a Project file (JSON)")
+    parser.add_argument("project", type=Path, nargs="?", help="path to a Project file (JSON)")
+    parser.add_argument(
+        "--user-folder", type=Path, help="folder for the settings and the recovery copies"
+    )
     arguments = parser.parse_args(argv)
 
     # Load and check the file before starting Qt and the GPU, so errors read plainly.
     from wave_dojo.model.project_json import load_project
 
-    try:
-        project = load_project(arguments.project)
-    except (OSError, ValueError) as error:
-        print(f"wave-dojo: cannot open {arguments.project}: {error}", file=sys.stderr)
-        return 2
+    project = None
+    if arguments.project is not None:
+        try:
+            project = load_project(arguments.project)
+        except (OSError, ValueError) as error:
+            print(f"wave-dojo: cannot open {arguments.project}: {error}", file=sys.stderr)
+            return 2
 
     import pyqtgraph as pg
+    from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication
 
-    from wave_dojo.app import SimulationWorker
-    from wave_dojo.gui.viewer import ViewerWindow
+    from wave_dojo.app import SimulationWorker, default_user_folder
+    from wave_dojo.gui.editor_window import EditorWindow
+    from wave_dojo.gui.theme import apply_dark_theme
 
     application = QApplication.instance() or QApplication(sys.argv[:1])
+    apply_dark_theme(application)
     pg.setConfigOptions(antialias=False)
     worker = SimulationWorker()  # starts Taichi on its own thread right away
     try:
@@ -48,7 +57,10 @@ def main(argv: list[str] | None = None) -> int:
         worker.close()
         print(f"wave-dojo: cannot start the GPU solver: {error}", file=sys.stderr)
         return 1
-    window = ViewerWindow(project, worker, arguments.project.name)
+    user_folder = arguments.user_folder or default_user_folder()
+    window = EditorWindow(worker, user_folder, project, arguments.project)
+    if not window.restore_layout():
+        window.setWindowState(Qt.WindowState.WindowMaximized)
     window.show()
     window.start()
     exit_code = application.exec()

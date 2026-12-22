@@ -1,4 +1,4 @@
-"""``python -m wave_dojo PROJECT``: the minimal viewer (``wave_dojo.gui.main``)."""
+"""``python -m wave_dojo [PROJECT]``: the editor (``wave_dojo.gui.main``)."""
 
 import sys
 

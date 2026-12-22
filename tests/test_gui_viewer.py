@@ -1,9 +1,8 @@
-"""The minimal viewer (WP1.10): drawing, view geometry, the command line, and the acceptance
-criteria measured on the real window.
+"""The Field view and Intensity view: drawing, view geometry and linked zoom, the command line,
+and the acceptance criteria of playback measured on the real window (WP1.10, WP2.2).
 
-Qt runs on its offscreen platform, so no window appears. The views need no GPU. The acceptance
-scenario needs the worker thread to own Taichi, so it runs in a fresh process
-(``gui_scenarios.py``).
+Qt runs on its offscreen platform, so no window appears. The views need no GPU. What needs the
+worker thread, which must own Taichi, runs in a fresh process (``gui_scenarios.py``).
 """
 
 import json
@@ -22,7 +21,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from wave_dojo.app import fixed_value_range  # noqa: E402
 from wave_dojo.gui.main import main  # noqa: E402
-from wave_dojo.gui.views import MICROMETRE, WaveView  # noqa: E402
+from wave_dojo.gui.views import MICROMETRE, LinkedViews, WaveView  # noqa: E402
 from wave_dojo.model import FieldColormap  # noqa: E402
 from wave_dojo.model.project_json import load_project  # noqa: E402
 from wave_dojo.solver import Quantity  # noqa: E402
@@ -86,45 +85,45 @@ def test_the_view_request_covers_the_view_on_screen_in_device_pixels(view):
     assert request.quantity is Quantity.FIELD and request.value_range == (-1.0, 1.0)
 
 
-def test_the_viewer_honours_the_gain_of_the_project_file(application):
-    from wave_dojo.gui.viewer import ViewerWindow
+@pytest.fixture
+def linked_views(application):
+    """Shows an example Project at a fixed size. Call it with the example's file name."""
+    shown = []
 
+    def show(name):
+        views = LinkedViews(load_project(ROOT / "examples" / name))
+        views.resize(900, 1000)
+        views.show()
+        application.processEvents()
+        shown.append(views)
+        return views
+
+    yield show
+    for views in shown:
+        views.close()
+
+
+def test_the_views_honour_the_gain_of_the_project_file(linked_views):
     project = load_project(ROOT / "examples/double_slit.json")
-    window = ViewerWindow(project, worker=None, title="double_slit.json")  # no worker: no start
-    try:
-        assert window.gain == 4.0
-        window.show()
-        application.processEvents()
-        request = window.frame_request(0)
-        field, intensity = request.views
-        assert field.value_range == fixed_value_range(project, Quantity.FIELD, 4.0)
-        assert intensity.value_range == fixed_value_range(project, Quantity.INTENSITY, 4.0)
-    finally:
-        window.close()
+    assert project.display.gain == 4.0
+    field, intensity = linked_views("double_slit.json").frame_request(0).views
+    assert field.value_range == fixed_value_range(project, Quantity.FIELD, 4.0)
+    assert intensity.value_range == fixed_value_range(project, Quantity.INTENSITY, 4.0)
 
 
-def test_zooming_one_view_gives_the_other_the_same_centre_and_scale(application):
-    from wave_dojo.gui.viewer import ViewerWindow
-
-    project = load_project(ROOT / "examples/prism.json")
-    window = ViewerWindow(project, worker=None, title="prism.json")
-    try:
-        window.resize(900, 1000)
-        window.show()
-        application.processEvents()
-        window.field_view.show_area((10.0, 20.0), 0.02)  # [µm], [µm per pixel]
-        application.processEvents()
-        for view in window.views:
-            assert view.centre() == pytest.approx((10.0, 20.0), abs=1e-6)
-            assert view.scale() == pytest.approx(0.02, rel=1e-6)
-        window.intensity_view.view_box.scaleBy((0.5, 0.5))  # zoom in on the other view
-        application.processEvents()
-        zoomed = window.intensity_view.scale()  # [µm per pixel]
-        assert zoomed < 0.015
-        assert window.field_view.scale() == pytest.approx(zoomed, rel=1e-6)
-        assert window.field_view.centre() == pytest.approx(window.intensity_view.centre())
-    finally:
-        window.close()
+def test_zooming_one_view_gives_the_other_the_same_centre_and_scale(linked_views, application):
+    linked = linked_views("prism.json")
+    linked.field_view.show_area((10.0, 20.0), 0.02)  # [µm], [µm per pixel]
+    application.processEvents()
+    for view in linked.views:
+        assert view.centre() == pytest.approx((10.0, 20.0), abs=1e-6)
+        assert view.scale() == pytest.approx(0.02, rel=1e-6)
+    linked.intensity_view.view_box.scaleBy((0.5, 0.5))  # zoom in on the other view
+    application.processEvents()
+    zoomed = linked.intensity_view.scale()  # [µm per pixel]
+    assert zoomed < 0.015
+    assert linked.field_view.scale() == pytest.approx(zoomed, rel=1e-6)
+    assert linked.field_view.centre() == pytest.approx(linked.intensity_view.centre())
 
 
 def test_the_command_line_reports_a_missing_file(capsys):
@@ -132,19 +131,49 @@ def test_the_command_line_reports_a_missing_file(capsys):
     assert "cannot open" in capsys.readouterr().err
 
 
-@pytest.mark.performance
-def test_the_viewer_plays_at_60_frames_per_second_scrubs_within_half_a_second_and_never_freezes():
-    """WP1.10 acceptance on the plano-convex Lens example (1024² visible), offscreen."""
+def run_scenario(*arguments):
+    """Run gui_scenarios.py offscreen and return its report."""
     completed = subprocess.run(
-        [sys.executable, str(SCENARIOS), "--offscreen", "--play-seconds", "3"],
+        [sys.executable, str(SCENARIOS), "--offscreen", *arguments],
         capture_output=True,
         text=True,
         timeout=600,
     )
     assert completed.returncode == 0, completed.stderr
+    # Qt prints exceptions raised in slots and carries on: none may occur
+    assert "Traceback" not in completed.stderr, completed.stderr
+    assert "CUDA_ERROR" not in completed.stderr
     report = json.loads(completed.stdout.strip().splitlines()[-1])
     assert report["status"] == "ok", report
     print(json.dumps(report, indent=1))
+    return report
+
+
+def test_the_application_starts_without_a_file_and_opens_and_plays_every_example():
+    """The command line as the user runs it, up to the normal exit."""
+    report = run_scenario("--application")
+    assert report["starts_with"] == ["Untitled", 0]  # its name and number of Sources
+    names = {path.name for path in (ROOT / "examples").glob("*.json")}
+    assert set(report["examples"]) == names and len(names) == 5
+    for name, example in report["examples"].items():
+        assert example["steps_played"] > 0, name
+        for click in example["clicks"]:
+            assert abs(click["clock_step"] - click["expected_step"]) <= 1, (name, click)
+            assert click["state_kept"], (name, click)
+            if not click["playing"]:
+                assert click["frame_step"] == click["clock_step"], (name, click)
+            else:  # the first new Frame shows the clicked moment, or just after it
+                assert 0 <= click["frame_step"] - click["clock_step"] <= click["steps_since"] + 1
+    assert report["exit_code"] == 0
+    assert report["recovery_files"] == [] and len(report["recent_files"]) == 5
+
+
+@pytest.mark.performance
+@pytest.mark.parametrize("example", ["plano_convex_lens.json", "plano_convex_lens_2048.json"])
+def test_playback_at_60_frames_per_second_scrubs_within_half_a_second_and_no_freezes(example):
+    """WP1.10 acceptance on the plano-convex Lens, 1024² and 2048² visible cells, offscreen."""
+    project = str(ROOT / "examples" / example)
+    report = run_scenario("--project", project, "--play-seconds", "3")
     # 60 Frames per second; the timer ticks at 62.5 Hz
     assert report["frame_rate"] >= 57.0
     assert report["playback_speed"] == pytest.approx(report["set_speed"], rel=0.03)
@@ -154,6 +183,3 @@ def test_the_viewer_plays_at_60_frames_per_second_scrubs_within_half_a_second_an
     # never freezes: the event loop's longest stall stays a hiccup (kernel compilation, about
     # 0.12 s, holds the GIL once per grid shape; WP1.10 notes)
     assert report["precompute_longest_stall"] < 0.25
-    assert "CUDA_ERROR" not in completed.stderr
-    # Qt prints exceptions raised in slots and carries on: none may occur
-    assert "Traceback" not in completed.stderr, completed.stderr

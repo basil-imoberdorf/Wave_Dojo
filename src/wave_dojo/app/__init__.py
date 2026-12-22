@@ -17,6 +17,8 @@ when they start.
   and the Frames the worker computes for the views (``playback``).
 - ``colormap_table``: the RGBA lookup tables of the colormaps (``colormaps``).
 - ``Document``: the open Project with its undo history, selection and saved state (``document``).
+- ``ProjectFiles``: the file the open Project belongs to, the recent files and the recovery copy
+  (``project_files``, ``user_settings``, ``recovery``).
 - ``NodePath``, ``Edit`` and the edit operations: functions from a Project to a changed one
   (``edits``).
 - ``new_project`` and ``builder_node``: an empty Project, and what a Builder item adds
@@ -102,12 +104,15 @@ from wave_dojo.app.playback import (
     render_frame,
     steps_per_period,
 )
+from wave_dojo.app.project_files import ProjectFiles
+from wave_dojo.app.recovery import Leftover, RecoveryCopy
 from wave_dojo.app.simulation import (
     PrecomputeResult,
     Simulation,
     SimulationInputs,
     simulation_inputs,
 )
+from wave_dojo.app.user_settings import UserSettings, default_user_folder
 from wave_dojo.app.worker import PrecomputeJob, SimulationWorker
 
 __all__ = [
@@ -129,6 +134,7 @@ __all__ = [
     "Frame",
     "FramePipeline",
     "FrameRequest",
+    "Leftover",
     "MachineCalibration",
     "NodeGroup",
     "NodePath",
@@ -136,9 +142,12 @@ __all__ = [
     "PrecomputeEstimate",
     "PrecomputeJob",
     "PrecomputeResult",
+    "ProjectFiles",
+    "RecoveryCopy",
     "Simulation",
     "SimulationInputs",
     "SimulationWorker",
+    "UserSettings",
     "ViewRequest",
     "absorption_length_from_damping",
     "add_node",
@@ -153,6 +162,7 @@ __all__ = [
     "default_absorber",
     "default_calibration_path",
     "default_glass",
+    "default_user_folder",
     "delete_node",
     "display_name",
     "duplicate_node",

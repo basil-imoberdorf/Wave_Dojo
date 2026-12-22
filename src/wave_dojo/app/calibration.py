@@ -22,10 +22,8 @@ another machine, backend or ``CALIBRATION_VERSION`` is ignored.
 """
 
 import json
-import os
 import platform
 import statistics
-import sys
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
@@ -34,6 +32,7 @@ from pathlib import Path
 import numpy as np
 
 from wave_dojo.app.checkpoints import CHECKPOINT_BYTES_PER_CELL
+from wave_dojo.app.user_settings import default_user_folder
 
 CALIBRATION_VERSION = 6  # [-] bump when the measurement or the solver changes in speed
 CALIBRATION_GRID_CELLS = 2048  # [-] padded edge of the calibration grid (SPEC §8 target size)
@@ -93,12 +92,8 @@ def current_machine() -> str:
 
 
 def default_calibration_path() -> Path:
-    """Where the calibration is cached: the user's local cache folder."""
-    if sys.platform == "win32" and os.environ.get("LOCALAPPDATA"):
-        folder = Path(os.environ["LOCALAPPDATA"]) / "WaveDojo"
-    else:
-        folder = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "wave-dojo"
-    return folder / "machine_calibration.json"
+    """Where the calibration is cached: the user's local application folder."""
+    return default_user_folder() / "machine_calibration.json"
 
 
 def load_calibration(path: Path, backend: str) -> MachineCalibration | None:

@@ -235,18 +235,19 @@ File encoding:
 
 The milestone that brings each part is in `docs/PLAN.md`.
 
-Dark theme throughout: the window background, panels, menus, dialogs and controls, not only the plots. (The M1 viewer darkens only the plots.)
+Dark theme throughout: the window background, panels, menus, dialogs and controls, not only the plots. The system's own light or dark setting makes no difference.
 
 **Menu bar.**
-- **File:** New, Open, Open Recent (the last 8 files), Save, Save As, Quit. New, Open and Quit first ask "Save changes?" when the Scene or the Simulation settings differ from the saved file. Starting the application without a file opens a new Project.
+- **File:** New, Open, Open Recent (the last 8 files opened or saved), Save, Save As, Quit. New, Open and Quit first ask "Save changes?" when the Scene or the Simulation settings differ from the saved file. Starting the application without a file opens a new Project.
 - **Edit:** Undo, Redo, Duplicate, Delete.
 - **View:** show or hide each panel and view, fit the Scene, show or hide the Scene overlays, fullscreen (F11).
-- **Recovery copy:** after every edit the Project is also written to the user's local application folder. A normal exit removes the copy. If one is left over from a crash, the next start offers to open it. (A crash in the GPU driver ends the whole process.)
+- **Recovery copy:** after every edit the Project is also written to the user's local application folder. A normal exit removes the copy, and so does saving or undoing back to the saved state, as there is nothing to recover then. If one is left over from a crash, the next start offers to open it, to delete it, or to ask again next time. (A crash in the GPU driver ends the whole process.) An opened copy has unsaved changes, and Save writes to the file it came from. Every running copy of the application has its own recovery copy, and only those whose process has ended are offered.
 
 **Layout.** Three sections: the Project tree above the Properties panel on the left, the views and the transport in the middle, the Builder on the right.
 - The Project tree, the Properties panel and the Builder are Qt dock widgets. Every border between them, and between the two views, can be dragged. Each can be closed on its own and moved between left and right, but not floated as a separate window. The others take over the space of a closed one, and the View menu brings it back.
 - When the left and right sections are both closed, the middle section fills the window.
-- The layout is remembered per computer, not in the Project file. Which views are visible is part of the Project (§5).
+- By default the left section is 400 px wide and the right one 280 px, which leaves plots about 1800 px wide on a fullscreen 2560 × 1440 screen.
+- The layout is remembered per computer, not in the Project file: the panels, the split between the views, and the window's size and state (maximized, fullscreen). The first start is maximized. Which views are visible is part of the Project (§5).
 
 **Left section.**
 - **Project tree.** The root is the Project. Its fixed children are Scene, Simulation and Display. The groups Sources, Optical Elements (including Optical Axes and their attached elements) and Probes appear once they have entries. Entries can be renamed, duplicated, deleted, and moved up or down (context menu, Ctrl+Up/Down), which decides who wins in an overlap (§3.2).
@@ -258,7 +259,7 @@ Dark theme throughout: the window background, panels, menus, dialogs and control
 **Middle section.**
 - **Views.** The Field view is on top and the Intensity view below. Each has a header strip with its title, display controls, colour bar and close button (×). When one is closed the other fills the space. The last visible view can't be closed.
 - **Probe strip** below the views. For each Probe it shows u and intensity along its line at the current moment, coloured to match the Probe drawn in the views.
-- **Transport:** play/pause, restart from the beginning, a time slider in Periods (fs in brackets), and a speed control. **Clicking anywhere on the time slider jumps straight to that moment**, while playing or paused: playing continues from there, paused stays paused. Dragging the handle scrubs. (The M1 viewer's slider only moves by a page step on a click, Qt's default.)
+- **Transport:** play/pause, restart from the beginning, a time slider in Periods (fs in brackets), and a speed control. **Clicking anywhere on the time slider jumps straight to that moment**, while playing or paused: playing continues from there, paused stays paused. Dragging scrubs, and holds playback until the release. At the very end there is nothing left to play, so it stays there.
 - **Display controls** for each view: colormap dropdown, Gain, scale mode, and the toggle that links the two views.
   - Field view: wildfire (default), Red-Black-Blue, Red-White-Blue. In the last two, crests are red and troughs blue. The wildfire anchors come from slanCM and are already sampled in `reference/wave_taichi.py`. The original slanCM data is in `C:\Users\basil\Documents\MATLAB\Colormaps\slanCM`.
   - Intensity view: magma (default), jet, viridis, inferno, plasma. Magma is the default because its brightness rises evenly; jet's uneven brightness bands can create fringes that aren't in the data.
@@ -266,7 +267,7 @@ Dark theme throughout: the window background, panels, menus, dialogs and control
 - **Auto scale** sets the range from each Frame's own maximum over the part of the Scene shown in that view: ±max|u| / Gain and [0, max I / Gain²]. Where everything shown is 0, it falls back to the fixed scale. It hides that a wave fades, so it is not the default.
 - **Linked Gain and scale mode.** By default both views share one Gain and one scale mode. The toggle unlinks them, and each view then has its own. Under auto scale each view always uses its own maximum.
 - **Colour bar:** a small horizontal bar in each view's header with the range now shown, in units of A_max (Field view) and A_max² (Intensity view).
-- **Zoom** with the mouse wheel, centred on the cursor. The two views are linked: zooming or panning one does the same to the other.
+- **Zoom** with the mouse wheel, centred on the cursor. The two views are linked: zooming or panning one does the same to the other. When a view changes size, it keeps its centre and zoom, or keeps the whole Scene fitted if the user hasn't zoomed or panned since the last *Fit Scene*.
 
 **Right section: the Builder**, with three groups whose items are dragged onto a view:
 1. **Optical Elements:** Lens presets (biconvex, plano-convex, biconcave, plano-concave, meniscus), Curved Mirror (concave, convex), and Basic Shapes (rectangle, circle, ellipse, polygon), plus an Optical Axis.
