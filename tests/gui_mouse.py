@@ -1,5 +1,7 @@
-"""A Scene to click in, and a simulated mouse for the views of the editor window (test_gui_overlays,
-test_gui_node_dragging, test_gui_builder). Every event stays inside Qt: the real cursor never moves.
+"""A Scene to click in, a simulated mouse for the views of the editor window (test_gui_overlays,
+test_gui_node_dragging, test_gui_builder), and ``Hands``, which work in the Project tree and the
+Properties panel (test_gui_properties, test_gui_scenario). Every event stays inside Qt: the real
+cursor never moves.
 """
 
 import numpy as np
@@ -15,8 +17,9 @@ from wave_dojo.app import (
     add_node,
     builder_node,
     new_project,
+    node_at,
 )
-from wave_dojo.gui.scene_plot import MICROMETRE
+from wave_dojo.app.number_text import MICROMETRE
 from wave_dojo.model import BasicShape, Circle, CustomIndexMaterial, Pose
 
 LENS_PATH = NodePath(NodeGroup.OPTICAL_ELEMENTS, 0)
@@ -138,3 +141,66 @@ def pixels(view) -> np.ndarray:
     image = view.plot_widget.grab().toImage().convertToFormat(QImage.Format.Format_RGBA8888)
     data = np.frombuffer(image.constBits(), dtype=np.uint8)
     return data.reshape(image.height(), image.bytesPerLine() // 4, 4)[:, : image.width(), :3].copy()
+
+
+class Hands:
+    """A user at the window: selects in the tree, clicks into fields and types."""
+
+    def __init__(self, window, dialogs):
+        self.window = window
+        self.dialogs = dialogs
+        self.document = window.document
+        self.panel = window.properties
+        self.tree = window.tree
+
+    @property
+    def project(self):
+        return self.document.project
+
+    @property
+    def node(self):
+        return node_at(self.project, self.document.selection)
+
+    @property
+    def edits(self):
+        """How many Edits can be undone."""
+        return self.document._position
+
+    def click_node(self, path):
+        item = self.tree.item_at(path)
+        self.tree.scrollToItem(item)
+        QTest.mouseClick(
+            self.tree.viewport(),
+            Qt.MouseButton.LeftButton,
+            pos=self.tree.visualItemRect(item).center(),
+        )
+        settle()
+
+    def line(self, *path):
+        return next(line for line in self.panel._lines if line.widget_for(path) is not None)
+
+    def widget(self, *path):
+        return self.line(*path).widget_for(path)
+
+    def click(self, widget):
+        self.panel.scroll_area.ensureWidgetVisible(widget)
+        settle()
+        QTest.mouseClick(widget, Qt.MouseButton.LeftButton)
+        settle()
+
+    def begin(self, text, *path):
+        """Type into a field without finishing."""
+        field = self.widget(*path)
+        self.click(field)
+        field.selectAll()
+        QTest.keyClicks(field, text)
+        return field
+
+    def press(self, key, modifiers=Qt.KeyboardModifier.NoModifier):
+        """Press a key wherever the keyboard is."""
+        QTest.keyClick(QApplication.focusWidget() or self.window, key, modifiers)
+        settle()
+
+    def type(self, text, *path, key=Qt.Key.Key_Return):
+        self.begin(text, *path)
+        self.press(key)

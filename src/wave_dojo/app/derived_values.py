@@ -25,14 +25,17 @@ from wave_dojo.app.estimates import (
     maximum_refractive_index,
     resolution_warning,
 )
-from wave_dojo.app.number_text import format_duration, format_memory, short_text
+from wave_dojo.app.number_text import (
+    FEMTOSECOND,
+    MICROMETRE,
+    format_duration,
+    format_memory,
+    short_text,
+)
 from wave_dojo.app.project_tree import placed_element_paths, tree_names
 from wave_dojo.model import MaterialKind, OpticalAxis, Project, Scene, period
 from wave_dojo.raster import Overlap, grid_layout
 from wave_dojo.solver.scheme import intensity_time_constant
-
-MICROMETRE = 1e-6  # [m]
-FEMTOSECOND = 1e-15  # [s]
 
 
 @dataclass(frozen=True, kw_only=True)

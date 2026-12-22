@@ -44,9 +44,10 @@ from wave_dojo.app import (
     scale_unit,
     value_range_of,
 )
+from wave_dojo.app.number_text import MICROMETRE
 from wave_dojo.gui.node_dragging import NodeDragging
 from wave_dojo.gui.overlays import SceneOverlays
-from wave_dojo.gui.scene_plot import MICROMETRE, ScenePlot
+from wave_dojo.gui.scene_plot import ScenePlot
 from wave_dojo.gui.view_header import ViewHeader
 from wave_dojo.model import DisplaySettings, Project
 from wave_dojo.solver import Quantity

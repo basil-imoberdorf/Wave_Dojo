@@ -40,10 +40,11 @@ from wave_dojo.app import (  # noqa: E402
     node_at,
     replace_node,
 )
+from wave_dojo.app.number_text import MICROMETRE  # noqa: E402
 from wave_dojo.gui.dialogs import SaveChoice  # noqa: E402
 from wave_dojo.gui.editor_window import EditorWindow  # noqa: E402
 from wave_dojo.gui.overlays import SINGLE_LINE_WIDTH  # noqa: E402
-from wave_dojo.gui.scene_plot import BACKGROUND, MICROMETRE  # noqa: E402
+from wave_dojo.gui.scene_plot import BACKGROUND  # noqa: E402
 from wave_dojo.model import Pose  # noqa: E402
 
 

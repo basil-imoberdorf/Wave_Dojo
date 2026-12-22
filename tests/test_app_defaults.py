@@ -54,7 +54,7 @@ def test_new_project_for_a_plot_1800_pixels_wide():
     assert (layout.visible_cells_x, layout.visible_cells_y) == (1800, 600)
     assert scene.edges == Edges.uniform(EdgeKind.ABSORBING)
     assert scene.optical_elements == scene.sources == scene.probes == ()
-    assert project.simulation.duration == pytest.approx(270 * period(WAVELENGTH), rel=1e-14)
+    assert project.simulation.duration == pytest.approx(270 * period(WAVELENGTH), rel=1e-14, abs=0)
     assert project.display.playback_speed == 10.0
 
 

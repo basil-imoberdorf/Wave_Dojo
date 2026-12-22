@@ -53,10 +53,10 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QApplication
 
 from wave_dojo.app import Grip
+from wave_dojo.app.number_text import MICROMETRE
 from wave_dojo.gui.node_dragging import NodeDragging
 from wave_dojo.gui.overlays import OverlayImage, SceneOverlays, Viewport
 
-MICROMETRE = 1e-6  # [m]
 BACKGROUND = "#262626"  # around the Scene, distinct from wildfire's black at u = 0
 DRAG_DISTANCE = 5  # [px] the mouse moves this far before a click becomes a drag
 HINT_TEXT = QColor(235, 235, 235)

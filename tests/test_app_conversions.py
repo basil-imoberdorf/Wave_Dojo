@@ -171,7 +171,9 @@ def test_periods_of_a_source_have_the_right_dimensions():
     """Scaling wavelength and time by s keeps the Periods [1]; the time [s] scales with λ [m]."""
     assert periods_of(5e-15, WAVELENGTH) == pytest.approx(5e-15 * SPEED_OF_LIGHT / WAVELENGTH)
     assert periods_of(5e-9, WAVELENGTH * 1e6) == pytest.approx(periods_of(5e-15, WAVELENGTH))
-    assert time_at_wavelength(5e-15, WAVELENGTH, 2 * WAVELENGTH) == pytest.approx(1e-14)
+    assert time_at_wavelength(5e-15, WAVELENGTH, 2 * WAVELENGTH) == pytest.approx(
+        1e-14, rel=1e-12, abs=0
+    )
     assert time_at_wavelength(5e-15, WAVELENGTH, WAVELENGTH) == 5e-15
 
 

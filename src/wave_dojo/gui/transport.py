@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from wave_dojo.app.number_text import FEMTOSECOND
 from wave_dojo.gui.text_fields import GuardedLineEdit
 from wave_dojo.model import DisplaySettings, Project
 from wave_dojo.model.project import MAXIMUM_PLAYBACK_SPEED, MINIMUM_PLAYBACK_SPEED
@@ -25,7 +26,6 @@ from wave_dojo.model.sources import period
 from wave_dojo.solver.scheme import stable_time_step
 
 SPEED_STEP = 0.25  # [Periods/s] spin box increment
-FEMTOSECOND = 1e-15  # [s]
 MINIMUM_SLIDER_WIDTH = 120  # [px]
 
 

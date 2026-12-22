@@ -18,7 +18,13 @@ from wave_dojo.app import (
     PrecomputeRun,
     steps_per_period,
 )
-from wave_dojo.app.number_text import GIBIBYTE, format_duration, short_text
+from wave_dojo.app.number_text import (
+    FEMTOSECOND,
+    GIBIBYTE,
+    MEBIBYTE,
+    format_duration,
+    short_text,
+)
 from wave_dojo.gui.view_header import ToggleButton
 from wave_dojo.solver import stable_time_step
 
@@ -26,8 +32,6 @@ PROGRESS_BAR_WIDTH = 220  # [px]
 SPACING = 6  # [px]
 # the Precompute button while everything waits for it, unlike the blue of a switched-on toggle
 ATTENTION = QColor(184, 112, 0)
-MEBIBYTE = 2**20  # [byte]
-FEMTOSECOND = 1e-15  # [s]
 
 
 def _format_memory(size: int, up: bool) -> str:

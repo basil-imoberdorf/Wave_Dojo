@@ -53,10 +53,10 @@ def uniform_medium(shape=(8, 6), coefficient=1.0, damping=0.0, **overrides) -> M
 
 def test_time_step_is_95_percent_of_the_vacuum_stability_limit():
     expected = 0.95 * math.sqrt(3 / 8) * CELL_SIZE / SPEED_OF_LIGHT  # [s] SPEC §3.3
-    assert stable_time_step(CELL_SIZE) == pytest.approx(expected, rel=1e-15)
+    assert stable_time_step(CELL_SIZE) == pytest.approx(expected, rel=1e-15, abs=0)
     assert COURANT_NUMBER == pytest.approx(SPEED_OF_LIGHT * expected / CELL_SIZE, rel=1e-15)
     assert COURANT_SQUARED == pytest.approx((SPEED_OF_LIGHT * expected / CELL_SIZE) ** 2)
-    assert uniform_medium().time_step == pytest.approx(expected, rel=1e-15)
+    assert uniform_medium().time_step == pytest.approx(expected, rel=1e-15, abs=0)
 
 
 def test_the_stability_limit_is_the_largest_eigenvalue_of_the_laplacian():
@@ -106,7 +106,7 @@ def test_the_laplacian_is_fourth_order_accurate():
 
 def test_intensity_time_constant_is_two_periods():
     assert intensity_time_constant(DESIGN_WAVELENGTH) == pytest.approx(
-        2 * DESIGN_WAVELENGTH / SPEED_OF_LIGHT
+        2 * DESIGN_WAVELENGTH / SPEED_OF_LIGHT, rel=1e-12, abs=0
     )
 
 
@@ -204,7 +204,9 @@ def test_medium_from_rasterized_scene_places_the_origin_outside_the_sponge_layer
     assert medium.origin == pytest.approx((-sponge_cells * CELL_SIZE, -sponge_cells * CELL_SIZE))
     assert medium.shape == rasterized.layout.padded_shape
     np.testing.assert_array_equal(medium.reflective_mask, rasterized.reflective_mask)
-    assert medium.intensity_time_constant == pytest.approx(intensity_time_constant(1e-6))
+    assert medium.intensity_time_constant == pytest.approx(
+        intensity_time_constant(1e-6), rel=1e-12, abs=0
+    )
 
 
 # ============================================

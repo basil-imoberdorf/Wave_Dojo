@@ -1,4 +1,5 @@
-"""Numbers as text: what the user types into a field, and how numbers are shown (SPEC §6).
+"""Numbers as text: what the user types into a field, and how numbers are shown (SPEC §6), and the
+units that the interface shows them in.
 
 Typed numbers are read as ``Decimal``, so that a change of unit (12.3 µm → 1.23e-05 m) can be exact
 before the one rounding to a float. Reading is independent of the computer's language settings:
@@ -15,6 +16,9 @@ from decimal import Decimal
 
 SHOWN_DIGITS = 10  # [-] significant digits of a value in a field: enough to hide float noise only
 MINUS = "\N{MINUS SIGN}"
+MICROMETRE = 1e-6  # [m]
+FEMTOSECOND = 1e-15  # [s]
+MEBIBYTE = 2**20  # [byte]
 GIBIBYTE = 2**30  # [byte]
 
 _GROUP_SEPARATORS = " '\N{RIGHT SINGLE QUOTATION MARK}\N{NO-BREAK SPACE}\N{NARROW NO-BREAK SPACE}"
@@ -84,5 +88,5 @@ def format_duration(duration: float) -> str:
 def format_memory(size: int) -> str:
     """A memory size [byte]: "256 MiB", "3.4 GiB"."""
     if size < GIBIBYTE:
-        return f"{size / 2**20:.0f} MiB"
+        return f"{size / MEBIBYTE:.0f} MiB"
     return f"{size / GIBIBYTE:,.1f} GiB"

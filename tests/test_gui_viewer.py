@@ -21,10 +21,11 @@ from PySide6.QtCore import QPointF, QRectF  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from wave_dojo.app import value_range_of  # noqa: E402
+from wave_dojo.app.number_text import MICROMETRE  # noqa: E402
 from wave_dojo.gui.main import main  # noqa: E402
 from wave_dojo.gui.node_dragging import NodeDragging  # noqa: E402
 from wave_dojo.gui.overlays import SceneOverlays  # noqa: E402
-from wave_dojo.gui.views import MICROMETRE, LinkedViews, WaveView  # noqa: E402
+from wave_dojo.gui.views import LinkedViews, WaveView  # noqa: E402
 from wave_dojo.model import (  # noqa: E402
     FieldColormap,
     Project,

@@ -13,7 +13,7 @@ rasterizing or touching the GPU.
   of every step + Checkpoints × time to save one, from the ``MachineCalibration``. A step costs
   the cells of its active region (``active_cells_per_step``), which is known in advance for a run
   from rest, at the measured throughput with or without an absorbing Material
-  (``has_absorbing_material``). Kernel compilation (about 1 s when the grid shape changes) is not
+  (``has_absorbing_material``). Kernel compilation, 1 to 3 s when the grid shape changes, is not
   included.
 - **Longest seek:** loading a Checkpoint plus the longest recompute from it. SPEC §4.1 warns
   above 0.5 s.
@@ -31,6 +31,7 @@ import numpy as np
 
 from wave_dojo.app.calibration import MachineCalibration
 from wave_dojo.app.checkpoints import CheckpointPlan, plan_checkpoints
+from wave_dojo.app.number_text import GIBIBYTE
 from wave_dojo.model import (
     EdgeKind,
     MaterialKind,
@@ -337,8 +338,8 @@ def estimate_precompute(
     ]
     if plan.memory > RAM_WARNING_SHARE * total_memory:
         warnings.append(
-            f"The Checkpoints would take {plan.memory / 2**30:.1f} GiB of "
-            f"{total_memory / 2**30:.1f} GiB system RAM. Lower the Checkpoint budget."
+            f"The Checkpoints would take {plan.memory / GIBIBYTE:.1f} GiB of "
+            f"{total_memory / GIBIBYTE:.1f} GiB system RAM. Lower the Checkpoint budget."
         )
 
     precompute_time = None

@@ -55,7 +55,7 @@ from wave_dojo.app.defaults import (
     default_absorber,
 )
 from wave_dojo.app.estimates import checkpoint_budget
-from wave_dojo.app.number_text import GIBIBYTE, short_text
+from wave_dojo.app.number_text import FEMTOSECOND, GIBIBYTE, short_text
 from wave_dojo.model import (
     MATERIAL_LIBRARY_NAMES,
     SPEED_OF_LIGHT,
@@ -95,7 +95,6 @@ from wave_dojo.model import (
 )
 from wave_dojo.model.common import positive
 
-FEMTOSECOND = 1e-15  # [s]
 CELLS_PER_WAVELENGTH = "cells_per_wavelength"  # the attribute that stands for Scene.cell_size
 
 type Path = tuple[str | int, ...]  # from a node to a value inside it: ("pose", "x")
@@ -189,6 +188,13 @@ TERAHERTZ = Unit(
 )
 
 
+def _absorption_length(convert: Callable[[Decimal, float], float]) -> Callable[..., float]:
+    """A conversion to a length [m] made one to the damping [1/s] with that absorption length."""
+    return lambda number, wavelength: damping_from_absorption_length(
+        convert(number, wavelength), wavelength
+    )
+
+
 def _positive_length(convert: Callable[[Decimal, float], float]) -> Callable[..., float]:
     """A conversion to a length [m] that refuses what isn't greater than 0."""
     return lambda number, wavelength: _checked(convert(number, wavelength))
@@ -211,14 +217,8 @@ ABSORPTION_LENGTH = Unit(
     to_shown=lambda damping, wavelength: _in_micrometres(
         absorption_length_from_damping(damping, wavelength)
     ),
-    to_model=lambda number, wavelength: damping_from_absorption_length(
-        float(number.scaleb(-6)), wavelength
-    ),
-    others={
-        "nm": lambda number, wavelength: damping_from_absorption_length(
-            float(number.scaleb(-9)), wavelength
-        )
-    },
+    to_model=_absorption_length(MICROMETRES.to_model),
+    others={symbol: _absorption_length(convert) for symbol, convert in MICROMETRES.others.items()},
 )
 
 

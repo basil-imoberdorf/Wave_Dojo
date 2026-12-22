@@ -304,7 +304,7 @@ def test_after_an_edit_the_views_show_the_same_moment_again(
         window.player.pause()
     settle(application)
     before = shown_time(window)  # [s]
-    assert before == pytest.approx(100 * wave_period, rel=1e-3)
+    assert before == pytest.approx(100 * wave_period, rel=1e-3, abs=0)
 
     if cells_per_wavelength == 10:
         move_source(window)

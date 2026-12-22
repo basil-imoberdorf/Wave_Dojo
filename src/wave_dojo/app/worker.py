@@ -2,7 +2,7 @@
 
 Taichi is bound to the thread that initialized it (``taichi_solver`` docstring). The worker
 thread therefore initializes Taichi itself and then runs every job: Precomputes, seeks, Probe
-samples and, from WP1.10, rendering. Callers on other threads (the GUI) submit jobs and get a
+samples and rendering. Callers on other threads (the GUI) submit jobs and get a
 ``concurrent.futures.Future`` back, so they never block. Jobs run one at a time, in the order
 they were submitted.
 
@@ -17,11 +17,11 @@ they were submitted.
 - ``close()`` cancels, frees the solver and shuts Taichi down on the worker thread. It is also
   registered to run at interpreter exit.
 
-**The GIL.** Taichi holds the GIL during its calls: about 0.4 s for ``ti.init``, 25–60 ms per
-compilation, about 35 ms per Checkpoint saved or loaded at 2048², and the wait in each
-synchronize. Other threads stall for that long (WP1.8 notes). Importing Numba and loading the
-rasterizer's kernel holds it too (about 0.5 s, or about 4 s when the kernel must be compiled),
-so the worker does that when it starts, together with ``ti.init`` (WP1.11).
+**The GIL.** Taichi holds the GIL during its calls: about 0.4 s for ``ti.init``, about 0.1 s per
+compiled kernel (up to 0.4 s, ``taichi_solver``), about 35 ms per Checkpoint saved or loaded at
+2048², and the wait in each synchronize. Other threads stall for that long (WP1.8 notes). Importing
+Numba and loading the rasterizer's kernel holds it too (about 0.5 s, or about 4 s when the kernel
+must be compiled), so the worker does that when it starts, together with ``ti.init`` (WP1.11).
 """
 
 import atexit
@@ -64,10 +64,6 @@ class PrecomputeJob:
     def cancel(self) -> None:
         """Ask the Precompute to stop. It stops after the current chunk of steps."""
         self._cancel_event.set()
-
-    @property
-    def cancel_requested(self) -> bool:
-        return self._cancel_event.is_set()
 
     def done(self) -> bool:
         return self.future.done()
@@ -228,11 +224,6 @@ class SimulationWorker:
     def seek(self, step_number: int) -> "Future[None]":
         """Bring the solver to a step of the current Precompute (``Simulation.seek``)."""
         return self.submit(Simulation.seek, step_number)
-
-    def estimate(self, project: Project) -> Future:
-        """The ``PrecomputeEstimate`` of a Project with this machine's calibration (it waits for
-        the jobs before it, so the calibration is the one the next Precompute uses)."""
-        return self.submit(Simulation.estimate, project)
 
     def calibrate(self, force: bool = True) -> "Future[MachineCalibration]":
         """Measure this machine's speeds (about 7 s) and cache them. force=False only measures

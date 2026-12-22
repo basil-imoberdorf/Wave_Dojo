@@ -8,8 +8,8 @@ to the worker, which runs ``render_frame`` with the Simulation.
 ``start step + speed × steps per Period × elapsed seconds``, so the playback speed holds exactly
 whatever the Frame rate. At 60 Frames per second this advances speed × steps per Period / 60
 steps per Frame on average, as SPEC §4.1 states. A fixed whole number of steps per Frame
-would drift: at the default speed with 29.8 steps per Period it rounds 2.48 to 2, which plays
-19% slow, and at 0.25 Periods per second it rounds to 0, which never moves.
+would drift: at 5 Periods per second and 10 cells per wavelength (17.2 steps per Period) it rounds
+1.43 to 1, which plays 30% slow, and at 0.25 Periods per second it rounds to 0, which never moves.
 
 **Frames are coalesced, never queued.** At most one ``FrameRequest`` is with the worker at a
 time. Requests that arrive meanwhile replace each other, and only the newest is sent when the
@@ -30,7 +30,6 @@ from wave_dojo.solver.rendering import RenderedImage, ValueRange, ViewRectangle
 from wave_dojo.solver.scheme import stable_time_step
 
 TARGET_FRAME_RATE = 60.0  # [Frames/s] (SPEC §4.1)
-FRAME_INTERVAL = 1.0 / TARGET_FRAME_RATE  # [s]
 
 
 # ============================================
@@ -144,10 +143,6 @@ class PlaybackClock:
         self._reanchor()
         self._playing = False
 
-    def restart(self) -> None:
-        """Back to step 0, keeping play or pause."""
-        self.seek(0)
-
     def seek(self, step_number: int) -> None:
         """Jump to a step [-] (clamped to [0, last step]), keeping play or pause."""
         self._anchor_step = float(min(max(int(step_number), 0), self._last_step))
@@ -240,15 +235,15 @@ class FramePipeline:
     def busy(self) -> bool:
         return self._in_flight is not None
 
-    def request(self, frame_request: FrameRequest, force: bool = False) -> None:
+    def request(self, frame_request: FrameRequest) -> None:
         """Ask for a Frame. It is skipped if it equals the one in flight or the one last
-        completed, unless force is set."""
+        completed."""
         if self._in_flight is not None:
             # the newest wish wins; one equal to the Frame in flight needs nothing more
-            same = frame_request == self._in_flight and not force
+            same = frame_request == self._in_flight
             self._waiting = None if same else frame_request
             return
-        if not force and frame_request == self._last_completed:
+        if frame_request == self._last_completed:
             return
         self._send(frame_request)
 

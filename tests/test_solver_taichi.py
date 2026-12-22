@@ -226,7 +226,7 @@ def test_step_number_and_time_advance(solver):
     solver.step(5)
     solver.step()
     assert solver.step_number == 6
-    assert solver.time == pytest.approx(6 * solver.medium.time_step, rel=1e-15)
+    assert solver.time == pytest.approx(6 * solver.medium.time_step, rel=1e-15, abs=0)
 
 
 def test_step_rejects_a_negative_count(solver):

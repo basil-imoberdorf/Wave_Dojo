@@ -311,8 +311,12 @@ def test_gaussian_beam_length_is_four_waists():
 
 def test_default_time_signals_scale_with_the_period():
     period = 500e-9 / 299_792_458.0  # [s]
-    assert ContinuousWave.with_default_ramp(500e-9).ramp_time == pytest.approx(3 * period)
-    assert Pulse.with_default_width(500e-9).envelope_width == pytest.approx(2 * period)
+    assert ContinuousWave.with_default_ramp(500e-9).ramp_time == pytest.approx(
+        3 * period, rel=1e-12, abs=0
+    )
+    assert Pulse.with_default_width(500e-9).envelope_width == pytest.approx(
+        2 * period, rel=1e-12, abs=0
+    )
 
 
 def test_negative_start_time_is_rejected():

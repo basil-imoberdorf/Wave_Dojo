@@ -41,7 +41,7 @@ import numpy as np
 from wave_dojo.app.conversions import round_to_step, tidy_step
 from wave_dojo.app.defaults import BuilderItem, builder_node
 from wave_dojo.app.edits import Edit, ListedNode, NodePath, add_node, node_at, place_node
-from wave_dojo.app.number_text import field_text
+from wave_dojo.app.number_text import MICROMETRE, field_text
 from wave_dojo.app.overlays import HIT_DISTANCE, Outline, node_outlines, pieces_within
 from wave_dojo.model import (
     BasicShape,
@@ -221,7 +221,7 @@ def middle_of_view(scene: Scene, view: View) -> Point:
 
 def _position_text(x: float, y: float) -> str:
     """A position [m] for the user, in µm."""
-    shown_x, shown_y = (field_text(round(value * 1e6, 3)) for value in (x, y))
+    shown_x, shown_y = (field_text(round(value / MICROMETRE, 3)) for value in (x, y))
     return f"x = {shown_x} µm, y = {shown_y} µm"
 
 

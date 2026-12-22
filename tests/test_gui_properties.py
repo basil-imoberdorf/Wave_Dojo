@@ -15,6 +15,7 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from gui_fakes import FakeDialogs, FakeWorker  # noqa: E402
+from gui_mouse import Hands, settle  # noqa: E402
 from PySide6.QtCore import QPoint, QPointF, Qt  # noqa: E402
 from PySide6.QtGui import QContextMenuEvent, QWheelEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
@@ -76,74 +77,6 @@ def no_exception_in_a_slot(monkeypatch):
     monkeypatch.setattr(sys, "excepthook", lambda *arguments: errors.append(arguments))
     yield
     assert errors == []
-
-
-def settle():
-    for _ in range(5):
-        QApplication.processEvents()
-
-
-class Hands:
-    """A user at the window: selects in the tree, clicks into fields and types."""
-
-    def __init__(self, window, dialogs):
-        self.window = window
-        self.dialogs = dialogs
-        self.document = window.document
-        self.panel = window.properties
-        self.tree = window.tree
-
-    @property
-    def project(self):
-        return self.document.project
-
-    @property
-    def node(self):
-        return node_at(self.project, self.document.selection)
-
-    @property
-    def edits(self):
-        """How many Edits can be undone."""
-        return self.document._position
-
-    def click_node(self, path):
-        item = self.tree.item_at(path)
-        self.tree.scrollToItem(item)
-        QTest.mouseClick(
-            self.tree.viewport(),
-            Qt.MouseButton.LeftButton,
-            pos=self.tree.visualItemRect(item).center(),
-        )
-        settle()
-
-    def line(self, *path):
-        return next(line for line in self.panel._lines if line.widget_for(path) is not None)
-
-    def widget(self, *path):
-        return self.line(*path).widget_for(path)
-
-    def click(self, widget):
-        self.panel.scroll_area.ensureWidgetVisible(widget)
-        settle()
-        QTest.mouseClick(widget, Qt.MouseButton.LeftButton)
-        settle()
-
-    def begin(self, text, *path):
-        """Type into a field without finishing."""
-        field = self.widget(*path)
-        self.click(field)
-        field.selectAll()
-        QTest.keyClicks(field, text)
-        return field
-
-    def press(self, key, modifiers=Qt.KeyboardModifier.NoModifier):
-        """Press a key wherever the keyboard is."""
-        QTest.keyClick(QApplication.focusWidget() or self.window, key, modifiers)
-        settle()
-
-    def type(self, text, *path, key=Qt.Key.Key_Return):
-        self.begin(text, *path)
-        self.press(key)
 
 
 @pytest.fixture
@@ -317,7 +250,9 @@ def test_closing_asks_about_what_is_being_typed(hands):
     assert hands.dialogs.asked[-1:] == ["save changes"]
 
 
-@pytest.mark.parametrize("text", ["1e6", "1e12", "1e300", "1e-300", "-1e30", "abc", "", "nan"])
+# Not 1e-300: Taichi makes the thread it starts on round numbers below 1e-308 to 0. That is the
+# worker's in the application, but the tests' own if solver tests ran before in the same process.
+@pytest.mark.parametrize("text", ["1e6", "1e12", "1e300", "1e-290", "-1e30", "abc", "", "nan"])
 def test_absurd_input_never_breaks_anything(hands, text):
     """In every number field of every node, and the panel can be used afterwards."""
     before = hands.project

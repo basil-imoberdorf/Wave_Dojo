@@ -162,7 +162,7 @@ def test_sources_with_wavelengths_of_their_own_are_precomputed_and_sought(small_
     assert small_simulation.precompute(different).completed
     # T_b = 1 / (1 − 1 / 1.3) = 4.33 Periods, and 4 of them are above the limit of 10 Periods
     medium = small_simulation.solver.medium
-    assert medium.intensity_time_constant == pytest.approx(10 * PERIOD)
+    assert medium.intensity_time_constant == pytest.approx(10 * PERIOD, rel=1e-12, abs=0)
     reference = straight_run_states(different, [600, 250])
     for step_number in (600, 250):
         small_simulation.seek(step_number)

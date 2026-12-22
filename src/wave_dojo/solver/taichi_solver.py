@@ -21,8 +21,8 @@ non-periodic axis the outermost row is reflective (SPEC §3.4), so wrapping ther
 zeros or is left out by the rule.
 
 Taichi fields rather than ndarrays: fields measured 13.5 G cell-updates/s at 2048², ndarrays
-12.3 (WP1.5 notes). The price is that each new set of fields compiles its kernels again (about
-1 s). Loading a Medium of the same shape therefore reuses the fields.
+12.3 (WP1.5 notes). The price is that each new set of fields compiles its kernels again (1 to
+3 s, see below). Loading a Medium of the same shape therefore reuses the fields.
 
 **Fewer bytes per cell-update (WP1.13).** The kernel is bound by memory bandwidth, so its speed
 follows the bytes it moves per cell-update: 16 for u^n, u^(n−1), C and u^(n+1), 8 more for the
@@ -75,10 +75,14 @@ leaves each pixel's value in the output array, as the bits of a float32, and fin
 for the automatic range. The second replaces the values by colours, so no further memory is
 needed. The maximum is a reduction, but only the display reads it (ADR 0002).
 
-**Compiling and the GIL (WP2.6).** Compiling a kernel holds the GIL for about 0.12 s, and ``render``
-has three instances per grid: u^n in either buffer, and I. Left to the first Frames, they came back
-to back with no gap for the GUI thread, which then stood still for up to 0.28 s right after a
-Precompute. ``prepare_rendering`` compiles them ahead, with a pause after each.
+**Compiling and the GIL (WP2.6, WP2.9).** Compiling a kernel holds the GIL for about 0.12 s if
+Taichi's cache on the disk has it, and for up to 0.4 s if not. The first grid of a session is
+usually in the cache. After a change of grid within the session the new kernels often aren't, not
+even for a shape used before: a Precompute then took 3 s longer than on an unchanged grid, instead
+of 1.5 s (2048²). ``render`` has three instances per grid: u^n in either buffer, and I. Left to the
+first Frames, they came back to back with no gap for the GUI thread, which then stood still for up
+to 0.28 s right after a Precompute. ``prepare_rendering`` compiles them ahead, with a pause after
+each.
 
 Taichi must be initialized once per process before a solver is created: ``initialize_taichi()``.
 **Taichi is bound to the thread that initialized it.** It compiles only there (an assertion in

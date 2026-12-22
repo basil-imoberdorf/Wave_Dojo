@@ -10,8 +10,8 @@ rest to the end of the simulated duration. A Checkpoint is saved at every step o
 Stepping goes in chunks of about 25 ms, each followed by ``synchronize``:
 
 - cancelling takes effect after the current chunk. Rasterizing and compiling can't be
-  interrupted: about 0.5–1.6 s at 2048² until WP1.11, and about 2 s of compilation after a change
-  of grid shape,
+  interrupted: under 0.2 s at 2048² for the first, and 1 to 3 s for the second after a change
+  of grid shape (``taichi_solver``),
 - progress is reported after each chunk,
 - Taichi holds the GIL while it waits for the GPU, so short chunks keep other Python threads (the
   GUI) running.
@@ -25,7 +25,7 @@ to m. If the solver is already between that Checkpoint and m (as in playback), i
 on from where it is. Both give the same bits, because a step depends only on the state
 (SPEC §3.3, V6).
 
-**One solver for the whole session.** A new solver compiles its kernels (about 2 s at 2048²).
+**One solver for the whole session.** A new solver compiles its kernels (1 to 3 s at 2048²).
 ``load_medium`` reuses the fields when the grid shape is unchanged (WP1.5 notes). The old
 Checkpoints are dropped as soon as a new Precompute starts, so two runs never share the RAM.
 """

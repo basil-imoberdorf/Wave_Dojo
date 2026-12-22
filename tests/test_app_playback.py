@@ -77,7 +77,7 @@ def test_the_clock_stops_at_the_last_step_and_play_starts_over():
     assert clock.step_number == 0 and clock.playing
 
 
-def test_seek_restart_and_speed_changes_keep_the_position_continuous():
+def test_seek_and_speed_changes_keep_the_position_continuous():
     time = FakeTime()
     clock = PlaybackClock(steps_per_period=30.0, last_step=10_000, speed=2.0, clock=time)
     clock.play()
@@ -94,7 +94,7 @@ def test_seek_restart_and_speed_changes_keep_the_position_continuous():
     clock.seek(99_999)
     assert clock.step_number == 10_000
     clock.pause()
-    clock.restart()
+    clock.seek(0)
     time.now += 1.0
     assert clock.step_number == 0 and not clock.playing
 
@@ -179,9 +179,6 @@ def test_repeated_requests_are_skipped_unless_something_changed():
     pipeline.reset()  # a new Precompute: the same request means new content
     pipeline.request(frame_request(5, gain=2.0))
     assert len(sent) == 3
-    pipeline.completed()
-    pipeline.request(frame_request(5, gain=2.0), force=True)
-    assert len(sent) == 4
 
 
 def test_a_failed_submit_leaves_the_pipeline_free():
