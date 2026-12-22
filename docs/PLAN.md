@@ -119,12 +119,12 @@ The package in brackets has the details in `docs/plan/M2.md`.
 
 ## M3: Faster waves and optical design convenience (outline)
 
-**First, speed** ([ADR 0007](adr/0007-native-cuda-solver-taichi-as-fallback.md)). The study with prototypes is on the branch `study/performance`, in `studies/performance/`. Start with its `README.md`. Goal: from an edit to the new waves in about 0.1 to 0.15 s at 1024² and 0.13 to 0.6 s at 2048², instead of 0.85 and 1.9 s.
-- The native CUDA solver behind the Solver interface, with the grid shape at run time. It must agree with `TaichiSolver` within rounding, which every change of its kernels is tested against.
-- Checkpoints in GPU memory, with a budget and a way back to host RAM (58 MB each at 2048², 234 MB at 4096²).
-- Taichi as the fallback: when it is chosen, how the user learns of it, and what it costs to keep both.
+**First, speed** ([ADR 0007](adr/0007-native-cuda-solver-replaces-taichi.md)). The study with prototypes is on the branch `study/performance`, in `studies/performance/`. Start with its `README.md`. Goal: from an edit to the new waves in about 0.1 to 0.15 s at 1024² and 0.13 to 0.6 s at 2048², instead of 0.85 and 1.9 s.
+- The native CUDA solver behind the Solver interface, with the grid shape at run time. While both exist, it must agree with `TaichiSolver` within rounding.
+- Checkpoints in GPU memory (58 MB each at 2048², 234 MB at 4096²). **The user leaves the program 4 to 6 GB in all** and has only a browser beside it. Proposed: at most 5 GB, and always 1 GB left free. To decide: fewer Checkpoints or host RAM beyond that.
+- **Taichi goes** once the new solver is faster and at least as good everywhere on this machine (decided with the user). Tag the last commit with it. Before that, the tests need another reference: a short, readable float64 solver in NumPy or Numba.
 - Calibration and estimates for the new solver, and with them the 10 s limit of the automatic Precompute.
-- `EDIT_DELAY` from 0.5 to about 0.05 s. To decide: an undo within the delay brings the old waves back for free today.
+- **The waves follow an edit at once** (decided with the user): `EDIT_DELAY` from 0.5 to about 0.05 s. A drag computes only after the release, never on the way, as today. A lag after a drag would be fine too, but isn't needed with the fast solver. That an undo then computes again (0.1 to 0.6 s) is accepted.
 - Previews while the Precompute runs. The prototype still fails 9 of 177 GUI tests.
 - To update with it: SPEC §3, §4 and §8, and the *Speed* rule in `CLAUDE.md`.
 
