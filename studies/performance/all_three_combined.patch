@@ -1,0 +1,384 @@
+diff --git a/src/wave_dojo/app/checkpoints.py b/src/wave_dojo/app/checkpoints.py
+index de04c5f..ab38efb 100644
+--- a/src/wave_dojo/app/checkpoints.py
++++ b/src/wave_dojo/app/checkpoints.py
+@@ -105,8 +105,9 @@ class CheckpointStore:
+                 f"Checkpoint at step {state.step_number} does not follow the plan "
+                 f"(interval {self.plan.interval}, {len(self._states)} stored)"
+             )
+-        for array in (state.field, state.previous_field, state.intensity):
+-            array.setflags(write=False)
++        if isinstance(state, SolverState):  # not one that stays in GPU memory
++            for array in (state.field, state.previous_field, state.intensity):
++                array.setflags(write=False)
+         self._states.append(state)
+ 
+     def at_or_before(self, step_number: int) -> SolverState | None:
+diff --git a/src/wave_dojo/app/playback.py b/src/wave_dojo/app/playback.py
+index 13202cc..92a9fff 100644
+--- a/src/wave_dojo/app/playback.py
++++ b/src/wave_dojo/app/playback.py
+@@ -201,7 +201,11 @@ def render_frame(simulation, request: FrameRequest) -> Frame:
+     ``Simulation`` the worker passes in (``SimulationWorker.submit``)."""
+     start = time.perf_counter()  # [s]
+     simulation.seek(request.step_number)
+-    solver = simulation.solver
++    return draw_frame(simulation.solver, request, start)
++
++
++def draw_frame(solver, request: FrameRequest, start: float) -> Frame:
++    """Render every view of the solver's present state. start [s]: when the work on it began."""
+     images = tuple(
+         solver.render(
+             view.view,
+diff --git a/src/wave_dojo/app/precompute_controller.py b/src/wave_dojo/app/precompute_controller.py
+index af0724b..fd6f5e8 100644
+--- a/src/wave_dojo/app/precompute_controller.py
++++ b/src/wave_dojo/app/precompute_controller.py
+@@ -52,13 +52,15 @@ hand, because only then did the user ask for a part.
+ 
+ from collections.abc import Callable
+ from concurrent.futures import Future
+-from dataclasses import dataclass
++from dataclasses import dataclass, replace
+ from enum import Enum, auto
++from time import perf_counter
+ from typing import Protocol
+ 
+ from wave_dojo.app.calibration import MachineCalibration
+ from wave_dojo.app.estimates import PrecomputeEstimate, estimate_precompute, gpu_memory_estimate
+ from wave_dojo.app.gpu_memory import NotEnoughGpuMemoryError
++from wave_dojo.app.playback import Frame, FrameRequest, draw_frame
+ from wave_dojo.app.simulation import PrecomputeResult, SimulationInputs, simulation_inputs
+ from wave_dojo.app.worker import SimulationWorker
+ from wave_dojo.model import Project
+@@ -100,7 +102,7 @@ class PrecomputeRun:
+ 
+     project: Project  # what it was computed from; its Display settings are those of that moment
+     inputs: SimulationInputs
+-    result: PrecomputeResult
++    result: PrecomputeResult | None  # None: a preview, the Precompute still runs
+ 
+ 
+ @dataclass(eq=False)
+@@ -143,6 +145,10 @@ class PrecomputeController:
+         self._estimate: tuple[object, PrecomputeEstimate] | None = None  # (what it is for, it)
+         self.phase = PrecomputePhase.IDLE
+         self.progress = (0, 0)  # [-] (steps done, total steps) while RUNNING
++        self.preview_run: PrecomputeRun | None = None  # what the previews on screen belong to
++        # which Frame to draw during a Precompute of a Project, and what to do with it
++        self.preview_request: Callable[[Project], FrameRequest | None] = lambda project: None
++        self.on_preview: Callable[[PrecomputeRun, Frame], None] = lambda run, frame: None
+         self.failure = ""  # why the last Precompute failed, while FAILED
+         self.gpu_memory_shortage: NotEnoughGpuMemoryError | None = None  # both numbers, if REFUSED
+ 
+@@ -251,6 +257,7 @@ class PrecomputeController:
+     def _take_over(self, project: Project) -> None:
+         """Make this the Project to Precompute. What is running no longer fits."""
+         self._stop_job()
++        self.preview_run = None
+         self._project = project
+         self._inputs = simulation_inputs(project)
+         self._requested = False
+@@ -360,9 +367,20 @@ class PrecomputeController:
+     def _start(self) -> None:
+         job = _Job(self._project, self._inputs)
+         call_soon = self._event_loop.call_soon
++        request = self.preview_request(job.project)
++        options = {}
++        if request is not None and request.step_number > 0:
++
++            def draw(solver) -> None:  # on the worker thread
++                now = replace(request, step_number=solver.step_number)
++                frame = draw_frame(solver, now, perf_counter())
++                call_soon(lambda: self._on_preview(job, frame))
++
++            options["preview"] = (request.step_number, draw)
+         handle = self._worker.start_precompute(
+             job.project,
+             lambda done, total: call_soon(lambda: self._on_progress(job, done, total)),
++            **options,
+         )
+         self._job = job
+         self._run = None  # the worker drops its Checkpoints
+@@ -406,10 +424,19 @@ class PrecomputeController:
+             self.progress = (steps_done, total_steps)
+             self._on_change()
+ 
++    def _on_preview(self, job: _Job, frame: Frame) -> None:
++        if job is self._job and self.phase is PrecomputePhase.RUNNING:
++            if self.preview_run is None:
++                self.preview_run = PrecomputeRun(
++                    project=job.project, inputs=job.inputs, result=None
++                )
++            self.on_preview(self.preview_run, frame)
++
+     def _on_result(self, job: _Job, future: Future) -> None:
+         if job is not self._job:
+             return  # a newer one was started, or the window is closed
+         self._job = None
++        self.preview_run = None
+         wanted = self.phase is PrecomputePhase.RUNNING
+         error = future.exception()
+         result: PrecomputeResult | None = None if error is not None else future.result()
+diff --git a/src/wave_dojo/app/simulation.py b/src/wave_dojo/app/simulation.py
+index f480ba4..f31217e 100644
+--- a/src/wave_dojo/app/simulation.py
++++ b/src/wave_dojo/app/simulation.py
+@@ -51,7 +51,11 @@ CHUNK_TARGET_TIME = 0.025  # [s] wall-clock time of one stepping chunk between c
+ FIRST_CHUNK_STEPS = 4  # [-] the first chunk may include compiling, so it starts small
+ CHUNK_GROWTH_LIMIT = 2.0  # [-] a chunk grows at most this factor over the previous one
+ 
++PREVIEW_INTERVAL = 0.033  # [s] between two previews of the wavefront on its way
++PREVIEWS = True  # prototype switch, for the comparison
++
+ type ProgressCallback = Callable[[int, int], None]  # (steps done, total steps) [-]
++type Preview = tuple[int, Callable[[Solver], None]]  # (the step [-] to stop at, draws the state)
+ type SolverFactory = Callable[[Medium], Solver]
+ 
+ 
+@@ -165,6 +169,7 @@ class Simulation:
+         project: Project,
+         cancel: threading.Event | None = None,
+         progress: ProgressCallback | None = None,
++        preview: Preview | None = None,
+     ) -> PrecomputeResult:
+         """Run the Project's simulation from rest and save its Checkpoints.
+ 
+@@ -172,9 +177,10 @@ class Simulation:
+             project: what to simulate.
+             cancel: set it (from any thread) to stop after the current chunk of steps.
+             progress: called with (steps done, total steps) after each chunk, on this thread.
++            preview: draws the waves on their way to a step, and at that step, on this thread.
+         """
+         try:
+-            return self._precompute(project, cancel, progress)
++            return self._precompute(project, cancel, progress, preview)
+         except BaseException:
+             self._abandon_solver()
+             raise
+@@ -184,6 +190,7 @@ class Simulation:
+         project: Project,
+         cancel: threading.Event | None,
+         progress: ProgressCallback | None,
++        preview: Preview | None,
+     ) -> PrecomputeResult:
+         start_time = time.perf_counter()  # [s]
+         self._store = None  # free the previous run's Checkpoints first
+@@ -229,10 +236,15 @@ class Simulation:
+         checkpoint_steps = iter(plan.checkpoint_steps)
+         next_checkpoint = next(checkpoint_steps, None)
+         chunk_steps = FIRST_CHUNK_STEPS  # [-]
++        preview_step, draw = preview if preview is not None and PREVIEWS else (0, None)
++        preview_step = min(preview_step, plan.total_steps)  # [-] 0: nothing to draw
++        last_preview = 0.0  # [s]
+         while solver.step_number < plan.total_steps:
+             if cancelled():
+                 return finish(False, rasterized.overlaps)
+             stop = plan.total_steps if next_checkpoint is None else next_checkpoint
++            if solver.step_number < preview_step:
++                stop = min(stop, preview_step)
+             count = min(chunk_steps, stop - solver.step_number)  # [-]
+             chunk_start = time.perf_counter()  # [s]
+             solver.step(count)
+@@ -242,8 +254,14 @@ class Simulation:
+                 scale = CHUNK_TARGET_TIME / max(chunk_time, 1e-6)
+                 chunk_steps = max(1, int(chunk_steps * min(scale, CHUNK_GROWTH_LIMIT)))
+             if solver.step_number == next_checkpoint:
+-                store.add(solver.get_state())
++                store.add(solver.checkpoint())
+                 next_checkpoint = next(checkpoint_steps, None)
++            now = time.perf_counter()  # [s]
++            if solver.step_number == preview_step or (
++                solver.step_number < preview_step and now - last_preview >= PREVIEW_INTERVAL
++            ):
++                draw(solver)
++                last_preview = now
+             if progress is not None:
+                 progress(solver.step_number, plan.total_steps)
+         return finish(True, rasterized.overlaps)
+@@ -266,6 +284,7 @@ class Simulation:
+             else:
+                 solver.set_state(checkpoint)
+         solver.step(step_number - solver.step_number)
++        solver.synchronize()  # wait here without the GIL: reading the result waits with it
+ 
+     def _abandon_solver(self) -> None:
+         """After a failure: free what can be freed, and let the next Precompute start afresh."""
+diff --git a/src/wave_dojo/app/worker.py b/src/wave_dojo/app/worker.py
+index aaa5f67..8cf009b 100644
+--- a/src/wave_dojo/app/worker.py
++++ b/src/wave_dojo/app/worker.py
+@@ -43,6 +43,7 @@ from wave_dojo.app.estimates import TAICHI_START_MEMORY, gpu_memory_estimate
+ from wave_dojo.app.gpu_memory import NotEnoughGpuMemoryError, free_gpu_memory
+ from wave_dojo.app.simulation import (
+     PrecomputeResult,
++    Preview,
+     ProgressCallback,
+     Simulation,
+     SolverFactory,
+@@ -146,14 +147,18 @@ class SimulationWorker:
+         return simulation.calibration
+ 
+     def _precompute(
+-        self, project: Project, cancel_event: threading.Event, progress: ProgressCallback | None
++        self,
++        project: Project,
++        cancel_event: threading.Event,
++        progress: ProgressCallback | None,
++        preview: Preview | None,
+     ) -> PrecomputeResult:
+         self._calibrate(force=False)
+         needed = gpu_memory_estimate(grid_layout(project.scene))  # [byte]
+         available = self.available_gpu_memory()  # [byte]
+         if available is not None and needed > available:
+             raise NotEnoughGpuMemoryError(needed, available)
+-        return self._require_simulation().precompute(project, cancel_event, progress)
++        return self._require_simulation().precompute(project, cancel_event, progress, preview)
+ 
+     def _shut_down(self) -> None:
+         from wave_dojo.solver.taichi_solver import shutdown_taichi
+@@ -199,7 +204,10 @@ class SimulationWorker:
+         return self._enqueue(lambda: function(self._require_simulation(), *arguments))
+ 
+     def start_precompute(
+-        self, project: Project, progress: ProgressCallback | None = None
++        self,
++        project: Project,
++        progress: ProgressCallback | None = None,
++        preview: Preview | None = None,
+     ) -> PrecomputeJob:
+         """Start a Precompute of the Project, cancelling the one running.
+ 
+@@ -209,7 +217,7 @@ class SimulationWorker:
+         with self._lock:
+             if self._current_job is not None:
+                 self._current_job.cancel()
+-        future = self._enqueue(self._precompute, project, cancel_event, progress)
++        future = self._enqueue(self._precompute, project, cancel_event, progress, preview)
+         job = PrecomputeJob(future, cancel_event)
+         with self._lock:
+             self._current_job = job
+diff --git a/src/wave_dojo/gui/editor_window.py b/src/wave_dojo/gui/editor_window.py
+index 6c47334..4c28ad7 100644
+--- a/src/wave_dojo/gui/editor_window.py
++++ b/src/wave_dojo/gui/editor_window.py
+@@ -58,6 +58,7 @@ from wave_dojo.app import (
+     DerivedValues,
+     Document,
+     Edit,
++    Frame,
+     FrameRequest,
+     NodePath,
+     PrecomputeController,
+@@ -315,6 +316,8 @@ class EditorWindow(QMainWindow):
+         self.precompute_bar.precompute_clicked.connect(self._precompute_now)
+         self.precompute_bar.cancel_clicked.connect(self.precomputes.cancel)
+         self.precompute_bar.automatic_chosen.connect(self.set_automatic_precompute)
++        self.precomputes.preview_request = self.player.preview_request
++        self.precomputes.on_preview = self._show_preview
+         self.player.run_opened.connect(self._on_run_opened)
+         self.player.ticked.connect(self.transport.show_moment)
+         self.player.failed.connect(lambda reason: self._show_status(f"Frame failed: {reason}"))
+@@ -601,6 +604,8 @@ class EditorWindow(QMainWindow):
+             self.views.clear()
+         else:
+             self.player.show_run(controller.run, controller.current_run is not None)
++        if controller.preview_run is not None:
++            self.views.set_current_run(controller.preview_run)
+         self.transport.set_enabled(self.player.enabled)
+         self.precompute_bar.show_state(controller)
+         self._show_status(*status_texts(controller))
+@@ -610,6 +615,11 @@ class EditorWindow(QMainWindow):
+             self._calculated_from = calculated_from
+             self.properties.show_calculated()
+ 
++    def _show_preview(self, run: PrecomputeRun, frame: Frame) -> None:
++        """Waves of the Precompute that is running."""
++        self.views.set_current_run(run)
++        self.views.show_frame(frame, run)
++
+     def _on_run_opened(self, run: PrecomputeRun) -> None:
+         self.transport.open_run(run.project, run.result.last_step)
+ 
+diff --git a/src/wave_dojo/gui/player.py b/src/wave_dojo/gui/player.py
+index ce328fe..ca08446 100644
+--- a/src/wave_dojo/gui/player.py
++++ b/src/wave_dojo/gui/player.py
+@@ -36,6 +36,7 @@ from wave_dojo.app import (
+     steps_per_period,
+ )
+ from wave_dojo.gui.views import LinkedViews
++from wave_dojo.model import Project
+ from wave_dojo.solver import stable_time_step
+ 
+ TICK_INTERVAL_MS = 16  # [ms] the Frame timer, just above the 60 Hz target (TARGET_FRAME_RATE)
+@@ -143,6 +144,15 @@ class Player(QObject):
+         self.clock.go_to(moment, self._time_step())
+         self.tick()
+ 
++    def preview_request(self, project: Project) -> FrameRequest | None:
++        """What to draw during a Precompute of the Project: the views at the moment held."""
++        if self._held is not None:
++            moment = self._held.time  # [s] simulated
++        else:
++            moment = self.clock.step_number * self._time_step()  # [s] simulated
++        step = round(moment / stable_time_step(project.scene.cell_size))  # [-]
++        return self._views.frame_request(step, project)
++
+     def _time_step(self) -> float:
+         """Δt [s] of the run."""
+         return stable_time_step(self.run.project.scene.cell_size)
+diff --git a/src/wave_dojo/gui/views.py b/src/wave_dojo/gui/views.py
+index 4e3f3e8..058768b 100644
+--- a/src/wave_dojo/gui/views.py
++++ b/src/wave_dojo/gui/views.py
+@@ -64,6 +64,11 @@ OUTDATED_STRIPE_PERIOD = 72  # [px] along x and y, far wider than the waves on s
+ OUTDATED_STRIPE_WIDTH = 14  # [px]
+ 
+ 
++def _same_waves(run: PrecomputeRun | None, other: PrecomputeRun | None) -> bool:
++    """Whether two runs, or a run and its preview, belong to the same Precompute."""
++    return run is other or (None not in (run, other) and run.inputs is other.inputs)
++
++
+ def greyed_out(image: np.ndarray) -> np.ndarray:
+     """An RGBA image ((height, width, 4) uint8, premultiplied) without its colours and most of its
+     contrast. Transparent pixels stay transparent. Takes 18 ms for a fullscreen view: fine once
+@@ -484,7 +489,7 @@ class LinkedViews(QSplitter):
+ 
+     def _grey_out(self) -> None:
+         for view in self.views:
+-            view.frame_item.set_outdated(view.frame_run is not self._current_run)
++            view.frame_item.set_outdated(not _same_waves(view.frame_run, self._current_run))
+ 
+     def clear(self) -> None:
+         """Remove the Frames, leaving the empty Scene."""
+diff --git a/src/wave_dojo/solver/interface.py b/src/wave_dojo/solver/interface.py
+index d051625..f7bc04f 100644
+--- a/src/wave_dojo/solver/interface.py
++++ b/src/wave_dojo/solver/interface.py
+@@ -318,6 +318,10 @@ class Solver(ABC):
+     def get_state(self) -> SolverState:
+         """A copy of the complete state (for a Checkpoint)."""
+ 
++    def checkpoint(self) -> SolverState:
++        """The complete state in whatever form ``set_state`` of this solver takes back fastest."""
++        return self.get_state()
++
+     @abstractmethod
+     def set_state(self, state: SolverState) -> None:
+         """Replace the state. u^n and u^(n−1) must be 0 in reflective cells."""
+diff --git a/tests/precompute_fakes.py b/tests/precompute_fakes.py
+index 5d06bda..eec1721 100644
+--- a/tests/precompute_fakes.py
++++ b/tests/precompute_fakes.py
+@@ -93,7 +93,7 @@ class SerialWorker:
+     def available_gpu_memory(self):
+         return self.free_memory
+ 
+-    def start_precompute(self, project, progress=None) -> FakeJob:
++    def start_precompute(self, project, progress=None, preview=None) -> FakeJob:
+         self.cancel_precompute()
+         job = FakeJob(project, progress)
+         self.jobs.append(job)

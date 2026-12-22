@@ -1,0 +1,605 @@
+diff --git a/src/wave_dojo/solver/cuda_memory.py b/src/wave_dojo/solver/cuda_memory.py
+new file mode 100644
+index 0000000..8393f87
+--- /dev/null
++++ b/src/wave_dojo/solver/cuda_memory.py
+@@ -0,0 +1,97 @@
++"""Copies between host arrays and Taichi fields through the CUDA driver.
++
++Taichi's own copies (``from_numpy``, ``to_numpy``, ``fill``) run a kernel that is compiled per
++field and per grid shape, and stage the data in a second GPU buffer. A dense field of one float32
++or integer per cell lies in GPU memory exactly as a C-ordered NumPy array, so the driver can copy
++it in one piece. The calls work in the CUDA context that Taichi made current on its thread.
++"""
++
++import ctypes
++
++import numpy as np
++import taichi as ti
++from taichi.lang.util import to_numpy_type
++
++_driver = None
++
++
++def _cuda() -> ctypes.CDLL:
++    global _driver
++    if _driver is None:
++        _driver = ctypes.WinDLL("nvcuda.dll") if hasattr(ctypes, "WinDLL") else ctypes.CDLL("libcuda.so.1")
++        size, pointer = ctypes.c_size_t, ctypes.c_void_p
++        address = ctypes.c_uint64
++        _driver.cuMemsetD32Async.argtypes = [address, ctypes.c_uint, size, pointer]
++        _driver.cuMemcpyHtoD_v2.argtypes = [address, pointer, size]
++        _driver.cuMemcpyDtoH_v2.argtypes = [pointer, address, size]
++        _driver.cuMemcpyDtoD_v2.argtypes = [address, address, size]
++        _driver.cuMemsetD8_v2.argtypes = [address, ctypes.c_ubyte, size]
++        _driver.cuMemAlloc_v2.argtypes = [ctypes.POINTER(address), size]
++        _driver.cuMemFree_v2.argtypes = [address]
++        _driver.cuMemAllocHost_v2.argtypes = [ctypes.POINTER(pointer), size]
++        _driver.cuMemFreeHost.argtypes = [pointer]
++    return _driver
++
++
++def _check(status: int) -> None:
++    if status != 0:
++        raise RuntimeError(f"CUDA driver call failed with status {status}")
++
++
++@ti.kernel
++def _addresses(a: ti.template(), b: ti.template(), c: ti.template(), d: ti.template()) -> (
++    ti.types.vector(8, ti.u64)
++):
++    x, y = a.shape[0] - 1, a.shape[1] - 1
++    return ti.Vector(
++        [ti.get_addr(field, place) for field in (a, b, c, d) for place in ([0, 0], [x, y])], ti.u64
++    )
++
++
++def field_addresses(*fields) -> list[int]:
++    """GPU address [byte] of four dense 2D fields of one shape, checked to be contiguous."""
++    values = [int(value) for value in _addresses(*fields)]
++    cell_count = fields[0].shape[0] * fields[0].shape[1]
++    for field, first, last in zip(fields, values[::2], values[1::2], strict=True):
++        if last - first != (cell_count - 1) * np.dtype(to_numpy_type(field.dtype)).itemsize:
++            raise RuntimeError("the field is not contiguous")
++    return values[::2]
++
++
++def copy_to_gpu(address: int, array: np.ndarray) -> None:
++    array = np.ascontiguousarray(array)
++    _check(_cuda().cuMemcpyHtoD_v2(address, array.ctypes.data, array.nbytes))
++
++
++def copy_to_host(array: np.ndarray, address: int) -> None:
++    _check(_cuda().cuMemcpyDtoH_v2(array.ctypes.data, address, array.nbytes))
++
++
++def copy_on_gpu(destination: int, source: int, size: int) -> None:
++    _check(_cuda().cuMemcpyDtoD_v2(destination, source, size))
++
++
++def clear(address: int, size: int) -> None:
++    _check(_cuda().cuMemsetD8_v2(address, 0, size))
++
++
++@ti.kernel
++def _scalar_addresses(a: ti.template(), b: ti.template(), c: ti.template()) -> (
++    ti.types.vector(3, ti.u64)
++):
++    return ti.Vector([ti.get_addr(field, []) for field in (a, b, c)], ti.u64)
++
++
++def scalar_addresses(*fields) -> list[int]:
++    """GPU address [byte] of three fields of shape ()."""
++    return [int(value) for value in _scalar_addresses(*fields)]
++
++
++def queue_int32(address: int, value: int) -> None:
++    """Set one int32 on the GPU after everything queued so far, without waiting for it."""
++    _check(_cuda().cuMemsetD32Async(address, value & 0xFFFFFFFF, 1, None))
++
++
++def queue_int64(address: int, value: int) -> None:
++    queue_int32(address, value)
++    queue_int32(address + 4, value >> 32)
+diff --git a/src/wave_dojo/solver/medium_palette.py b/src/wave_dojo/solver/medium_palette.py
+new file mode 100644
+index 0000000..3210ce9
+--- /dev/null
++++ b/src/wave_dojo/solver/medium_palette.py
+@@ -0,0 +1,71 @@
++"""The Medium as one small integer per cell plus a table (CPU side, Numba).
++
++A Scene has few different cells: each Material, and at its boundary at most 17 mixtures per pair
++of Materials (4 × 4 samples per cell). So instead of two float32 per cell (C and d_m) the solver
++can read one byte, an index into a table of the exact float32 values. The results are the same,
++bit for bit. Index 0 is reserved for reflective cells.
++"""
++
++import numpy as np
++from numba import njit
++
++_SLOTS = 1 << 18  # [-] of the hash table; a power of two, at least twice the largest palette
++
++
++@njit(cache=True, nogil=True)
++def _build(coefficient, damping, index, palette_coefficient, palette_damping):
++    cells_x, cells_y = coefficient.shape
++    slots = np.zeros(_SLOTS, np.int32)
++    count = 1  # entry 0: reflective
++    last_coefficient = np.float32(0.0)
++    last_damping = np.float32(0.0)
++    last_entry = 0
++    for ix in range(cells_x):
++        for iy in range(cells_y):
++            value = coefficient[ix, iy]
++            sigma = damping[ix, iy]
++            if value == 0.0:
++                index[ix, iy] = 0
++                continue
++            if value != last_coefficient or sigma != last_damping:
++                slot = hash((value, sigma)) & (_SLOTS - 1)
++                while True:
++                    entry = slots[slot]
++                    if entry == 0:
++                        if count == palette_coefficient.size:
++                            return -1
++                        entry = count
++                        slots[slot] = entry
++                        palette_coefficient[entry] = value
++                        palette_damping[entry] = sigma
++                        count += 1
++                        break
++                    if palette_coefficient[entry] == value and palette_damping[entry] == sigma:
++                        break
++                    slot = (slot + 1) & (_SLOTS - 1)
++                last_coefficient, last_damping, last_entry = value, sigma, entry
++            index[ix, iy] = last_entry
++    return count
++
++
++def medium_palette(coefficient: np.ndarray, damping: np.ndarray):
++    """(index per cell, 1/n² per entry, σ [1/s] per entry). The index is uint8 for up to 256
++    entries, else uint16."""
++    for dtype, size in ((np.uint8, 256), (np.uint16, 65536)):
++        index = np.empty(coefficient.shape, dtype=dtype)
++        palette_coefficient = np.zeros(size, np.float32)
++        palette_damping = np.zeros(size, np.float32)
++        if _build(coefficient, damping, index, palette_coefficient, palette_damping) > 0:
++            return index, palette_coefficient, palette_damping
++    raise ValueError("the Medium has more than 65,535 different kinds of cells")
++
++
++@njit(cache=True, nogil=True)
++def nonzero_in_reflective_cells(index, field, previous_field) -> bool:
++    for ix in range(index.shape[0]):
++        found = False
++        for iy in range(index.shape[1]):
++            found |= (index[ix, iy] == 0) & ((field[ix, iy] != 0.0) | (previous_field[ix, iy] != 0.0))
++        if found:
++            return True
++    return False
+diff --git a/src/wave_dojo/solver/taichi_solver.py b/src/wave_dojo/solver/taichi_solver.py
+index 1d852f8..8e53fbf 100644
+--- a/src/wave_dojo/solver/taichi_solver.py
++++ b/src/wave_dojo/solver/taichi_solver.py
+@@ -107,7 +107,17 @@ from wave_dojo.solver.active_region import (
+     closed_axes,
+     nonzero_box,
+ )
++from wave_dojo.solver.cuda_memory import (
++    clear,
++    copy_to_gpu,
++    copy_to_host,
++    field_addresses,
++    queue_int32,
++    queue_int64,
++    scalar_addresses,
++)
+ from wave_dojo.solver.interface import Medium, Quantity, Solver, SolverState
++from wave_dojo.solver.medium_palette import medium_palette, nonzero_in_reflective_cells
+ from wave_dojo.solver.rendering import (
+     SMALLEST_AUTOMATIC_RANGE,
+     AutomaticRange,
+@@ -118,6 +128,7 @@ from wave_dojo.solver.rendering import (
+     pack_colormap,
+ )
+ from wave_dojo.solver.scheme import (
++    COURANT_SQUARED,
+     LAPLACIAN_CENTRE_WEIGHT,
+     LAPLACIAN_FAR_WEIGHT,
+     LAPLACIAN_NEAR_WEIGHT,
+@@ -212,7 +223,7 @@ def _in_box(packed_box, ix, iy):
+ 
+ 
+ @ti.func
+-def _laplacian(field, step_coefficient, ix, iy):
++def _laplacian(field, material_index, ix, iy):
+     """L u^n [u] at one cell in grid units (no 1/dx²): the fourth-order stencil, with a ±2
+     neighbour left out where the ±1 neighbour between them is reflective (C = 0; SPEC §3.3,
+     ``scheme.reference_laplacian``). The C reads at the four ±1 neighbours mostly hit the cache:
+@@ -224,13 +235,13 @@ def _laplacian(field, step_coefficient, ix, iy):
+     south = (iy + cells_y - 1) % cells_y
+     near_sum = field[east, iy] + field[west, iy] + field[ix, north] + field[ix, south]  # [u]
+     far_sum = (
+-        ti.select(step_coefficient[east, iy] > 0.0, field[(ix + 2) % cells_x, iy], 0.0)
++        ti.select(material_index[east, iy] != 0, field[(ix + 2) % cells_x, iy], 0.0)
+         + ti.select(
+-            step_coefficient[west, iy] > 0.0, field[(ix + 2 * cells_x - 2) % cells_x, iy], 0.0
++            material_index[west, iy] != 0, field[(ix + 2 * cells_x - 2) % cells_x, iy], 0.0
+         )
+-        + ti.select(step_coefficient[ix, north] > 0.0, field[ix, (iy + 2) % cells_y], 0.0)
++        + ti.select(material_index[ix, north] != 0, field[ix, (iy + 2) % cells_y], 0.0)
+         + ti.select(
+-            step_coefficient[ix, south] > 0.0, field[ix, (iy + 2 * cells_y - 2) % cells_y], 0.0
++            material_index[ix, south] != 0, field[ix, (iy + 2 * cells_y - 2) % cells_y], 0.0
+         )
+     )  # [u] the ±2 neighbours; 2 · cells keeps an index ≥ 0 on a 1-cell axis
+     return (
+@@ -258,30 +269,32 @@ def _leapfrog_step(
+     field: ti.template(),
+     previous_field: ti.template(),
+     intensity: ti.template(),
++    material_index: ti.template(),
+     step_coefficient: ti.template(),
+     half_damping: ti.template(),
+     sponge_half_damping_x: ti.template(),
+     sponge_half_damping_y: ti.template(),
+     update_intensity: ti.template(),
+-    read_damping: ti.template(),
+-    intensity_rate: ti.f32,
+-    active_box: ti.i64,
++    intensity_rate_value: ti.template(),
++    active_box_value: ti.template(),
+ ):
+     """One time step without Sources: reads u^n from field and u^(n−1) from previous_field,
+     writes u^(n+1) into previous_field and, if update_intensity, updates the Intensity in place.
+     half_damping (the absorbing Materials' d_m) is read only if read_damping. Cells outside
+     active_box (packed) are and stay 0, and are skipped."""
+     for ix, iy in field:
+-        if _in_box(active_box, ix, iy):
+-            damping = sponge_half_damping_x[ix] + sponge_half_damping_y[iy]  # [-] d
+-            if ti.static(read_damping):
+-                damping += half_damping[ix, iy]
++        intensity_rate = intensity_rate_value[None]
++        if _in_box(active_box_value[None], ix, iy):
++            material = ti.cast(material_index[ix, iy], ti.i32)  # [-] entry of the two tables
++            damping = (
++                sponge_half_damping_x[ix] + sponge_half_damping_y[iy] + half_damping[material]
++            )  # [-] d
+             next_value = _next_value(
+                 field[ix, iy],
+                 previous_field[ix, iy],
+-                step_coefficient[ix, iy],
++                step_coefficient[material],
+                 damping,
+-                _laplacian(field, step_coefficient, ix, iy),
++                _laplacian(field, material_index, ix, iy),
+             )  # [u] u^(n+1)
+             previous_field[ix, iy] = next_value  # only this thread reads or writes this cell
+             if ti.static(update_intensity):
+@@ -343,16 +356,17 @@ def _leapfrog_step_with_sources(
+     field: ti.template(),
+     previous_field: ti.template(),
+     intensity: ti.template(),
++    material_index: ti.template(),
+     step_coefficient: ti.template(),
+     half_damping: ti.template(),
+     sponge_half_damping_x: ti.template(),
+     sponge_half_damping_y: ti.template(),
+     update_intensity: ti.template(),
+-    read_damping: ti.template(),
+-    intensity_rate: ti.f32,
+-    active_box: ti.i64,
++    intensity_rate_value: ti.template(),
++    active_box_value: ti.template(),
+     sources: ti.template(),
+-    step_number: ti.i32,
++    step_number_value: ti.template(),
++    next_step_number_value: ti.template(),
+ ):
+     """One time step from n = step_number as ``_leapfrog_step``, then the Source increments
+     added to u^(n+1) (and, if update_intensity, the Intensity corrected for them).
+@@ -361,24 +375,30 @@ def _leapfrog_step_with_sources(
+     in order). Each of its threads owns one cell and sums that cell's entries in a fixed order.
+     """
+     for ix, iy in field:
+-        if _in_box(active_box, ix, iy):
+-            damping = sponge_half_damping_x[ix] + sponge_half_damping_y[iy]  # [-] d
+-            if ti.static(read_damping):
+-                damping += half_damping[ix, iy]
++        intensity_rate = intensity_rate_value[None]
++        if _in_box(active_box_value[None], ix, iy):
++            material = ti.cast(material_index[ix, iy], ti.i32)  # [-] entry of the two tables
++            damping = (
++                sponge_half_damping_x[ix] + sponge_half_damping_y[iy] + half_damping[material]
++            )  # [-] d
+             next_value = _next_value(
+                 field[ix, iy],
+                 previous_field[ix, iy],
+-                step_coefficient[ix, iy],
++                step_coefficient[material],
+                 damping,
+-                _laplacian(field, step_coefficient, ix, iy),
++                _laplacian(field, material_index, ix, iy),
+             )  # [u] u^(n+1)
+             previous_field[ix, iy] = next_value  # only this thread reads or writes this cell
+             if ti.static(update_intensity):
+                 intensity[ix, iy] += intensity_rate * (next_value * next_value - intensity[ix, iy])
+     # a fixed range: a bound read from the GPU would add a task per step
+     for segment in range(sources.entry_capacity):
++        step_number = step_number_value[None]
++        if segment == 0:
++            next_step_number_value[None] = step_number + 1
+         if segment >= sources.segment_count[None]:
+             continue
++        intensity_rate = intensity_rate_value[None]
+         ix = sources.segment_x[segment]
+         iy = sources.segment_y[segment]
+         total = 0.0  # [u]
+@@ -559,24 +579,12 @@ class _KernelLauncher:
+         self._code = self._program.compile_kernel(
+             self._program.config(), self._program.get_device_caps(), compiled
+         )
+-        self._make_context = compiled.make_launch_context
++        self._context = compiled.make_launch_context()  # no arguments, so it can be used again
+         self._launch = self._program.launch_kernel
+-        scalar_types = [
+-            argument.annotation
+-            for argument in primal.arguments
+-            if argument.annotation in (ti.f32, ti.i32, ti.i64)
+-        ]  # template arguments (fields, compile-time flags) are not launch arguments
+-        self._is_float = tuple(scalar_type == ti.f32 for scalar_type in scalar_types)
+-
+-    def __call__(self, *scalars) -> None:
+-        """Queue one launch with the kernel's scalar arguments, in their order."""
+-        context = self._make_context()
+-        for index, (is_float, value) in enumerate(zip(self._is_float, scalars, strict=True)):
+-            if is_float:
+-                context.set_arg_float((index,), value)
+-            else:
+-                context.set_arg_int((index,), value)
+-        self._launch(self._code, context)
++
++    def __call__(self) -> None:
++        """Queue one launch."""
++        self._launch(self._code, self._context)
+ 
+ 
+ # ============================================
+@@ -766,27 +774,35 @@ class TaichiSolver(Solver):
+     # Medium and memory
+     # --------------------------------------------
+ 
+-    def _allocate(self, shape: tuple[int, int]) -> None:
++    def _allocate(self, shape: tuple[int, int], index_dtype) -> None:
+         """Five float32 fields of the grid shape and the two Sponge Layer profiles, in a tree of
+         their own, so close() frees them."""
+         if max(shape) > MAXIMUM_GRID_CELLS:
+             raise ValueError(f"the grid {shape} has more than {MAXIMUM_GRID_CELLS} cells per axis")
+         builder = ti.FieldsBuilder()
+-        fields = [ti.field(ti.f32) for _ in range(5)]
++        fields = [ti.field(ti.f32) for _ in range(3)]
++        self._material_index = ti.field(index_dtype)
++        fields.append(self._material_index)
+         for grid_field in fields:
+             builder.dense(ti.ij, shape).place(grid_field)  # one dense block per field (SoA)
+         self._sponge_half_damping_x = ti.field(ti.f32)
+         self._sponge_half_damping_y = ti.field(ti.f32)
+         builder.dense(ti.i, shape[0]).place(self._sponge_half_damping_x)
+         builder.dense(ti.i, shape[1]).place(self._sponge_half_damping_y)
++        self._step_coefficient = ti.field(ti.f32)  # C per kind of cell
++        self._half_damping = ti.field(ti.f32)  # d_m per kind of cell
++        kinds = 256 if index_dtype == ti.u8 else 65536
++        builder.dense(ti.i, kinds).place(self._step_coefficient)
++        builder.dense(ti.i, kinds).place(self._half_damping)
++        self._rate_value = ti.field(ti.f32)
++        self._box_value = ti.field(ti.i64)
++        self._step_values = (ti.field(ti.i32), ti.field(ti.i32))  # n for even n, for odd n
++        for value in (self._rate_value, self._box_value, *self._step_values):
++            builder.dense(ti.i, 1).place(value) if False else builder.place(value)
+         self._snode_tree = builder.finalize()
+-        (
+-            self._first_buffer,
+-            self._second_buffer,
+-            self._intensity,
+-            self._step_coefficient,
+-            self._half_damping,  # the absorbing Materials' part d_m only
+-        ) = fields
++        self._first_buffer, self._second_buffer, self._intensity, _ = fields
++        self._addresses = dict(zip(fields, field_addresses(*fields), strict=True))
++        self._box_address, *self._step_addresses = scalar_addresses(self._box_value, *self._step_values)
+         self._set_buffer_roles(0)
+ 
+     def _free(self) -> None:
+@@ -798,19 +814,31 @@ class TaichiSolver(Solver):
+     def load_medium(self, medium: Medium) -> None:
+         if not isinstance(medium, Medium):
+             raise TypeError(f"expected a Medium, got {type(medium).__name__}")
+-        if self._medium is None or medium.shape != self._medium.shape:
++        index, coefficient, damping = medium_palette(medium.coefficient, medium.damping)
++        index_dtype = ti.u8 if index.dtype == np.uint8 else ti.u16
++        if (
++            self._medium is None
++            or medium.shape != self._medium.shape
++            or self._material_index.dtype != index_dtype
++        ):
+             self._free()
+-            self._allocate(medium.shape)
+-        self._step_coefficient.from_numpy(medium.step_coefficient())
+-        self._half_damping.from_numpy(medium.material_half_damping())
++            self._allocate(medium.shape, index_dtype)
++        copy_to_gpu(self._addresses[self._material_index], index)
++        self._step_coefficient.from_numpy(
++            (COURANT_SQUARED * coefficient.astype(np.float64)).astype(np.float32)
++        )
++        self._half_damping.from_numpy(
++            (damping.astype(np.float64) * (medium.time_step / 2.0)).astype(np.float32)
++        )
+         sponge_x, sponge_y = medium.sponge_half_damping()
+         self._sponge_half_damping_x.from_numpy(sponge_x)
+         self._sponge_half_damping_y.from_numpy(sponge_y)
+-        self._reads_damping = medium.has_absorbing_material
+         self._medium = medium
+-        self._reflective_mask = medium.reflective_mask
+-        self._closed_axes = closed_axes(self._reflective_mask)
+-        self._intensity_rate = medium.intensity_rate()  # [-]
++        self._host_index = index
++        self._closed_axes = closed_axes(index == 0)
++        self._rate_value[None] = medium.intensity_rate()  # [-]
++        self._sent_box = None
++        self._counted_step = None  # [-] the step number that the GPU has counted to
+         self._clear_sources()
+         self.reset()
+ 
+@@ -905,35 +933,38 @@ class TaichiSolver(Solver):
+ 
+     def reset(self) -> None:
+         self._check_open()
+-        self._first_buffer.fill(0.0)
+-        self._second_buffer.fill(0.0)
+-        self._intensity.fill(0.0)
++        for grid_field in (self._first_buffer, self._second_buffer, self._intensity):
++            clear(self._addresses[grid_field], 4 * self.shape[0] * self.shape[1])
+         self._step_number = 0
+         self._set_buffer_roles(0)
+         self._active_box = None
+ 
+     def get_state(self) -> SolverState:
+         self._check_open()
++        ti.sync()  # a kernel Taichi has queued but not launched yet
+         return SolverState(
+             step_number=self._step_number,
+-            field=self._field.to_numpy(),
+-            previous_field=self._previous_field.to_numpy(),
+-            intensity=self._intensity.to_numpy(),
++            field=self._to_host(self._field),
++            previous_field=self._to_host(self._previous_field),
++            intensity=self._to_host(self._intensity),
+         )
+ 
++    def _to_host(self, grid_field) -> np.ndarray:
++        array = np.empty(self.shape, dtype=np.float32)
++        copy_to_host(array, self._addresses[grid_field])
++        return array
++
+     def set_state(self, state: SolverState) -> None:
+         self._check_open()
+         if state.shape != self.shape:
+             raise ValueError(f"state has shape {state.shape}, the solver's grid is {self.shape}")
+-        reflective = self._reflective_mask
+-        if np.any(state.field[reflective] != 0.0) or np.any(
+-            state.previous_field[reflective] != 0.0
+-        ):
++        if nonzero_in_reflective_cells(self._host_index, state.field, state.previous_field):
+             raise ValueError("u must be 0 in reflective cells (coefficient 0), in both time levels")
+         self._set_buffer_roles(state.step_number)
+-        self._field.from_numpy(state.field)
+-        self._previous_field.from_numpy(state.previous_field)
+-        self._intensity.from_numpy(state.intensity)
++        ti.sync()
++        copy_to_gpu(self._addresses[self._field], state.field)
++        copy_to_gpu(self._addresses[self._previous_field], state.previous_field)
++        copy_to_gpu(self._addresses[self._intensity], state.intensity)
+         self._step_number = state.step_number
+         self._active_box = nonzero_box((state.field, state.previous_field, state.intensity))
+ 
+@@ -945,7 +976,29 @@ class TaichiSolver(Solver):
+         self._check_open()
+         if not isinstance(count, int) or count < 0:
+             raise ValueError(f"step count must be an integer ≥ 0, got {count!r}")
+-        for _ in range(count):
++        remaining = count
++        while remaining > 0:
++            if remaining > 1 and self._sent_box is not None and self._settled(remaining):
++                pairs = remaining // 2
++                with_sources = self._sources_active(self._step_number)
++                first = self._launcher(with_sources)
++                self._field, self._previous_field = self._previous_field, self._field
++                second = self._launcher(with_sources)
++                self._field, self._previous_field = self._previous_field, self._field
++                if with_sources and self._counted_step != self._step_number:
++                    queue_int32(self._step_addresses[self._step_number % 2], self._step_number)
++                launch = first._launch
++                first_code, first_context = first._code, first._context
++                second_code, second_context = second._code, second._context
++                for _ in range(pairs):
++                    launch(first_code, first_context)
++                    launch(second_code, second_context)
++                self._step_number += 2 * pairs
++                if with_sources:
++                    self._counted_step = self._step_number
++                remaining -= 2 * pairs
++                continue
++            remaining -= 1
+             self._active_box = advanced_box(
+                 self._active_box,
+                 self._step_number,
+@@ -955,43 +1008,56 @@ class TaichiSolver(Solver):
+                 self._closed_axes,
+             )
+             if self._active_box is not None:  # None: everything is and stays +0.0
+-                packed_box = _pack_box(self._active_box)
+-                if self._sources_active(self._step_number):
+-                    self._launcher(with_sources=True)(
+-                        self._intensity_rate, packed_box, self._step_number
+-                    )
+-                else:
+-                    self._launcher(with_sources=False)(self._intensity_rate, packed_box)
++                if self._active_box != self._sent_box:
++                    queue_int64(self._box_address, _pack_box(self._active_box))
++                    self._sent_box = self._active_box
++                with_sources = self._sources_active(self._step_number)
++                if with_sources:
++                    if self._counted_step != self._step_number:
++                        queue_int32(self._step_addresses[self._step_number % 2], self._step_number)
++                    self._counted_step = self._step_number + 1
++                self._launcher(with_sources)()
+             # u^(n+1) now sits in the previous-field buffer: swap the roles (also after a
+             # skipped step, whose buffers are all +0.0, to keep the order tied to n's parity)
+             self._field, self._previous_field = self._previous_field, self._field
+             self._step_number += 1
+ 
++    def _settled(self, count: int) -> bool:
++        """Whether the next count steps all use the whole grid and the same kernels."""
++        box = self._active_box
++        if box is None or box != self._sent_box or box.cell_count != self.shape[0] * self.shape[1]:
++            return False
++        first, last = self._step_number, self._step_number + count - 1
++        return not any(
++            first < start <= last or (stop is not None and first <= stop < last)
++            for start, stop in self._source_windows
++        )
++
+     def _launcher(self, with_sources: bool) -> _KernelLauncher:
+         """The step kernel for the current order of the field buffers, compiled on first use.
+ 
+         u^n in the second buffer means n is odd, so this step updates the Intensity
+         (``_set_buffer_roles``, ``scheme.updates_intensity``)."""
+         field_is_first = self._field is self._first_buffer
+-        key = (with_sources, field_is_first, self._reads_damping)
++        key = (with_sources, field_is_first)
+         launcher = self._launchers.get(key)
+         if launcher is None:
+             arguments = (
+                 self._field,
+                 self._previous_field,
+                 self._intensity,
++                self._material_index,
+                 self._step_coefficient,
+                 self._half_damping,
+                 self._sponge_half_damping_x,
+                 self._sponge_half_damping_y,
+                 not field_is_first,  # update_intensity
+-                self._reads_damping,
+-                self._intensity_rate,
+-                0,  # the packed box
++                self._rate_value,
++                self._box_value,
+             )
+             if with_sources:
+                 launcher = _KernelLauncher(
+-                    _leapfrog_step_with_sources, *arguments, self._source_buffer, 0
++                    _leapfrog_step_with_sources, *arguments, self._source_buffer, *(self._step_values if field_is_first else self._step_values[::-1])
+                 )
+             else:
+                 launcher = _KernelLauncher(_leapfrog_step, *arguments)

@@ -1,0 +1,44 @@
+diff --git a/src/wave_dojo/app/checkpoints.py b/src/wave_dojo/app/checkpoints.py
+index de04c5f..ab38efb 100644
+--- a/src/wave_dojo/app/checkpoints.py
++++ b/src/wave_dojo/app/checkpoints.py
+@@ -105,8 +105,9 @@ class CheckpointStore:
+                 f"Checkpoint at step {state.step_number} does not follow the plan "
+                 f"(interval {self.plan.interval}, {len(self._states)} stored)"
+             )
+-        for array in (state.field, state.previous_field, state.intensity):
+-            array.setflags(write=False)
++        if isinstance(state, SolverState):  # not one that stays in GPU memory
++            for array in (state.field, state.previous_field, state.intensity):
++                array.setflags(write=False)
+         self._states.append(state)
+ 
+     def at_or_before(self, step_number: int) -> SolverState | None:
+diff --git a/src/wave_dojo/app/simulation.py b/src/wave_dojo/app/simulation.py
+index f480ba4..2eaa377 100644
+--- a/src/wave_dojo/app/simulation.py
++++ b/src/wave_dojo/app/simulation.py
+@@ -242,7 +242,7 @@ class Simulation:
+                 scale = CHUNK_TARGET_TIME / max(chunk_time, 1e-6)
+                 chunk_steps = max(1, int(chunk_steps * min(scale, CHUNK_GROWTH_LIMIT)))
+             if solver.step_number == next_checkpoint:
+-                store.add(solver.get_state())
++                store.add(solver.checkpoint())
+                 next_checkpoint = next(checkpoint_steps, None)
+             if progress is not None:
+                 progress(solver.step_number, plan.total_steps)
+diff --git a/src/wave_dojo/solver/interface.py b/src/wave_dojo/solver/interface.py
+index d051625..f7bc04f 100644
+--- a/src/wave_dojo/solver/interface.py
++++ b/src/wave_dojo/solver/interface.py
+@@ -318,6 +318,10 @@ class Solver(ABC):
+     def get_state(self) -> SolverState:
+         """A copy of the complete state (for a Checkpoint)."""
+ 
++    def checkpoint(self) -> SolverState:
++        """The complete state in whatever form ``set_state`` of this solver takes back fastest."""
++        return self.get_state()
++
+     @abstractmethod
+     def set_state(self, state: SolverState) -> None:
+         """Replace the state. u^n and u^(n−1) must be 0 in reflective cells."""

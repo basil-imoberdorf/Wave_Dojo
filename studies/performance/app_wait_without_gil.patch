@@ -1,0 +1,49 @@
+diff --git a/src/wave_dojo/gui/main.py b/src/wave_dojo/gui/main.py
+index 55449e2..20a55f5 100644
+--- a/src/wave_dojo/gui/main.py
++++ b/src/wave_dojo/gui/main.py
+@@ -49,6 +49,7 @@ def main(argv: list[str] | None = None) -> int:
+     application = QApplication.instance() or QApplication(sys.argv[:1])
+     apply_dark_theme(application)
+     pg.setConfigOptions(antialias=False)
++    sys.setswitchinterval(0.0005)  # [s] so that the GUI thread needn't wait 5 ms for each turn
+     worker = SimulationWorker()  # starts Taichi on its own thread right away
+     try:
+         # ti.init holds the GIL for about 0.4 s: wait for it before the window shows
+diff --git a/src/wave_dojo/solver/taichi_solver.py b/src/wave_dojo/solver/taichi_solver.py
+index 1d852f8..98c1b78 100644
+--- a/src/wave_dojo/solver/taichi_solver.py
++++ b/src/wave_dojo/solver/taichi_solver.py
+@@ -90,7 +90,9 @@ Taichi's LLVM context), and only that thread has the CUDA context. Every solver
+ therefore come from that thread (SPEC §4: one dedicated worker thread).
+ """
+ 
++import ctypes
+ import math
++import sys
+ import time
+ from collections.abc import Sequence
+ 
+@@ -166,6 +168,11 @@ def initialize_taichi(require_gpu: bool = True):
+     return arch
+ 
+ 
++# ctypes releases the GIL during a call, ti.sync doesn't. None: not on CUDA under Windows
++_CUDA_DRIVER = ctypes.WinDLL("nvcuda.dll") if sys.platform == "win32" else None
++WAIT_WITHOUT_THE_GIL = True  # prototype switch, for the comparison
++
++
+ def shutdown_taichi() -> None:
+     """Stop Taichi and free all its fields. Call it on the thread that initialized Taichi.
+ 
+@@ -1004,7 +1011,9 @@ class TaichiSolver(Solver):
+         Note: ``ti.sync`` holds the GIL while it waits, so long queues stall other Python
+         threads. Step in chunks of a few tens of ms and synchronize after each (WP1.8 notes)."""
+         self._check_open()
+-        ti.sync()
++        if WAIT_WITHOUT_THE_GIL and _CUDA_DRIVER is not None and impl.current_cfg().arch == ti.cuda:
++            _CUDA_DRIVER.cuCtxSynchronize()  # Taichi's context is the current one on this thread
++        ti.sync()  # returns at once if everything is done
+ 
+     # --------------------------------------------
+     # Rendering
