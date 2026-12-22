@@ -476,7 +476,8 @@ class EditorWindow(QMainWindow):
         self.document.apply(replace(edit, selection=self.document.selection))
 
     def _on_document_change(self, change: Change) -> None:
-        if change & (Change.OPENED | Change.SCENE | Change.DISPLAY):
+        if change & (Change.OPENED | Change.SCENE | Change.SIMULATION | Change.DISPLAY):
+            # also for the Simulation settings: a drag makes its Edit from the views' Project
             self.views.show_project(self.document.project)
         if change & (Change.OPENED | Change.DISPLAY):
             self._show_display()

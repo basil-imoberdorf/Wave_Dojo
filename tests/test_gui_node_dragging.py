@@ -44,10 +44,13 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from wave_dojo.app import (  # noqa: E402
     EDIT_DELAY,
+    SIMULATION_PATH,
+    BuilderItem,
     PrecomputePhase,
     add_node,
     node_at,
     place_node,
+    replace_node,
     rotation_handle,
 )
 from wave_dojo.gui import node_dragging  # noqa: E402
@@ -739,3 +742,37 @@ def test_moving_a_source_keeps_the_grid(window):
     drag(view, start, start + QPointF(40, 3))
     assert pose_of(window, SOURCE_PATH).x > SOURCE_X
     assert window.document.project.scene.cell_size == cell_size
+
+
+@pytest.mark.parametrize("way", ["the button in the status bar", "the Simulation settings"])
+def test_simulation_settings_survive_every_edit_in_the_views(window, way):
+    """The views once kept the settings from before, and the next drag or new node brought them
+    back: the automatic Precompute switched itself on again (WP2.9)."""
+    simulation = window.document.project.simulation
+    if way == "the button in the status bar":
+        QTest.mouseClick(window.precompute_bar.automatic_button, LEFT)
+        changed = replace(simulation, auto_precompute=False)
+    else:
+        changed = replace(simulation, auto_precompute=False, duration=2 * simulation.duration)
+        window.document.apply(
+            replace_node(window.document.project, SIMULATION_PATH, changed, "Change")
+        )
+        window.document.select(LENS_PATH)
+    settle()
+    assert window.document.project.simulation == changed
+
+    view = window.views.field_view
+    start = position(view, START.x, START.y)
+    drag(view, start, start + QPointF(30, 0), start + QPointF(60, 0))
+    assert pose_of(window) != START
+    assert window.document.project.simulation == changed
+
+    nodes = len(window.document.project.scene.optical_elements)
+    window.builder.double_clicked.emit(BuilderItem.CIRCLE)
+    settle()
+    assert len(window.document.project.scene.optical_elements) == nodes + 1
+    assert window.document.project.simulation == changed
+
+    QTest.keyClick(view.plot_widget, Key.Key_Left)
+    assert window.document.project.simulation == changed
+    assert not window.precompute_bar.automatic_button.isChecked()
