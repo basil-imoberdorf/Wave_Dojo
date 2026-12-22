@@ -545,10 +545,16 @@ The packages build on each other: do them in order, one at a time.
 ### WP2.11 Focal points
 
 - [ ] **Status**
-- **Goal:** a small crosshair shows where a Lens should focus. Asked for by the user on 2026-12-22, brought forward from M3.
-- **Known from M1:** the brightest point lies short of the paraxial focus, by 3.8% of f at NA 0.25 and 6.6% at NA 0.33, from physics alone. The Presets have an NA near 0.3. So a crosshair at the paraxial focus alone will look like an error of the simulation. What exactly is drawn is the user's decision, and is written here before the package starts.
-- **Deliverables:** the marks for Lenses and Curved Mirrors (f = R/2), for diverging ones as virtual focal points that look different, none for a flat plate. They follow while a Lens is moved, rotated or reshaped. The focal length among the calculated values in the Properties panel.
-- **Acceptance:** thick-lens values against numbers calculated independently, and against the V3 example's simulated focus. Dimensional check.
+- **Goal:** one sees where a Lens should focus, and how far the real focus is from the textbook one. Asked for by the user on 2026-12-22, brought forward from M3.
+- **Known from M1:** the brightest point lies short of the paraxial focus, by 3.8% of f at NA 0.25 and 6.6% at NA 0.33, from physics alone (diffraction and spherical aberration). The Presets have an NA near 0.3.
+- **Decided by the user on 2026-12-22: both marks.** A small **crosshair at the paraxial (textbook) focal point**, and a **small dot where the brightest point is expected**.
+- **Deliverables:**
+  1. **Crosshairs** at the paraxial focal points on both sides of every Lens (thick-lens formula, n at the Design Wavelength), and at that of every Curved Mirror (|R|/2 in front of a concave one). Those of a diverging Lens or a convex mirror are virtual, and look different. None for a plate without power.
+  2. **The dot:** the brightest point on the axis for a plane wave along the axis that fills the whole aperture, with the Design Wavelength. Calculated on the CPU from the exact path of the rays through the Lens and the interference of what leaves it (2D, no paraxial approximation), without the solver. On each side for light from the other one, because an asymmetric Lens has different aberrations in the two directions. No dot where there is no real focus.
+  3. They follow while the node is moved, rotated or reshaped, and never hide the focus itself.
+  4. **Calculated values in the Properties panel:** the focal length, and the distances of both marks from the Lens. In words: what the dot assumes, and that another Source (shorter than the aperture, tilted, a Point Source) focuses elsewhere.
+- **Not here:** marks that take the actual Sources or other elements in the way into account; elements on an Optical Axis get marks if that costs nothing extra.
+- **Acceptance:** the paraxial values agree with independently calculated numbers, for all five Presets in both directions. The dot agrees with the simulated brightest point on the axis (time-averaged Intensity) for at least three Lenses of different NA and form and one concave mirror. State the differences, and set the test's tolerance from the grid error known from V3, not from the result. 60 Frames per second while a Lens is reshaped. Dimensional check. New README pictures, which still show the old round handle.
 
 ## M3: Optical design convenience (outline)
 
