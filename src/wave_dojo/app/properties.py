@@ -54,8 +54,7 @@ from wave_dojo.app.defaults import (
     builder_node,
     default_absorber,
 )
-from wave_dojo.app.estimates import checkpoint_budget
-from wave_dojo.app.number_text import FEMTOSECOND, GIBIBYTE, short_text
+from wave_dojo.app.number_text import FEMTOSECOND, short_text
 from wave_dojo.model import (
     MATERIAL_LIBRARY_NAMES,
     SPEED_OF_LIGHT,
@@ -250,11 +249,6 @@ def position_unit(extent_name: str, extent: float, relative: bool) -> Unit:
     )
 
 
-GIBIBYTES = Unit(
-    symbol="GiB",
-    to_shown=lambda size, _wavelength: size / GIBIBYTE,
-    to_model=lambda number, _wavelength: round(float(number) * GIBIBYTE),
-)
 PERIODS_PER_SECOND = _as_it_is("Periods/s")
 PLAIN_NUMBER = _as_it_is("")
 
@@ -266,9 +260,9 @@ PLAIN_NUMBER = _as_it_is("")
 
 @dataclass(frozen=True, kw_only=True)
 class Special:
-    """The one value of a number field that isn't a number: a flat surface, a collimated beam, the
-    default Checkpoint budget, or a wavelength that follows the Design Wavelength. The panel has a
-    button for it beside the number."""
+    """The one value of a number field that isn't a number: a flat surface, a collimated
+    beam, or a wavelength that follows the Design Wavelength. The panel has a button for it beside
+    the number."""
 
     value: object  # the stored value
     label: str  # of the button
@@ -424,12 +418,6 @@ def _starting_focus_distance(read: Read, project: Project) -> float:
     scene = project.scene
     step = tidy_step(scene.design_wavelength)  # [m]
     return max(step, round_to_step(scene.height, step))
-
-
-def _starting_budget(read: Read, project: Project) -> int:
-    """This machine's default budget [byte], in whole tenths of a GiB."""
-    default = checkpoint_budget(SimulationSettings(duration=1.0))  # [byte]
-    return int(max(1, round(10 * default / GIBIBYTE)) * GIBIBYTE / 10)
 
 
 # ============================================
@@ -711,22 +699,6 @@ FIELDS: dict[type, tuple[Entry, ...]] = {
                 "Simulated time, in Periods of the Design Wavelength. In one Period, light\n"
                 "travels one Design Wavelength in vacuum.\n"
                 "In fs: type for example 500 fs."
-            ),
-        ),
-        NumberField(
-            name="checkpoint_budget",
-            label="Checkpoint budget",
-            unit=GIBIBYTES,
-            tooltip=(
-                "The most main memory (RAM) the Checkpoints may take.\n"
-                "More Checkpoints make jumping to another moment quicker."
-            ),
-            special=Special(
-                value=None,
-                label="Default",
-                shown="25% of RAM",
-                tooltip="A quarter of the main memory of the computer that runs the Precompute.",
-                start=_starting_budget,
             ),
         ),
         ToggleField(

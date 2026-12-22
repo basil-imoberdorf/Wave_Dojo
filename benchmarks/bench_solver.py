@@ -10,7 +10,7 @@ reports:
   over several runs, with the median,
 - the time to create a solver (allocation plus kernel compilation, first steps included), and to
   load a Medium into it again,
-- the time of get_state and set_state (one Checkpoint save and load, for WP1.8's seek budget),
+- the time of save_state and set_state (one Checkpoint saved and loaded),
 - the same throughput with Sources active at every step (a focused Continuous Wave Gaussian
   Beam across 60% of the Scene's height and a Continuous Wave Point Source), and the time to
   load them (rasterize, upload, and the first call that compiles the kernel with Sources).
@@ -209,16 +209,18 @@ def benchmark_size(
 
     rates = measure_rates(solver, steps, runs)
 
-    get_times = []
+    save_times = []
     set_times = []
     for _ in range(5):
         start = time.perf_counter()
-        checkpoint = solver.get_state()
-        get_times.append(time.perf_counter() - start)
+        checkpoint = solver.save_state()
+        solver.synchronize()
+        save_times.append(time.perf_counter() - start)
         start = time.perf_counter()
         solver.set_state(checkpoint)
         solver.synchronize()
         set_times.append(time.perf_counter() - start)
+        checkpoint.free()
 
     start = time.perf_counter()
     sources = benchmark_sources(scene)
@@ -242,8 +244,8 @@ def benchmark_size(
     )
     print(
         f"        load_medium {statistics.median(load_times) * 1e3:.1f} ms, "
-        f"get_state {statistics.median(get_times) * 1e3:.0f} ms, "
-        f"set_state {statistics.median(set_times) * 1e3:.0f} ms"
+        f"save_state {statistics.median(save_times) * 1e3:.1f} ms, "
+        f"set_state {statistics.median(set_times) * 1e3:.1f} ms"
     )
     print(
         f"        load_sources ({entry_count} Source cells) {load_sources_time * 1e3:.0f} ms, "

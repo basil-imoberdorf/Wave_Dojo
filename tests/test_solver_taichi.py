@@ -145,7 +145,7 @@ def test_both_solvers_agree_after_the_complete_run_of_an_example(taichi_gpu, cud
     project = load_project(EXAMPLES_FOLDER / f"{name}.json")
     scene = project.scene
     medium = Medium.from_rasterized(rasterize(scene), scene.design_wavelength, scene.sources)
-    steps = estimate_precompute(project, CALIBRATION, total_memory=16 * 2**30).total_steps
+    steps = estimate_precompute(project, CALIBRATION).total_steps
     states = []
     for solver_class in (TaichiSolver, CudaSolver):
         with solver_class(medium) as solver:

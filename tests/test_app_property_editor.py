@@ -495,12 +495,6 @@ SETTINGS_CASES = {
         {"cell_size": WAVELENGTH / 13},
     ),
     (SimulationSettings, "duration"): (SIMULATION_PATH, ("duration",), "77", {"duration": 77 * T}),
-    (SimulationSettings, "checkpoint_budget"): (
-        SIMULATION_PATH,
-        ("checkpoint_budget",),
-        "1.5",
-        {"checkpoint_budget": 3 * 2**29},
-    ),
     (SimulationSettings, "auto_precompute"): (
         SIMULATION_PATH,
         ("auto_precompute",),
@@ -1195,16 +1189,6 @@ def test_a_collimated_beam_has_a_way_in_and_out():
     assert desk.node.shape.focus_distance == pytest.approx(33e-6)
     desk.editor.set_special(placed, True)
     assert desk.node.shape.focus_distance == math.inf
-
-
-def test_the_default_checkpoint_budget_has_a_way_in_and_out():
-    desk = Desk(project_with(), SIMULATION_PATH)
-    placed = desk.field("checkpoint_budget")
-    assert desk.editor.text(placed) == "25% of RAM" and desk.editor.unit_text(placed) == "GiB"
-    desk.editor.set_special(placed, False)
-    assert desk.node.checkpoint_budget > 2**28 and not desk.editor.has_draft
-    desk.editor.set_special(placed, True)
-    assert desk.node.checkpoint_budget is None
 
 
 def test_periodic_edges_lose_their_kinds_and_get_absorbing_ones_back():

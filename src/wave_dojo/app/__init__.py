@@ -2,19 +2,19 @@
 (SPEC §4, §4.1, §4.2), the playback clock and Frames (SPEC §4.1, §6), and editing: the open
 document, the edit operations and the defaults of new items (SPEC §5, §6).
 
-Importing this package loads no Taichi. Only the Simulation's solver and the worker thread do,
-when they start.
+Importing this package touches no GPU. Only the Simulation's solver and the worker thread do, when
+they start.
 
 - ``estimate_precompute(project, calibration)``: GPU memory, Checkpoint memory, Precompute time,
   longest seek, cells per wavelength and warnings (``estimates``).
-- ``Simulation``: Precompute and seek, synchronous, on the thread that initialized Taichi
-  (``simulation``). ``simulation_inputs(project)`` is what a Precompute depends on.
-- ``SimulationWorker``: a dedicated thread that owns Taichi and a Simulation. Other threads talk
+- ``Simulation``: Precompute and seek, synchronous, on one thread (``simulation``).
+  ``simulation_inputs(project)`` is what a Precompute depends on.
+- ``SimulationWorker``: a dedicated thread that owns the Simulation. Other threads talk
   to it through futures (``worker``).
 - ``MachineCalibration``: this machine's measured speeds, cached once per machine
   (``calibration``).
 - ``PrecomputeController``: when to start, cancel, wait for or refuse a Precompute, and which run
-  is the present Scene's (``precompute_controller``). ``free_gpu_memory`` for its first limit
+  is the present Scene's (``precompute_controller``). ``gpu_memory_limit`` for its first limit
   (``gpu_memory``).
 - ``PlaybackClock``, ``FramePipeline``, ``FrameRequest`` and ``render_frame``: which step to show,
   and the Frames the worker computes for the views (``playback``).
@@ -121,13 +121,11 @@ from wave_dojo.app.estimates import (
     SEEK_TIME_LIMIT,
     PrecomputeEstimate,
     cells_per_wavelength,
-    checkpoint_budget,
     estimate_precompute,
     gpu_memory_estimate,
     maximum_refractive_index,
     minimum_checkpoint_interval,
     solver_gpu_memory,
-    system_memory,
     total_steps,
 )
 from wave_dojo.app.focal_points import (
@@ -138,7 +136,7 @@ from wave_dojo.app.focal_points import (
     focal_points,
     scene_focal_marks,
 )
-from wave_dojo.app.gpu_memory import NotEnoughGpuMemoryError, free_gpu_memory
+from wave_dojo.app.gpu_memory import NotEnoughGpuMemoryError, free_gpu_memory, gpu_memory_limit
 from wave_dojo.app.node_dragging import (
     ROTATION_HANDLE_RADIUS,
     Grip,
@@ -264,7 +262,6 @@ __all__ = [
     "builder_node",
     "cells_per_vacuum_wavelength",
     "cells_per_wavelength",
-    "checkpoint_budget",
     "colormap_of",
     "colormap_table",
     "damping_from_absorption_length",
@@ -284,6 +281,7 @@ __all__ = [
     "free_gpu_memory",
     "gain_of",
     "gpu_memory_estimate",
+    "gpu_memory_limit",
     "grip_at",
     "handles",
     "load_calibration",
@@ -318,7 +316,6 @@ __all__ = [
     "simulation_inputs",
     "solver_gpu_memory",
     "steps_per_period",
-    "system_memory",
     "tidy_step",
     "total_steps",
     "tree_entries",

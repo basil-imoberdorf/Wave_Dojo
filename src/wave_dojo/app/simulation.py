@@ -1,20 +1,19 @@
 """Simulation: runs a Precompute and seeks within it, on one long-lived Solver (SPEC §4.1).
 
-``Simulation`` is synchronous and not thread-safe. Every call must come from the thread that
-initialized Taichi, because Taichi compiles only on that thread. In the app, that is the
-``SimulationWorker`` thread (``worker.py``). Tests call it directly on the main thread.
+``Simulation`` is synchronous and not thread-safe: every call must come from one thread. In the
+app, that is the ``SimulationWorker`` thread (``worker.py``). Tests call it directly on the main
+thread.
 
 **Precompute.** Rasterize the Scene, load the Medium and Sources into the solver, and step from
 rest to the end of the simulated duration. A Checkpoint is saved at every step of the
-``CheckpointPlan`` that ``estimate_precompute`` returns, so the estimate and the run agree.
-Stepping goes in chunks of about 25 ms, each followed by ``synchronize``:
+``CheckpointPlan`` that ``estimate_precompute`` returns. Stepping goes in chunks of about 25 ms,
+each followed by ``synchronize``:
 
-- cancelling takes effect after the current chunk. Rasterizing and compiling can't be
-  interrupted: under 0.2 s at 2048² for the first, and 1 to 3 s for the second after a change
-  of grid shape (``taichi_solver``),
+- cancelling takes effect after the current chunk. Rasterizing can't be interrupted (under 0.2 s
+  at 2048²),
 - progress is reported after each chunk,
-- Taichi holds the GIL while it waits for the GPU, so short chunks keep other Python threads (the
-  GUI) running.
+- chunks consist of whole launches (``STEPS_PER_LAUNCH``), because a launch of fewer steps takes
+  about as long as a full one.
 
 A cancelled Precompute keeps what it computed: seeks work up to its last step. One that fails
 (no memory left, a grid the solver refuses) leaves nothing behind, not even the solver, which may
@@ -25,9 +24,14 @@ to m. If the solver is already between that Checkpoint and m (as in playback), i
 on from where it is. Both give the same bits, because a step depends only on the state
 (SPEC §3.3, V6).
 
-**One solver for the whole session.** A new solver compiles its kernels (1 to 3 s at 2048²).
-``load_medium`` reuses the fields when the grid shape is unchanged (WP1.5 notes). The old
-Checkpoints are dropped as soon as a new Precompute starts, so two runs never share the RAM.
+**One solver for the whole session.** ``load_medium`` reuses the GPU memory when the grid shape is
+unchanged.
+
+**GPU memory.** The Checkpoints are in GPU memory, beside the solver (ADR 0007). A Precompute first
+frees those of the previous run, and then asks once how much memory it may take
+(``gpu_memory.gpu_memory_limit``), because that changes with what other programs do. The plan made
+with this number is the one it follows, and the one in its result. An estimate made earlier may
+differ. The memory is freed here, on the solver's thread, not when Python deletes an object.
 """
 
 import threading
@@ -37,22 +41,19 @@ from dataclasses import dataclass, replace
 
 from wave_dojo.app.calibration import MachineCalibration
 from wave_dojo.app.checkpoints import CheckpointStore
-from wave_dojo.app.estimates import (
-    PrecomputeEstimate,
-    estimate_precompute,
-    solver_gpu_memory,
-    system_memory,
-)
+from wave_dojo.app.estimates import PrecomputeEstimate, estimate_precompute, solver_gpu_memory
+from wave_dojo.app.gpu_memory import gpu_memory_limit
 from wave_dojo.model import Project, Scene
 from wave_dojo.raster import Overlap, rasterize
 from wave_dojo.solver import Medium, Solver
+from wave_dojo.solver.cuda_kernels import STEPS_PER_LAUNCH
 
 CHUNK_TARGET_TIME = 0.025  # [s] wall-clock time of one stepping chunk between cancel checks
-FIRST_CHUNK_STEPS = 4  # [-] the first chunk may include compiling, so it starts small
 CHUNK_GROWTH_LIMIT = 2.0  # [-] a chunk grows at most this factor over the previous one
 
 type ProgressCallback = Callable[[int, int], None]  # (steps done, total steps) [-]
 type SolverFactory = Callable[[Medium], Solver]
+type MemoryLimit = Callable[[int], int]  # what is held now [byte] → what may be held [byte]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -61,7 +62,6 @@ class SimulationInputs:
 
     scene: Scene  # without Probes and names, and with every Optical Axis taken apart
     duration: float  # [s]
-    checkpoint_budget: int | None  # [byte] None: the machine's default
 
 
 def simulation_inputs(project: Project) -> SimulationInputs:
@@ -80,7 +80,6 @@ def simulation_inputs(project: Project) -> SimulationInputs:
             probes=(),
         ),
         duration=project.simulation.duration,
-        checkpoint_budget=project.simulation.checkpoint_budget,
     )
 
 
@@ -92,7 +91,7 @@ class PrecomputeResult:
     completed: bool  # False: cancelled
     last_step: int  # [-] the last step computed; seeks reach up to here
     checkpoint_count: int  # [-] Checkpoints saved
-    checkpoint_memory: int  # [byte] host RAM they take
+    checkpoint_memory: int  # [byte] GPU memory they take
     overlaps: tuple[Overlap, ...]  # overlapping Optical Elements, from the rasterization
     elapsed_time: float  # [s] wall-clock duration of the Precompute
 
@@ -103,9 +102,9 @@ class PrecomputeResult:
 
 
 def _default_solver_factory(medium: Medium) -> Solver:
-    from wave_dojo.solver.taichi_solver import TaichiSolver
+    from wave_dojo.solver.cuda_solver import CudaSolver
 
-    return TaichiSolver(medium)
+    return CudaSolver(medium)
 
 
 class Simulation:
@@ -113,20 +112,21 @@ class Simulation:
 
     Args:
         calibration: this machine's speeds, which set the shortest Checkpoint interval and the
-            time estimates. None: the interval follows the budget alone. Can be set later.
-        solver_factory: makes a Solver from a Medium; default ``TaichiSolver``.
-        total_memory: system RAM [byte] for the default Checkpoint budget; default: measured.
+            time estimates. None: the interval follows the memory alone. Can be set later.
+        solver_factory: makes a Solver from a Medium; default ``CudaSolver``.
+        memory_limit: says how much GPU memory [byte] the next solver and its Checkpoints may
+            take, given what the present ones hold [byte]. Tests pass a fixed number.
     """
 
     def __init__(
         self,
         calibration: MachineCalibration | None = None,
         solver_factory: SolverFactory | None = None,
-        total_memory: int | None = None,
+        memory_limit: MemoryLimit = gpu_memory_limit,
     ) -> None:
         self.calibration = calibration
         self._solver_factory = solver_factory or _default_solver_factory
-        self._total_memory = system_memory() if total_memory is None else total_memory
+        self._memory_limit = memory_limit
         self._solver: Solver | None = None
         self._store: CheckpointStore | None = None
         self._result: PrecomputeResult | None = None
@@ -149,16 +149,23 @@ class Simulation:
 
     @property
     def gpu_memory(self) -> int:
-        """GPU memory [byte] the solver holds now. A Precompute on another grid frees it first."""
-        solver = self._solver
-        if solver is None:
-            return 0
-        cells_x, cells_y = solver.shape
-        return solver_gpu_memory(cells_x * cells_y)
+        """GPU memory [byte] the solver and the Checkpoints hold now. The next Precompute frees or
+        reuses it."""
+        solver, store = self._solver, self._store
+        held = 0 if store is None else store.nbytes  # [byte]
+        if solver is not None:
+            cells_x, cells_y = solver.shape
+            held += solver_gpu_memory(cells_x * cells_y)
+        return held
+
+    @property
+    def memory_limit(self) -> int:
+        """GPU memory [byte] the next Precompute may take, Checkpoints included, as of now."""
+        return self._memory_limit(self.gpu_memory)
 
     def estimate(self, project: Project) -> PrecomputeEstimate:
-        """The estimate (and Checkpoint plan) a Precompute of the Project would follow."""
-        return estimate_precompute(project, self.calibration, self._total_memory)
+        """The estimate (and Checkpoint plan) a Precompute of the Project would follow now."""
+        return estimate_precompute(project, self.calibration, self.memory_limit)
 
     def precompute(
         self,
@@ -186,9 +193,9 @@ class Simulation:
         progress: ProgressCallback | None,
     ) -> PrecomputeResult:
         start_time = time.perf_counter()  # [s]
-        self._store = None  # free the previous run's Checkpoints first
         self._result = None
-        estimate = self.estimate(project)
+        self._free_checkpoints()
+        estimate = self.estimate(project)  # with the memory there is now (module docstring)
         plan = estimate.checkpoint_plan
         scene = project.scene
 
@@ -211,24 +218,17 @@ class Simulation:
         if cancelled():
             return finish(False, rasterized.overlaps)
         medium = Medium.from_rasterized(rasterized, scene.design_wavelength, scene.sources)
-        new_fields = self._solver is None or self._solver.shape != medium.shape
         if self._solver is None:
             self._solver = self._solver_factory(medium)
         else:
             self._solver.load_medium(medium)  # resets to rest at step 0
         solver = self._solver
-        if new_fields:
-            # Taichi compiles the copy kernels of get_state and set_state on first use, per
-            # field (about 0.3 s at 2048²). Do it now, so the first seek is as quick as the rest.
-            # The same for the render kernel, or the first Frames would stall the GUI.
-            solver.set_state(solver.get_state())
-            solver.prepare_rendering()
         solver.load_sources(scene.sources, scene.design_wavelength)
         store = CheckpointStore(plan)
         self._store = store
         checkpoint_steps = iter(plan.checkpoint_steps)
         next_checkpoint = next(checkpoint_steps, None)
-        chunk_steps = FIRST_CHUNK_STEPS  # [-]
+        chunk_steps = STEPS_PER_LAUNCH  # [-] the speed isn't known yet, so it starts small
         while solver.step_number < plan.total_steps:
             if cancelled():
                 return finish(False, rasterized.overlaps)
@@ -240,9 +240,10 @@ class Simulation:
             chunk_time = time.perf_counter() - chunk_start  # [s]
             if count == chunk_steps:  # a full chunk: aim the next one at the target time
                 scale = CHUNK_TARGET_TIME / max(chunk_time, 1e-6)
-                chunk_steps = max(1, int(chunk_steps * min(scale, CHUNK_GROWTH_LIMIT)))
+                launches = int(chunk_steps * min(scale, CHUNK_GROWTH_LIMIT)) // STEPS_PER_LAUNCH
+                chunk_steps = max(1, launches) * STEPS_PER_LAUNCH
             if solver.step_number == next_checkpoint:
-                store.add(solver.get_state())
+                store.add(solver.save_state())
                 next_checkpoint = next(checkpoint_steps, None)
             if progress is not None:
                 progress(solver.step_number, plan.total_steps)
@@ -274,10 +275,16 @@ class Simulation:
         except Exception:  # the failure that led here is the one to report
             self._solver = None
 
+    def _free_checkpoints(self) -> None:
+        """Give the memory of all Checkpoints back. There is nothing to seek in afterwards."""
+        store, self._store = self._store, None
+        if store is not None:
+            store.free()
+
     def close(self) -> None:
         """Free the solver and the Checkpoints."""
-        self._store = None
         self._result = None
+        self._free_checkpoints()
         if self._solver is not None:
             self._solver.close()
             self._solver = None

@@ -143,9 +143,7 @@ def full_project() -> Project:
     )
     return Project(
         scene=scene,
-        simulation=SimulationSettings(
-            duration=1.234e-13, checkpoint_budget=4_000_000_000, auto_precompute=False
-        ),
+        simulation=SimulationSettings(duration=1.234e-13, auto_precompute=False),
         display=DisplaySettings(
             field_colormap=FieldColormap.RED_WHITE_BLUE,
             intensity_colormap=IntensityColormap.VIRIDIS,
@@ -203,8 +201,29 @@ def test_minimal_file_gets_defaults():
     project = project_from_dict(minimal_project_dict())
     assert project.scene.edges == Edges.uniform(EdgeKind.ABSORBING)
     assert project.display == DisplaySettings()
-    assert project.simulation.checkpoint_budget is None
     assert project.simulation.auto_precompute is True
+
+
+@pytest.mark.parametrize("budget", [None, 4_000_000_000, "a quarter"])
+def test_the_checkpoint_budget_of_an_older_file_is_dropped(budget, tmp_path):
+    """It was a setting until WP3.3. The file opens, and saving it loses the key."""
+    data = minimal_project_dict()
+    data["simulation"]["checkpoint_budget"] = budget
+    path = tmp_path / "old.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    project = load_project(path)
+    assert project == project_from_dict(minimal_project_dict())
+    save_project(project, path)
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["format_version"] == FORMAT_VERSION == 1
+    assert saved["simulation"] == {"duration": 1e-13, "auto_precompute": True}
+
+
+def test_only_that_old_key_is_accepted():
+    data = minimal_project_dict()
+    data["simulation"] |= {"checkpoint_budget": None, "checkpoint_limit": 1}
+    with pytest.raises(ProjectError, match="unknown key 'checkpoint_limit'"):
+        project_from_dict(data)
 
 
 def test_names_and_unlinked_display_settings_are_in_the_file(full_project):

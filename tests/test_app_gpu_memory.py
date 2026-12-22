@@ -1,21 +1,24 @@
-"""Reading the free GPU memory (SPEC §4.1, WP2.4), and what a solver adds to it. Only reads: no
-test here allocates anything on the GPU."""
+"""Reading the free GPU memory (WP2.4), and the limit for the solver and its Checkpoints (SPEC §4.1,
+WP3.3). No test here allocates anything on the GPU."""
 
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+from test_app_checkpoints import StateStub
 
 from wave_dojo.app import (
+    CheckpointStore,
     NotEnoughGpuMemoryError,
     Simulation,
     free_gpu_memory,
     gpu_memory,
+    gpu_memory_limit,
+    plan_checkpoints,
     solver_gpu_memory,
 )
 from wave_dojo.app import worker as worker_module
-from wave_dojo.app.estimates import TAICHI_START_MEMORY
 
 NVIDIA_SMI = shutil.which("nvidia-smi") or "C:/Windows/System32/nvidia-smi.exe"
 MIB = 2**20  # [byte]
@@ -46,23 +49,49 @@ def test_without_an_nvidia_driver_it_is_unknown(monkeypatch):
         gpu_memory._open_nvml.cache_clear()
 
 
+GB = 10**9  # [byte]
+
+
+@pytest.mark.parametrize(
+    ("free", "held", "limit"),
+    [
+        (7.5, 0.0, 5.0),  # never more than 5 GB
+        (6.0, 0.0, 5.0),
+        (4.0, 0.0, 3.0),  # 1 GB stays free
+        (4.0, 2.5, 5.0),  # what the present solver and Checkpoints hold counts as free
+        (0.5, 2.0, 1.5),
+        (0.7, 0.0, 0.0),
+        (None, 0.0, 5.0),  # unknown
+    ],
+)
+def test_the_limit_is_5_gb_and_1_gb_stays_free(monkeypatch, free, held, limit):
+    monkeypatch.setattr(
+        gpu_memory, "free_gpu_memory", lambda: None if free is None else round(free * GB)
+    )
+    assert gpu_memory_limit(round(held * GB)) == round(limit * GB)
+
+
 class SolverStub:
     shape = (2208, 2208)  # [-] cells
 
 
-def test_what_the_solver_holds_counts_as_available(monkeypatch):
+def test_the_worker_counts_what_its_solver_and_checkpoints_hold(monkeypatch):
     """A worker that never starts its thread, with an injected reading."""
-    monkeypatch.setattr(worker_module, "free_gpu_memory", lambda: 5000 * MIB)
+    monkeypatch.setattr(gpu_memory, "free_gpu_memory", lambda: 3 * GB)
     worker = object.__new__(worker_module.SimulationWorker)
-    worker._simulation = None  # Taichi hasn't started, so its own share is still to come
-    assert worker.available_gpu_memory() == 5000 * MIB - TAICHI_START_MEMORY
-    worker._simulation = Simulation(total_memory=16 * 2**30)
-    assert worker.available_gpu_memory() == 5000 * MIB
+    worker._memory_limit = gpu_memory_limit
+    worker._simulation = None  # not started yet
+    assert worker.available_gpu_memory() == 2 * GB
+    worker._simulation = Simulation()
+    assert worker.available_gpu_memory() == 2 * GB
     worker._simulation._solver = SolverStub()
-    assert worker.available_gpu_memory() == 5128 * MIB  # 128 MiB at 2208² (SPEC §4.2)
-    assert solver_gpu_memory(2208 * 2208) == 128 * MIB
-    monkeypatch.setattr(worker_module, "free_gpu_memory", lambda: None)
-    assert worker.available_gpu_memory() is None
+    cells = 2208 * 2208  # [-]
+    assert worker.available_gpu_memory() == 2 * GB + solver_gpu_memory(cells)
+    plan = plan_checkpoints(total_steps=60, cell_count=cells, budget=GB, minimum_interval=30)
+    worker._simulation._store = CheckpointStore(plan)
+    for step_number in plan.checkpoint_steps:
+        worker._simulation._store.add(StateStub(step_number, nbytes=12 * cells))
+    assert worker.available_gpu_memory() == 2 * GB + (22 + 2 * 12) * cells
 
 
 def test_the_error_carries_both_numbers():

@@ -218,7 +218,6 @@ def project_to_dict(project: Project) -> dict:
         },
         "simulation": {
             "duration": simulation.duration,
-            "checkpoint_budget": simulation.checkpoint_budget,
             "auto_precompute": simulation.auto_precompute,
         },
         "display": {
@@ -336,16 +335,6 @@ class _ObjectReader:
             raise self._type_error(key, "a number or null")
         return float(value)
 
-    def integer_or_null(self, key: str, default: object = _MISSING) -> int | None:
-        if not self._has(key, default):
-            return default
-        value = self._data[key]
-        if value is None:
-            return None
-        if isinstance(value, bool) or not isinstance(value, int):
-            raise self._type_error(key, "an integer or null")
-        return value
-
     def boolean(self, key: str, default: object = _MISSING) -> bool:
         if not self._has(key, default):
             return default
@@ -411,6 +400,10 @@ class _ObjectReader:
             raise self._type_error(key, "an array")
         item_path = _join(self.path, key)
         return [(f"{item_path}[{index}]", item) for index, item in enumerate(value)]
+
+    def ignore(self, key: str) -> None:
+        """Accept a key that files from older versions have, whatever its value, and drop it."""
+        self._data = {name: value for name, value in self._data.items() if name != key}
 
     def finish(self) -> None:
         unknown = sorted(set(self._data) - self._read)
@@ -675,11 +668,11 @@ def _read_scene(reader: _ObjectReader) -> Scene:
 
 
 def _read_simulation(reader: _ObjectReader) -> SimulationSettings:
+    reader.ignore("checkpoint_budget")  # a setting until WP3.3
     result = _build(
         reader.path,
         SimulationSettings,
         duration=reader.number("duration"),
-        checkpoint_budget=reader.integer_or_null("checkpoint_budget", None),
         auto_precompute=reader.boolean("auto_precompute", True),
     )
     reader.finish()

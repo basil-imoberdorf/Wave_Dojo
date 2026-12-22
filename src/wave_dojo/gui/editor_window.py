@@ -19,7 +19,7 @@ difference whether a change comes from a control, from undo or from another file
 also tells the ``PrecomputeController``, and ``_show_precompute`` brings the views, the Player and
 the bars up to date with it, before Qt can paint anything: an edit greys out the Frames at once.
 
-**Threads.** The window lives on the GUI thread and never calls Taichi: Precomputes and Frames run
+**Threads.** The window lives on the GUI thread and never calls the GPU: Precomputes and Frames run
 on the ``SimulationWorker`` thread.
 
 **The layout** of the panels, the size of the window and of the views are remembered in the user's
@@ -124,8 +124,8 @@ class EditorWindow(QMainWindow):
     """The editor. Call ``start`` after showing it.
 
     Args:
-        worker: the Taichi worker; the window closes it when it closes. None only in tests that
-            don't call ``start``.
+        worker: does all work on the GPU; the window closes it when it closes. None only in tests
+            that don't call ``start``.
         user_folder: where the settings, the layout and the recovery copy are kept.
         project: the Project to open. None: a new one that suits the screen.
         path: the file the Project was read from.

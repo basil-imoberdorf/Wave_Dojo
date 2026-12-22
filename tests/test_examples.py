@@ -65,9 +65,9 @@ def test_example_file_matches_its_generator(name):
 @pytest.fixture(scope="module")
 def simulation(solver_class):
     """One Simulation for all examples: all but the 2048² Lens share the grid shape, so the
-    fields and kernels are reused. A fixed system RAM (budget 1 GiB) keeps the Checkpoint plan the
-    same on every machine."""
-    shared = Simulation(solver_factory=solver_class, total_memory=4 * 2**30)
+    fields and kernels are reused. A fixed memory limit keeps the Checkpoint plan the same whatever
+    else is on the GPU."""
+    shared = Simulation(solver_factory=solver_class, memory_limit=lambda held: 10**9)
     yield shared
     shared.close()
 

@@ -80,7 +80,7 @@ class SerialWorker:
     def __init__(self, pieces: int = 4) -> None:
         self.pieces = pieces
         self.calibration = FAKE_CALIBRATION
-        self.free_memory: int | None = 7 * GIB  # [byte]
+        self.available_memory = 4 * GIB  # [byte] for the solver and its Checkpoints
         self.error: Exception | None = None  # what the next Precompute fails with
         self.queue: deque = deque()
         self.jobs: list[FakeJob] = []  # every Precompute ever asked for
@@ -91,7 +91,7 @@ class SerialWorker:
     # ---- what the controller and the window call ----
 
     def available_gpu_memory(self):
-        return self.free_memory
+        return self.available_memory
 
     def start_precompute(self, project, progress=None) -> FakeJob:
         self.cancel_precompute()

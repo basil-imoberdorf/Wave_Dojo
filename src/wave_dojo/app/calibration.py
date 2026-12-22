@@ -5,20 +5,19 @@ The Precompute time and seek time estimates, and the shortest worthwhile Checkpo
 come from six measured numbers (``MachineCalibration``):
 
 - the step throughput in cell-updates/s on a 2048² grid with the full medium and Sources, and
-  every cell active: once with an absorbing Material, once without. Without one, the step
-  kernel doesn't read the damping field and runs about 1.17× faster (WP1.13). The throughput is
-  the same from 2048² to 4416² (WP1.16), so one grid size is enough,
+  every cell active: once with an absorbing Material, once without. (That made a difference
+  with Taichi. The ``CudaSolver`` is about equally fast, so WP3.4 will drop one of them.)
 - the shortest time per step, on a tiny grid with a Source. It is the launch cost, which limits
   small grids and small active regions,
-- the speed of saving and loading a Checkpoint (``get_state``, ``set_state``) in bytes/s,
+- the speed of saving and loading a Checkpoint (``save_state``, ``set_state``) in bytes/s. Both
+  stay within GPU memory. Saving includes getting the memory for it, which takes most of the time,
 - the Scene set-up speed in cells/s, on a typical Scene, warm: rasterizing it (WP1.11), making
   the Medium and copying it to the GPU. The copy takes about three times as long as the
   rasterization (WP1.16).
 
-``measure_machine`` takes about 7 s, most of it compiling kernels for its two grids. It needs
-Taichi, so it must run on the thread that initialized Taichi. The rest of this module is pure
-Python: the dataclass and its JSON cache, keyed by Taichi backend and machine name. A cache from
-another machine, backend or ``CALIBRATION_VERSION`` is ignored.
+``measure_machine`` needs the GPU. The rest of this module is pure Python: the dataclass and its
+JSON cache, keyed by the names of the GPU and of the machine. A cache from another machine, GPU or
+``CALIBRATION_VERSION`` is ignored.
 """
 
 import json
@@ -33,13 +32,14 @@ import numpy as np
 
 from wave_dojo.app.checkpoints import CHECKPOINT_BYTES_PER_CELL
 from wave_dojo.app.user_settings import default_user_folder
+from wave_dojo.solver.cuda_kernels import STEPS_PER_LAUNCH
 
-CALIBRATION_VERSION = 6  # [-] bump when the measurement or the solver changes in speed
+CALIBRATION_VERSION = 7  # [-] bump when the measurement or the solver changes in speed
 CALIBRATION_GRID_CELLS = 2048  # [-] padded edge of the calibration grid (SPEC §8 target size)
 LAUNCH_GRID_CELLS = 64  # [-] edge of the tiny grid that measures the launch cost
 _TIMED_RUN_DURATION = 0.3  # [s] wall-clock time of each timed stepping run
 _TIMED_RUNS = 3  # [-]
-_CHUNK_STEPS = 64  # [-] steps between synchronizations while timing
+_CHUNK_STEPS = 10 * STEPS_PER_LAUNCH  # [-] steps between synchronizations while timing
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -49,10 +49,10 @@ class MachineCalibration:
     cell_update_rate: float  # [1/s] cell-updates per second on a 2048² grid, no absorbing Material
     absorbing_cell_update_rate: float  # [1/s] the same with an absorbing Material
     minimum_step_time: float  # [s] time per step on a tiny grid (launch cost)
-    checkpoint_save_rate: float  # [byte/s] get_state
+    checkpoint_save_rate: float  # [byte/s] save_state
     checkpoint_load_rate: float  # [byte/s] set_state
     scene_setup_rate: float  # [1/s] cells per second to rasterize a Scene and load its Medium
-    backend: str  # Taichi arch name, e.g. "cuda"
+    backend: str  # the GPU's name (``cuda_driver.device_name``)
     machine: str  # platform.node()
     calibration_version: int = CALIBRATION_VERSION
 
@@ -97,7 +97,7 @@ def default_calibration_path() -> Path:
 
 
 def load_calibration(path: Path, backend: str) -> MachineCalibration | None:
-    """The cached calibration for this machine and Taichi backend, or None if there is none
+    """The cached calibration for this machine and GPU, or None if there is none
     or it doesn't match (other machine, backend or calibration version, or unreadable)."""
     try:
         calibration = MachineCalibration(**json.loads(Path(path).read_text(encoding="utf-8")))
@@ -120,7 +120,7 @@ def save_calibration(calibration: MachineCalibration, path: Path) -> None:
 
 
 # ============================================
-# MEASUREMENT (needs Taichi, on the thread that initialized it)
+# MEASUREMENT (needs the GPU)
 # ============================================
 
 
@@ -243,18 +243,18 @@ def _median_time(action: Callable[[], object], repeats: int = 3) -> float:
 
 
 def measure_machine(backend: str, solver_factory=None) -> MachineCalibration:
-    """Measure this machine (about 7 s). Run it on the thread that initialized Taichi.
+    """Measure this machine.
 
     Args:
-        backend: the Taichi arch name the result is cached under, e.g. "cuda".
-        solver_factory: makes a Solver from a Medium; default ``TaichiSolver``.
+        backend: the name of the GPU, which the result is cached under.
+        solver_factory: makes a Solver from a Medium; default ``CudaSolver``.
     """
     from wave_dojo.model import ContinuousWave, PointSource, Pose, Source
     from wave_dojo.raster import rasterize
     from wave_dojo.solver import Medium
 
     if solver_factory is None:
-        from wave_dojo.solver.taichi_solver import TaichiSolver as solver_factory
+        from wave_dojo.solver.cuda_solver import CudaSolver as solver_factory
 
     project = calibration_project()
     scene = project.scene
@@ -264,27 +264,33 @@ def measure_machine(backend: str, solver_factory=None) -> MachineCalibration:
 
     with solver_factory(medium) as solver:
         step_rates = {}
-        # the Scene has an absorbing stop. Without it (same grid, so no new memory) the kernel
-        # doesn't read the damping field. The stop is last, so its state is the one saved
+        # the Scene has an absorbing stop. It is last, so its state is the one saved
         for absorbing in (False, True):
             solver.load_medium(
                 medium if absorbing else replace(medium, damping=np.zeros(medium.shape))
             )
             solver.load_sources(scene.sources, scene.design_wavelength)
             _activate_every_cell(solver)
-            solver.step(4)  # compiles both ping-pong instances of the kernel with Sources
             solver.synchronize()
             step_rates[absorbing] = statistics.median(
                 timed_step_rate(solver) for _ in range(_TIMED_RUNS)
             )
-        state = solver.get_state()
-        save_time = _median_time(solver.get_state)  # [s]
+        checkpoints = []
 
-        def load() -> None:
-            solver.set_state(state)
+        def save() -> None:
+            checkpoints.append(solver.save_state())
             solver.synchronize()
 
-        load_time = _median_time(load)  # [s]
+        def load() -> None:
+            solver.set_state(checkpoints[0])
+            solver.synchronize()
+
+        try:
+            save_time = _median_time(save)  # [s]
+            load_time = _median_time(load)  # [s]
+        finally:
+            for checkpoint in checkpoints:
+                checkpoint.free()
 
         def set_up_scene() -> None:
             solver.load_medium(Medium.from_rasterized(rasterize(scene), scene.design_wavelength))
@@ -308,11 +314,9 @@ def measure_machine(backend: str, solver_factory=None) -> MachineCalibration:
         amplitude=1.0,
         shape=PointSource(),
         time_signal=ContinuousWave.with_default_ramp(scene.design_wavelength),
-    )  # a step with Sources takes one more GPU task, about 25 µs
+    )
     with solver_factory(tiny_medium) as tiny_solver:
         tiny_solver.load_sources([tiny_source], scene.design_wavelength)
-        tiny_solver.step(4)
-        tiny_solver.synchronize()
         tiny_step_rate = statistics.median(timed_step_rate(tiny_solver) for _ in range(_TIMED_RUNS))
 
     return MachineCalibration(

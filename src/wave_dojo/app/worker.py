@@ -1,8 +1,7 @@
-"""SimulationWorker: all Taichi work on one dedicated thread (SPEC §4).
+"""SimulationWorker: all GPU work on one dedicated thread (SPEC §4).
 
-Taichi is bound to the thread that initialized it (``taichi_solver`` docstring). The worker
-thread therefore initializes Taichi itself and then runs every job: Precomputes, seeks, Probe
-samples and rendering. Callers on other threads (the GUI) submit jobs and get a
+The worker thread runs every job that needs the solver: Precomputes, seeks, Probe samples and
+rendering. Callers on other threads (the GUI) submit jobs and get a
 ``concurrent.futures.Future`` back, so they never block. Jobs run one at a time, in the order
 they were submitted.
 
@@ -11,17 +10,16 @@ they were submitted.
 - ``submit(function, *args)`` runs ``function(simulation, *args)`` on the worker thread, for
   anything else that needs the solver.
 - The machine calibration is loaded from its cache when the worker starts. If there is none, the
-  first Precompute measures it (about 7 s) and caches it. ``calibrate()`` measures it again.
-- A Precompute that needs more GPU memory than is available fails with
-  ``NotEnoughGpuMemoryError`` before it touches anything: the old Checkpoints stay.
-- ``close()`` cancels, frees the solver and shuts Taichi down on the worker thread. It is also
+  first Precompute measures it (about 3 s) and caches it. ``calibrate()`` measures it again.
+- A Scene whose solver alone needs more GPU memory than it may have fails with
+  ``NotEnoughGpuMemoryError`` before anything is touched: the old Checkpoints stay.
+- ``close()`` cancels, and frees the solver and the Checkpoints on the worker thread. It is also
   registered to run at interpreter exit.
 
-**The GIL.** Taichi holds the GIL during its calls: about 0.4 s for ``ti.init``, about 0.1 s per
-compiled kernel (up to 0.4 s, ``taichi_solver``), about 35 ms per Checkpoint saved or loaded at
-2048², and the wait in each synchronize. Other threads stall for that long (WP1.8 notes). Importing
-Numba and loading the rasterizer's kernel holds it too (about 0.5 s, or about 4 s when the kernel
-must be compiled), so the worker does that when it starts, together with ``ti.init`` (WP1.11).
+**The GIL.** No call of the solver holds the GIL while it waits for the GPU, so the other threads
+go on. Importing Numba and loading the compiled functions of the rasterizer and the solver does hold
+it (about 0.7 s, or several seconds when they must be compiled), so the worker does that when it
+starts, and ``ready`` waits for it.
 """
 
 import atexit
@@ -39,9 +37,10 @@ from wave_dojo.app.calibration import (
     measure_machine,
     save_calibration,
 )
-from wave_dojo.app.estimates import TAICHI_START_MEMORY, gpu_memory_estimate
-from wave_dojo.app.gpu_memory import NotEnoughGpuMemoryError, free_gpu_memory
+from wave_dojo.app.estimates import gpu_memory_estimate
+from wave_dojo.app.gpu_memory import NotEnoughGpuMemoryError, gpu_memory_limit
 from wave_dojo.app.simulation import (
+    MemoryLimit,
     PrecomputeResult,
     ProgressCallback,
     Simulation,
@@ -50,7 +49,7 @@ from wave_dojo.app.simulation import (
 from wave_dojo.model import Project
 from wave_dojo.raster import grid_layout, prepare_rasterizer
 
-_THREAD_NAME = "wave-dojo-taichi"
+_THREAD_NAME = "wave-dojo-solver"
 
 
 class PrecomputeJob:
@@ -74,24 +73,24 @@ class PrecomputeJob:
 
 
 class SimulationWorker:
-    """The dedicated Taichi thread with its Simulation. See the module docstring.
+    """The solver's dedicated thread with its Simulation. See the module docstring.
 
     Args:
         calibration_path: where the machine calibration is cached. None: don't cache it.
-        solver_factory: makes a Solver from a Medium; default ``TaichiSolver``.
-        total_memory: system RAM [byte] for the default Checkpoint budget; default: measured.
+        solver_factory: makes a Solver from a Medium; default ``CudaSolver``.
+        memory_limit: how much GPU memory a Precompute may take, see ``Simulation``.
     """
 
     def __init__(
         self,
         calibration_path: Path | None = default_calibration_path(),  # noqa: B008
         solver_factory: SolverFactory | None = None,
-        total_memory: int | None = None,
+        memory_limit: MemoryLimit = gpu_memory_limit,
     ) -> None:
         self._calibration_path = calibration_path
         self._solver_factory = solver_factory
-        self._total_memory = total_memory
-        self._backend = ""
+        self._memory_limit = memory_limit
+        self._backend = ""  # the GPU's name, which the calibration belongs to
         self._simulation: Simulation | None = None
         self._current_job: PrecomputeJob | None = None
         self._jobs: queue.SimpleQueue = queue.SimpleQueue()
@@ -99,7 +98,7 @@ class SimulationWorker:
         self._closed = False
         self._thread = threading.Thread(target=self._serve, name=_THREAD_NAME, daemon=True)
         self._thread.start()
-        self.ready: Future[None] = self._enqueue(self._start)  # Taichi up, calibration loaded
+        self.ready: Future[None] = self._enqueue(self._start)  # GPU ready, calibration loaded
         atexit.register(self.close)
 
     # --------------------------------------------
@@ -120,20 +119,22 @@ class SimulationWorker:
                 future.set_exception(error)
 
     def _start(self) -> None:
-        from wave_dojo.solver.taichi_solver import initialize_taichi
+        from wave_dojo.solver.cuda_driver import device_name
+        from wave_dojo.solver.cuda_solver import prepare_cuda_solver
 
-        self._backend = initialize_taichi().name
+        prepare_cuda_solver()
+        self._backend = device_name()
         prepare_rasterizer()
-        free_gpu_memory()  # loads NVML here, so that the GUI doesn't wait for it
+        self._memory_limit(0)  # loads NVML here, so that the GUI doesn't wait for it
         calibration = None
         if self._calibration_path is not None:
             calibration = load_calibration(self._calibration_path, self._backend)
-        self._simulation = Simulation(calibration, self._solver_factory, self._total_memory)
+        self._simulation = Simulation(calibration, self._solver_factory, self._memory_limit)
 
     def _require_simulation(self) -> Simulation:
         if self._simulation is None:
             raise RuntimeError(
-                "the SimulationWorker failed to start Taichi; see the exception of its `ready`"
+                "the SimulationWorker failed to start the GPU; see the exception of its `ready`"
             )
         return self._simulation
 
@@ -151,16 +152,13 @@ class SimulationWorker:
         self._calibrate(force=False)
         needed = gpu_memory_estimate(grid_layout(project.scene))  # [byte]
         available = self.available_gpu_memory()  # [byte]
-        if available is not None and needed > available:
+        if needed > available:
             raise NotEnoughGpuMemoryError(needed, available)
         return self._require_simulation().precompute(project, cancel_event, progress)
 
     def _shut_down(self) -> None:
-        from wave_dojo.solver.taichi_solver import shutdown_taichi
-
         if self._simulation is not None:
             self._simulation.close()
-        shutdown_taichi()
 
     # --------------------------------------------
     # From any thread
@@ -171,20 +169,16 @@ class SimulationWorker:
         """This machine's speeds, or None while they aren't measured yet (``calibrate``)."""
         return None if self._simulation is None else self._simulation.calibration
 
-    def available_gpu_memory(self) -> int | None:
-        """GPU memory [byte] that the next Precompute can have: what no program has taken, and
-        what the solver holds now, because a new grid replaces the old one. What Taichi takes at
-        its start is already taken by then, or subtracted here. None: unknown.
+    def available_gpu_memory(self) -> int:
+        """GPU memory [byte] that the next Precompute may take, Checkpoints included
+        (``gpu_memory.gpu_memory_limit``). What the present one holds counts as available.
 
         It takes a few µs on any thread, but while a Precompute runs it can be wrong by the size
-        of a grid, because the solver may be replacing its fields. The Precompute itself checks
+        of a grid or a Checkpoint, because these are being replaced. The Precompute itself checks
         again on the worker thread, where the number is right."""
-        free = free_gpu_memory()  # [byte]
-        if free is None:
-            return None
         if self._simulation is None:
-            return max(free - TAICHI_START_MEMORY, 0)
-        return free + self._simulation.gpu_memory
+            return self._memory_limit(0)
+        return self._simulation.memory_limit
 
     def _enqueue(self, function: Callable, *arguments: Any) -> Future:
         future: Future = Future()
@@ -226,12 +220,12 @@ class SimulationWorker:
         return self.submit(Simulation.seek, step_number)
 
     def calibrate(self, force: bool = True) -> "Future[MachineCalibration]":
-        """Measure this machine's speeds (about 7 s) and cache them. force=False only measures
+        """Measure this machine's speeds (about 3 s) and cache them. force=False only measures
         if no calibration is loaded."""
         return self._enqueue(self._calibrate, force)
 
     def close(self, timeout: float = 30.0) -> None:
-        """Cancel, free the solver, shut Taichi down on the worker thread and stop the thread.
+        """Cancel, free the solver and its Checkpoints on the worker thread, and stop the thread.
         Waits at most timeout [s]. Calling it again does nothing."""
         with self._lock:
             if self._closed:

@@ -107,7 +107,7 @@ from wave_dojo.solver.active_region import (
     closed_axes,
     nonzero_box,
 )
-from wave_dojo.solver.interface import Medium, Quantity, Solver, SolverState
+from wave_dojo.solver.interface import Medium, Quantity, SavedState, Solver, SolverState
 from wave_dojo.solver.rendering import (
     SMALLEST_AUTOMATIC_RANGE,
     AutomaticRange,
@@ -745,6 +745,23 @@ def _capacity(needed: int, minimum: int) -> int:
 # ============================================
 
 
+class _HostState:
+    """A state in host RAM as a ``SavedState``."""
+
+    def __init__(self, state: SolverState) -> None:
+        self.step_number = state.step_number  # [-]
+        self.nbytes = state.nbytes  # [byte]
+        self._state: SolverState | None = state
+
+    def load(self) -> SolverState:
+        if self._state is None:
+            raise RuntimeError("this saved state was freed")
+        return self._state
+
+    def free(self) -> None:
+        self._state = None
+
+
 class TaichiSolver(Solver):
     """The Solver interface on the GPU with Taichi. Call ``initialize_taichi()`` first."""
 
@@ -907,8 +924,13 @@ class TaichiSolver(Solver):
             intensity=self._intensity.to_numpy(),
         )
 
-    def set_state(self, state: SolverState) -> None:
+    def save_state(self) -> SavedState:
+        return _HostState(self.get_state())
+
+    def set_state(self, state: SolverState | SavedState) -> None:
         self._check_open()
+        if isinstance(state, _HostState):
+            state = state.load()
         if state.shape != self.shape:
             raise ValueError(f"state has shape {state.shape}, the solver's grid is {self.shape}")
         reflective = self._reflective_mask

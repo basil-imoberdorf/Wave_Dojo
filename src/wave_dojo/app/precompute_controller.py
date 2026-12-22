@@ -1,6 +1,6 @@
 """PrecomputeController: when to start, cancel, wait for or refuse a Precompute (SPEC §4.1).
 
-No Qt and no Taichi. The controller hears about the open Project, the user's buttons, the time and
+No Qt and no GPU. The controller hears about the open Project, the user's buttons, the time and
 the worker's results, and tells its listener after every change. The interface follows from what
 it says: ``current_run`` is what may be shown as the present Scene's waves, and ``phase`` is what
 happens next.
@@ -26,7 +26,7 @@ New and Open do the same without keeping a run and without the delay::
     READY       current_run is the present Scene's; after a cancel by hand, up to its last step
     MANUAL      the automatic Precompute is off
     TOO_LONG    the estimate is above AUTOMATIC_TIME_LIMIT
-    REFUSED     the Scene needs more GPU memory than there is
+    REFUSED     the Scene needs more GPU memory than it may have
     CANCELLED   cancelled by hand before anything was computed
     FAILED      ``failure`` says why
 
@@ -202,13 +202,16 @@ class PrecomputeController:
         )
 
     def estimate(self) -> PrecomputeEstimate:
-        """The estimate for the open Project, which a Precompute would follow. Computed once per
-        Scene: 1.5 to 5 ms for usual Scenes, 50 ms for 37,600 × 13,600 cells. Its times are None
-        until this machine's speeds are measured. Raises MemoryError for absurdly many steps."""
+        """The estimate for the open Project. Computed once per Scene: 1.5 to 5 ms for usual Scenes,
+        50 ms for 37,600 × 13,600 cells. The Precompute makes its own, which differs if there is
+        more or less memory for Checkpoints by then. Its times are None until this machine's speeds
+        are measured. Raises MemoryError for absurdly many steps."""
         calibration: MachineCalibration | None = self._worker.calibration
         subject = (self._inputs, calibration)
         if self._estimate is None or self._estimate[0] != subject:
-            self._estimate = (subject, estimate_precompute(self._project, calibration))
+            memory_limit = self._worker.available_gpu_memory()  # [byte]
+            estimate = estimate_precompute(self._project, calibration, memory_limit)
+            self._estimate = (subject, estimate)
         return self._estimate[1]
 
     # ============================================
@@ -338,14 +341,13 @@ class PrecomputeController:
             self._fail(error)
 
     def _next_phase(self) -> PrecomputePhase:
-        needed = gpu_memory_estimate(grid_layout(self._project.scene))  # [byte]
-        available = None  # [byte] None: unknown
         if self._job is None and not self._measuring:
-            available = self._worker.available_gpu_memory()
+            needed = gpu_memory_estimate(grid_layout(self._project.scene))  # [byte]
+            available = self._worker.available_gpu_memory()  # [byte]
+            if needed > available:
+                self.gpu_memory_shortage = NotEnoughGpuMemoryError(needed, available)
+                return PrecomputePhase.REFUSED
         # Otherwise the worker is still busy with its grids, and checks again when it gets there.
-        if available is not None and needed > available:
-            self.gpu_memory_shortage = NotEnoughGpuMemoryError(needed, available)
-            return PrecomputePhase.REFUSED
         if self._worker.calibration is None:
             return PrecomputePhase.MEASURING
         precompute_time = self.estimate().precompute_time  # [s]

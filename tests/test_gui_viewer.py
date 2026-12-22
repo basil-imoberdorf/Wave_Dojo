@@ -2,7 +2,7 @@
 and the acceptance criteria of playback measured on the real window (WP1.10, WP2.2).
 
 Qt runs on its offscreen platform, so no window appears. The views need no GPU. What needs the
-worker thread, which must own Taichi, runs in a fresh process (``gui_scenarios.py``).
+worker thread runs in a fresh process (``gui_scenarios.py``).
 """
 
 import json
@@ -235,7 +235,7 @@ def test_edits_during_and_after_precomputes():
     assert report["play_or_pause_kept"]
     assert 0.5 <= report["cancelled_at"] < 0.7
     assert report["slider_ends_there"] and report["cancelled_plays_to_its_end"]
-    assert report["refused"][0] == "REFUSED" and "needs 9.6 GiB" in report["refused"][1]
+    assert report["refused"][0] == "REFUSED" and "needs 10.5 GiB" in report["refused"][1]
     assert report["too_long"][0] == "TOO_LONG"
     assert report["limits_started"] == 0 and report["button_started"] == 1
     assert "no GPU memory left" in report["failure"] and report["works_after_the_failure"]
@@ -265,6 +265,5 @@ def test_playback_at_60_frames_per_second_scrubs_within_half_a_second_and_no_fre
     # scrubbing: the right Frame, bit for bit, within 0.5 s
     assert all(report["scrub_identical"])
     assert max(report["scrub_latencies"]) < 0.5
-    # never freezes: the event loop's longest stall stays a hiccup (kernel compilation, about
-    # 0.12 s, holds the GIL once per grid shape; WP1.10 notes)
-    assert report["precompute_longest_stall"] < 0.25
+    # never freezes: nothing compiles and no call of the solver holds the GIL (8 ms in WP3.3)
+    assert report["precompute_longest_stall"] < 0.1

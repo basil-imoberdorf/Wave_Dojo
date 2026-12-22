@@ -56,6 +56,7 @@ _SIGNATURES = {
     "cuMemFree_v2": (_address,),
     "cuMemcpyHtoD_v2": (_address, ctypes.c_void_p, ctypes.c_size_t),
     "cuMemcpyDtoH_v2": (ctypes.c_void_p, _address, ctypes.c_size_t),
+    "cuMemcpyDtoD_v2": (_address, _address, ctypes.c_size_t),
     "cuMemsetD32_v2": (_address, ctypes.c_uint, ctypes.c_size_t),
     "cuLaunchKernel": (
         _handle,
@@ -139,22 +140,34 @@ def _check_compute_capability(device_name: str, capability: tuple[int, int]) -> 
 
 
 @functools.cache
-def _context() -> _handle:
-    """The process's one context, on the first GPU."""
+def _device() -> ctypes.c_int:
+    """The first GPU."""
+    device = ctypes.c_int()
     try:
         _call("cuInit", 0)
-        device = ctypes.c_int()
         _call("cuDeviceGet", ctypes.byref(device), 0)
     except CudaError as error:
         raise CudaUnavailableError(
             f"Wave Dojo needs an NVIDIA graphics card, and the driver can't use one: {error}"
         ) from error
+    return device
+
+
+def device_name() -> str:
+    """What the first GPU is called, such as "NVIDIA GeForce RTX 2070 SUPER"."""
     name = ctypes.create_string_buffer(256)
-    _call("cuDeviceGetName", name, len(name), device)
+    _call("cuDeviceGetName", name, len(name), _device())
+    return name.value.decode()
+
+
+@functools.cache
+def _context() -> _handle:
+    """The process's one context, on the first GPU."""
+    device = _device()
     major, minor = ctypes.c_int(), ctypes.c_int()
     _call("cuDeviceGetAttribute", ctypes.byref(major), _COMPUTE_CAPABILITY_MAJOR, device)
     _call("cuDeviceGetAttribute", ctypes.byref(minor), _COMPUTE_CAPABILITY_MINOR, device)
-    _check_compute_capability(name.value.decode(), (major.value, minor.value))
+    _check_compute_capability(device_name(), (major.value, minor.value))
     context = _handle()
     _call("cuCtxCreate_v2", ctypes.byref(context), _WAIT_WITHOUT_LOAD, device)
     _call("cuCtxPopCurrent_v2", ctypes.byref(_handle()))  # creating it had made it current
@@ -222,6 +235,23 @@ class GpuArray:
             raise ValueError(f"a GpuArray of {self.byte_count} byte has no {values.nbytes}")
         _call("cuMemcpyDtoH_v2", values.ctypes.data, self._address, values.nbytes)
         return values
+
+    def copy_from(
+        self, source: "GpuArray", byte_count: int, start: int = 0, source_start: int = 0
+    ) -> None:
+        """Queue a copy within GPU memory, which waits for nothing on the CPU.
+
+        Args:
+            source: where the values come from.
+            byte_count: how much to copy [byte].
+            start, source_start: where it begins in this array and in the source [byte].
+        """
+        if start + byte_count > self.byte_count or source_start + byte_count > source.byte_count:
+            raise ValueError(
+                f"{byte_count} byte from {source_start} of {source.byte_count} to {start} of "
+                f"{self.byte_count} reach beyond the end"
+            )
+        _call("cuMemcpyDtoD_v2", self.address + start, source.address + source_start, byte_count)
 
     def clear(self) -> None:
         """Set every 4-byte number in it to 0."""

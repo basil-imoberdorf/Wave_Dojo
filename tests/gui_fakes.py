@@ -47,7 +47,7 @@ class FakeWorker:
         self.calibration = FAKE_CALIBRATION
 
     def available_gpu_memory(self) -> int:
-        return 7 * 2**30  # [byte]
+        return 4 * 2**30  # [byte]
 
     def start_precompute(self, project, progress=None) -> SimpleNamespace:
         job = SimpleNamespace(project=project, progress=progress, future=Future())

@@ -1,6 +1,6 @@
 """Playback: the clock and the Frames the views show (SPEC §4.1).
 
-Pure Python, no Qt and no Taichi, so it can be tested on its own. The GUI owns a
+Pure Python, no Qt and no GPU, so it can be tested on its own. The GUI owns a
 ``PlaybackClock`` and a ``FramePipeline`` on its own thread. The pipeline hands ``FrameRequest``s
 to the worker, which runs ``render_frame`` with the Simulation.
 

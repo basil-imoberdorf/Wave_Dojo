@@ -121,16 +121,6 @@ def within(minimum: float, maximum: float) -> Rule:
     return rule
 
 
-def positive_integer_or_none(label: str, value: object) -> int | None:
-    if value is None:
-        return None
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise ProjectError(f"{label} must be an integer or None, got {value!r}")
-    if value <= 0:
-        raise ProjectError(f"{label} must be > 0, got {value!r}")
-    return value
-
-
 # ============================================
 # Other rules
 # ============================================

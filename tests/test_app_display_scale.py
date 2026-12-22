@@ -199,7 +199,7 @@ def plane_wave(solver_class):
         simulation=SimulationSettings(duration=duration),
         display=DisplaySettings(gain=10.0),
     )
-    simulation = Simulation(solver_factory=solver_class, total_memory=4 * 2**30)
+    simulation = Simulation(solver_factory=solver_class, memory_limit=lambda held: 10**9)
     assert simulation.precompute(project).completed
     yield simulation, project
     simulation.close()

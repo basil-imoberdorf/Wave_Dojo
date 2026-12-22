@@ -1,4 +1,4 @@
-"""Precompute and seek with the Simulation on the GPU (SPEC §4.1, WP1.8).
+"""Precompute and seek with the Simulation on the GPU (SPEC §4.1, WP1.8, WP3.3).
 
 The Simulation runs on the test's main thread, on every solver (``solver_class``). Only the tests
 at 2048² run on the application's own one, because the estimates are made for that. The worker
@@ -7,10 +7,14 @@ thread is tested in test_app_worker.py, in a fresh process.
 Acceptance criteria tested here:
 - seeking to step m gives the same state, bit for bit, as running straight to m,
 - cancelling stops within 0.2 s (2048², marker ``performance``),
+- the Checkpoints fit the memory there is, and the plan followed is the one reported,
 - the estimates are within 20% of measured values at 2048² (``performance``),
-- seeking takes under 0.5 s at 2048² with the default budget (``performance``).
+- seeking takes under 0.1 s at 2048² (``performance``),
+- the Lens at 4096² keeps to the memory limit, also beside a program that has taken 4 GB
+  (``performance``).
 """
 
+import json
 import math
 import random
 import shutil
@@ -25,7 +29,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from wave_dojo.app import Simulation, estimate_precompute, gpu_memory_estimate, measure_machine
+from wave_dojo.app import (
+    Simulation,
+    estimate_precompute,
+    gpu_memory_estimate,
+    measure_machine,
+    solver_gpu_memory,
+)
 from wave_dojo.model import (
     BasicShape,
     Circle,
@@ -52,7 +62,7 @@ from wave_dojo.solver import Medium, Solver, stable_time_step
 
 WAVELENGTH = 1e-6  # [m]
 PERIOD = WAVELENGTH / 299_792_458.0  # [s]
-GIB = 2**30  # [byte]
+LONGEST_SEEK = 0.1  # [s] at 2048², acceptance of WP3.3
 
 
 # ============================================
@@ -60,9 +70,9 @@ GIB = 2**30  # [byte]
 # ============================================
 
 
-def small_project(duration_steps: int = 600, checkpoints_in_budget: int = 5) -> Project:
-    """A 60 × 50 cell Scene with glass, a mirror, absorbing and reflective Edges, and three
-    Sources (one Pulse that ends early), with a budget for a few Checkpoints."""
+def small_project(duration_steps: int = 600) -> Project:
+    """A 60 × 50 cell Scene with glass, a mirror, absorbing and reflective Edges, and two Sources
+    (one Pulse that ends early)."""
     cell_size = WAVELENGTH / 10  # [m]
     scene = Scene(
         width=60 * cell_size,
@@ -103,15 +113,19 @@ def small_project(duration_steps: int = 600, checkpoints_in_budget: int = 5) -> 
             ),
         ],
     )
-    cells = grid_layout(scene).cell_count  # [-]
     time_step = stable_time_step(cell_size)  # [s]
-    return Project(
-        scene=scene,
-        simulation=SimulationSettings(
-            duration=duration_steps * time_step,
-            checkpoint_budget=checkpoints_in_budget * 12 * cells,
-        ),
-    )
+    return Project(scene=scene, simulation=SimulationSettings(duration=duration_steps * time_step))
+
+
+def memory_for(checkpoints: int) -> int:
+    """GPU memory [byte] for the solver of ``small_project`` and so many Checkpoints."""
+    cells = grid_layout(small_project().scene).cell_count  # [-]
+    return solver_gpu_memory(cells) + checkpoints * 12 * cells
+
+
+def room_for_five(held: int) -> int:
+    """A memory limit [byte] that doesn't depend on what else is on the GPU."""
+    return memory_for(checkpoints=5)
 
 
 def straight_run_states(solver_class: type[Solver], project: Project, steps: list[int]):
@@ -129,8 +143,8 @@ def straight_run_states(solver_class: type[Solver], project: Project, steps: lis
 
 @pytest.fixture(scope="module")
 def small_simulation(solver_class):
-    # no calibration: the interval follows from the budget
-    simulation = Simulation(solver_factory=solver_class, total_memory=16 * GIB)
+    # no calibration: the interval follows from the memory
+    simulation = Simulation(solver_factory=solver_class, memory_limit=room_for_five)
     yield simulation
     simulation.close()
 
@@ -172,18 +186,38 @@ def test_sources_with_wavelengths_of_their_own_are_precomputed_and_sought(
         assert small_simulation.solver.get_state().is_identical_to(reference[step_number])
 
 
-def test_the_precompute_follows_the_estimated_plan(small_simulation):
-    project = small_project(duration_steps=600, checkpoints_in_budget=3)
-    progress = []
-    result = small_simulation.precompute(
-        project, progress=lambda done, total: progress.append(done)
-    )
-    estimate = estimate_precompute(project, None, total_memory=16 * GIB)
-    assert result.estimate.checkpoint_plan == estimate.checkpoint_plan
-    assert result.checkpoint_count == estimate.checkpoint_plan.checkpoint_count == 3
-    assert result.checkpoint_memory == estimate.checkpoint_memory
-    assert progress == sorted(progress) and progress[-1] == 600
-    assert result.overlaps == ()
+def test_the_precompute_follows_the_plan_made_with_the_memory_there_is(solver_class):
+    """The memory is asked for once per Precompute, after the old Checkpoints are freed. Another
+    program takes some between the two runs."""
+    project = small_project(duration_steps=612)
+    solver_memory = memory_for(checkpoints=0)  # [byte]
+    rooms, asked = [5, 3, 0], []
+
+    def limit(held: int) -> int:
+        asked.append(held)
+        return memory_for(rooms[len(asked) - 1])
+
+    simulation = Simulation(solver_factory=solver_class, memory_limit=limit)
+    try:
+        for run, (room, interval) in enumerate(((5, 126), (3, 204), (0, None))):
+            progress = []
+            result = simulation.precompute(
+                project, progress=lambda done, total, progress=progress: progress.append(done)
+            )
+            assert asked == [0, solver_memory, solver_memory][: run + 1]
+            plan = result.estimate.checkpoint_plan
+            assert plan == estimate_precompute(project, None, memory_for(room)).checkpoint_plan
+            assert plan.interval == interval
+            assert result.checkpoint_count == plan.checkpoint_count == {5: 4, 3: 3, 0: 0}[room]
+            assert result.checkpoint_memory == plan.memory <= room * 12 * 13_000
+            assert simulation.gpu_memory == solver_memory + result.checkpoint_memory
+            assert progress == sorted(progress) and progress[-1] == 612
+            assert result.overlaps == ()
+        simulation.seek(400)  # without any Checkpoint, from rest
+        reference = straight_run_states(solver_class, project, [400])
+        assert simulation.solver.get_state().is_identical_to(reference[400])
+    finally:
+        simulation.close()
 
 
 def test_a_cancelled_precompute_keeps_what_it_computed(solver_class, small_simulation):
@@ -217,7 +251,7 @@ def test_a_new_precompute_reuses_the_solver(small_simulation):
 
 def check_a_failed_precompute(solver_class: type[Solver], monkeypatch, method: str) -> None:
     """A Precompute on a new grid during which a method of the solver fails, then the next one."""
-    simulation = Simulation(solver_factory=solver_class, total_memory=16 * GIB)
+    simulation = Simulation(solver_factory=solver_class, memory_limit=room_for_five)
     try:
         simulation.precompute(small_project(duration_steps=50))
         project = small_project()
@@ -244,15 +278,15 @@ def check_a_failed_precompute(solver_class: type[Solver], monkeypatch, method: s
         simulation.close()
 
 
-@pytest.mark.parametrize("method", ["load_medium", "load_sources", "get_state"])
+@pytest.mark.parametrize("method", ["load_medium", "load_sources", "save_state"])
 def test_after_a_failed_precompute_the_next_one_works(solver_class, monkeypatch, method):
-    """The solver may have lost its fields, so the Simulation starts again with a new one."""
+    """The solver may have lost its arrays, so the Simulation starts again with a new one."""
     check_a_failed_precompute(solver_class, monkeypatch, method)
 
 
 def test_seeking_needs_a_precompute(solver_class):
     with pytest.raises(RuntimeError):
-        Simulation(solver_factory=solver_class, total_memory=16 * GIB).seek(0)
+        Simulation(solver_factory=solver_class, memory_limit=room_for_five).seek(0)
 
 
 # ============================================
@@ -318,22 +352,19 @@ def scene_2048(cell_size: float = 25e-9) -> Scene:
     )
 
 
-def project_2048(periods: float, checkpoint_budget: int | None = None) -> Project:
+def project_2048(periods: float) -> Project:
     scene = scene_2048()
     period = scene.design_wavelength / 299_792_458.0  # [s]
     return Project(
         scene=scene,
-        simulation=SimulationSettings(
-            duration=periods * period, checkpoint_budget=checkpoint_budget
-        ),
+        simulation=SimulationSettings(duration=periods * period),
     )
 
 
 @pytest.fixture(scope="module")
-def simulation_2048(taichi_gpu):
-    """A calibrated Simulation (about 5 s to measure) with one 2048² Precompute done, so the
-    kernels for this grid are compiled. Default budget: 25% of this machine's RAM."""
-    simulation = Simulation(calibration=measure_machine(taichi_gpu.name))
+def simulation_2048(cuda_gpu):
+    """A calibrated Simulation (a few seconds to measure) with one 2048² Precompute done."""
+    simulation = Simulation(calibration=measure_machine("test"))
     simulation.precompute(project_2048(periods=5))
     yield simulation
     simulation.close()
@@ -390,13 +421,12 @@ def test_the_precompute_time_and_checkpoint_memory_estimates_hold_at_2048(simula
 
 
 @pytest.mark.performance
-def test_seeking_takes_under_0_5_s_at_2048_with_the_default_budget(simulation_2048):
+def test_seeking_takes_under_0_1_s_at_2048(simulation_2048):
     """Worst cases: each seek lands one step before a Checkpoint, coming from a later step, so
     it loads the Checkpoint before and recomputes interval − 1 steps."""
     project = project_2048(periods=200)
     result = simulation_2048.precompute(project)
     plan = result.estimate.checkpoint_plan
-    assert result.estimate.checkpoint_budget >= GIB  # the default: 25% of this machine's RAM
     seek_times = []
     for checkpoint_step in reversed(plan.checkpoint_steps[1:]):
         start = time.perf_counter()
@@ -407,7 +437,7 @@ def test_seeking_takes_under_0_5_s_at_2048_with_the_default_budget(simulation_20
         f"interval {plan.interval}: longest seek estimated {result.estimate.longest_seek_time:.3f}"
         f" s, measured median {statistics.median(seek_times):.3f} s, max {max(seek_times):.3f} s"
     )
-    assert max(seek_times) < 0.5
+    assert max(seek_times) < LONGEST_SEEK
     assert result.estimate.longest_seek_time == pytest.approx(
         statistics.median(seek_times), rel=0.2
     )
@@ -423,8 +453,7 @@ NVIDIA_SMI = shutil.which("nvidia-smi") or (
 @pytest.mark.performance
 @pytest.mark.skipif(NVIDIA_SMI is None, reason="nvidia-smi is needed to measure GPU memory")
 def test_the_gpu_memory_estimate_holds_at_2048():
-    """Measured in a fresh process: Taichi keeps freed GPU memory for reuse, so only the first
-    allocation of a process shows in nvidia-smi."""
+    """Solver and Checkpoints, measured from outside with nvidia-smi."""
     completed = subprocess.run(
         [
             sys.executable,
@@ -437,10 +466,37 @@ def test_the_gpu_memory_estimate_holds_at_2048():
         timeout=300,
     )
     assert completed.returncode == 0, completed.stderr
-    measured = int(completed.stdout.strip().splitlines()[-1])  # [byte]
-    estimate = gpu_memory_estimate(grid_layout(scene_2048()))
+    report = json.loads(completed.stdout.strip().splitlines()[-1])
+    measured, checkpoint_memory = report["measured"], report["checkpoint_memory"]  # [byte]
+    estimate = gpu_memory_estimate(grid_layout(scene_2048())) + checkpoint_memory
     print(
         f"GPU memory at 2048²: estimated {estimate / 2**20:.0f} MiB, "
-        f"measured {measured / 2**20:.0f} MiB"
+        f"{checkpoint_memory / 2**20:.0f} of them for Checkpoints, measured "
+        f"{measured / 2**20:.0f} MiB"
     )
-    assert estimate == pytest.approx(measured, rel=0.2)
+    assert checkpoint_memory > 0
+    assert estimate == pytest.approx(measured, rel=0.1)
+
+
+@pytest.mark.performance
+def test_the_lens_at_4096_keeps_to_the_memory_limit_beside_another_program(simulation_2048):
+    """Alone, and with 4 GB taken by another process: fewer Checkpoints, the same waves, and no
+    lower speed. Slower stepping would mean that Windows has moved memory to host RAM."""
+    simulation_2048.close()  # its Checkpoints (1 GB) would leave too little beside the 4 GB
+    completed = subprocess.run(
+        [sys.executable, str(Path(__file__).with_name("app_scenarios.py")), "memory-limit"],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert completed.returncode == 0, completed.stderr
+    report = json.loads(completed.stdout.strip().splitlines()[-1])
+    alone, beside = report["alone"], report["beside_another_program"]
+    print(json.dumps(report, indent=1))
+    for run in (alone, beside):
+        assert run["used_memory"] <= 5e9 * 1.01  # [byte] by NVML, which others change too
+        assert run["free_memory"] >= 1e9 * 0.99  # [byte]
+    assert 0 < beside["checkpoint_count"] < alone["checkpoint_count"]
+    assert report["same_waves"]
+    assert beside["precompute_time"] < 1.1 * alone["precompute_time"]
+    assert alone["longest_seek"] < 0.35  # [s] acceptance of WP3.3

@@ -1,26 +1,35 @@
-"""How much GPU memory is free, for the limit on automatic Precomputes (SPEC §4.1).
+"""How much GPU memory the solver and its Checkpoints may take (SPEC §4.1).
 
-Read from NVML, the library that comes with NVIDIA's driver and that ``nvidia-smi`` uses. It needs
-no CUDA context, so it works on any thread and depends on nothing in Taichi. Loading it takes
-about 20 ms, once, and a reading 2 µs (WP2.4). It counts what every program has taken, and only
-reads. (``cuMemGetInfo`` says the same to within 60 MiB, but only on the thread that has Taichi's
-CUDA context current.)
+**The rule** (``gpu_memory_limit``): together at most 5 GB, and 1 GB always stays free for the
+other programs. It is checked before anything is allocated, because there is no error to rely on: on
+a GPU with 0.4 GB free, 1 GB more was allocated without one (WP3.3, driver 616.92, Windows 10).
+Windows makes room, presumably by moving memory that isn't in use to host RAM, which makes this
+program or another one slow.
 
-It reads the first GPU, which is also the one Taichi takes unless ``CUDA_VISIBLE_DEVICES`` says
-otherwise. Without an NVIDIA driver the free memory is unknown, and nothing is refused beforehand.
+**The free memory** is read from NVML, the library that comes with NVIDIA's driver and that
+``nvidia-smi`` uses. It needs no CUDA context, so it works on any thread. Loading it takes about
+20 ms, once, and a reading 2 µs (WP2.4). It counts what every program has taken, and only reads.
+Freed memory shows at once. New memory may show only after its first use, so read it after freeing
+and before allocating.
+
+It reads the first GPU, which is also the one the solver takes unless ``CUDA_VISIBLE_DEVICES`` says
+otherwise. If NVML can't be asked, only the 5 GB count.
 """
 
 import ctypes
 import functools
 import sys
 
+MAXIMUM_GPU_MEMORY = 5 * 10**9  # [byte] for the solver and its Checkpoints together
+GPU_MEMORY_KEPT_FREE = 10**9  # [byte] on the whole GPU, for the other programs
+
 
 class NotEnoughGpuMemoryError(RuntimeError):
-    """A Scene needs more GPU memory than there is.
+    """A Scene needs more GPU memory than it may have.
 
     Args:
-        needed: what its solver takes [byte].
-        available: what it could have [byte].
+        needed: what its solver takes, without any Checkpoint [byte].
+        available: what it may have (``gpu_memory_limit``) [byte].
     """
 
     def __init__(self, needed: int, available: int) -> None:
@@ -63,3 +72,16 @@ def free_gpu_memory() -> int | None:
     if library.nvmlDeviceGetMemoryInfo(device, ctypes.byref(memory)):
         return None
     return memory.free
+
+
+def gpu_memory_limit(held: int) -> int:
+    """GPU memory [byte] that the next solver and its Checkpoints may take together (module
+    docstring). A few µs, on any thread.
+
+    Args:
+        held: what the present ones take [byte]. It counts as free, because they go first.
+    """
+    free = free_gpu_memory()  # [byte]
+    if free is None:
+        return MAXIMUM_GPU_MEMORY
+    return min(MAXIMUM_GPU_MEMORY, max(free + held - GPU_MEMORY_KEPT_FREE, 0))

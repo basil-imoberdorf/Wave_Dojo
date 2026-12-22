@@ -3,7 +3,7 @@
 The grid size is known from the Scene alone, without rasterizing anything, so memory estimates
 (SPEC §4.2) and the rasterizer use the same numbers.
 
-Arrays are indexed [ix, iy] with ix along x and iy along y, as Taichi fields are. Padded cell
+Arrays are indexed [ix, iy] with ix along x and iy along y. Padded cell
 (ix, iy) covers the Scene region
     x in [(ix − sponge_cells_left) dx, (ix − sponge_cells_left + 1) dx],
     y in [(iy − sponge_cells_bottom) dx, (iy − sponge_cells_bottom + 1) dx].
@@ -16,8 +16,6 @@ from wave_dojo.model import SPEED_OF_LIGHT, EdgeKind, Scene
 
 SPONGE_WIDTH_IN_WAVELENGTHS = 4.0  # [-] Sponge Layer width W in vacuum Design Wavelengths
 SPONGE_DAMPING_MAX_PER_ANGULAR_FREQUENCY = 1.0  # [-] σ_max / ω, tuned in WP1.7, WP1.15 (SPEC §3.4)
-GPU_FIELDS_PER_CELL = 5  # u^n, u^(n−1), I, c², σ (SPEC §4.2)
-BYTES_PER_FLOAT32 = 4  # [byte]
 
 _ROUNDING_TOLERANCE = 1e-9  # [-] relative, so 2048.0000000001 cells count as 2048
 
@@ -79,10 +77,6 @@ class GridLayout:
         """Number of cells [-] in the padded grid."""
         cells_x, cells_y = self.padded_shape
         return cells_x * cells_y
-
-    def gpu_memory_estimate(self) -> int:
-        """Estimated GPU memory [byte] of the solver fields (SPEC §4.2): 5 float32 per cell."""
-        return GPU_FIELDS_PER_CELL * BYTES_PER_FLOAT32 * self.cell_count
 
 
 def grid_layout(scene: Scene) -> GridLayout:

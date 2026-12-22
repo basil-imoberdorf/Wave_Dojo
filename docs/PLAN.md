@@ -264,7 +264,7 @@ The package in brackets has the details in `docs/plan/M2.md`.
     | Range low, scale 1/(high − low), divisor | [u] or [u²], its inverse, [–] |
 
 ### WP3.3: Checkpoints in GPU memory, and the application on the new solver
-- [ ] **Status**: open
+- [x] **Status**: done (2026-12-22)
 - **Depends on:** WP3.2
 - **Prototype:** `gpu_checkpoints.patch` (no memory limit yet)
 - **Deliverables:**
@@ -284,6 +284,47 @@ The package in brackets has the details in `docs/plan/M2.md`.
   - Longest seek under 0.1 s at 1024² and 2048², and under 0.35 s for the examples at 4096² (calculated: 0.28 s of stepping).
   - Whole Precompute of the Lens under 0.1 s at 1024² and under 0.55 s at 2048² (prototype: 0.077 and 0.496 s, with 4 Checkpoints).
   - A Project file with `checkpoint_budget` opens, and saving it drops the key.
+- **Notes:**
+  - **Built:** `Solver.save_state` and `SavedState` (interface), `GpuState` (`cuda_solver.py`: one piece of GPU memory, with its active box), `gpu_memory_limit` (`app/gpu_memory.py`), `prepare_cuda_solver` for the start of the worker. `Simulation` frees the old Checkpoints, reads the limit once, and then plans, follows and reports that one plan. How it works is in the docstrings, the rules in SPEC §4, §4.1, §4.2, §5 and §8.
+  - **How the memory rule was read:** limit = min(5 GB, NVML free + held − 1 GB), and a solver above it is refused, so also one of more than 5 GB when more is free (227 million cells, about 15,000²). If NVML can't be asked, only the 5 GB count.
+  - **Deviations:**
+    - `prepare_rendering` left the interface, since only Taichi needs it. `TaichiSolver` keeps its own until WP3.6.
+    - The unused `gpu_memory_estimate` in `raster/layout.py` went, because its numbers were wrong now.
+    - A saved state fits only the Medium object it was saved with. Another one raises `ValueError`.
+  - **Memory**, Lens at 4096², by NVML (`test_the_lens_at_4096_keeps_to_the_memory_limit_beside_another_program`):
+
+    | | Alone | Beside 4 GB of another process |
+    |---|---|---|
+    | Used / still free [GB] | 4.67 / 2.66 | 1.85 / 1.35 |
+    | Checkpoints, interval [steps] | 18, 474 | 6, 1278 |
+    | Precompute [s] | 3.94 | 3.77 |
+    | Longest seek [s] | 0.21 | 0.56 |
+
+    The waves are the same bits. After 20 grid changes and 20 cancels nothing is left behind (`test_solver_cuda.py`).
+  - **Times** on an idle GPU (`bench_precompute.py`; the median of 6 runs, of 30 for the Lens at 2048², of 2 at 4096²):
+
+    | | Precompute [s] | Estimated [s] | Longest seek [s] |
+    |---|---|---|---|
+    | Lens 1024² | 0.078 | 0.069 | 0.013 |
+    | Double slit 1024² | 0.097 | 0.075 | 0.016 |
+    | Lens 2048² | 0.539 | 0.493 | 0.056–0.058 |
+    | Double slit 2048² | 0.570 | 0.542 | 0.051 |
+    | Lens / double slit / prism / concave mirror 4096² | 3.85 / 4.20 / 3.96 / 5.56 | 3.88 / 4.24 / 3.92 / 5.46 | 0.21 / 0.23 / 0.21 / 0.31 |
+
+  - **The Lens at 2048² passes only just:** the median is below 0.55 s, but 8 of 30 runs were not. Two of the five series at 1024² and 2048² also began with a run that took about 0.3 s longer (0.37 instead of 0.10 s, 0.80 instead of 0.54 s), one of them on a grid that was not new. The reason was not looked for.
+  - **A full GPU gives no error.** Another process left 0.38 GB free, and 1 GB more was allocated all the same, and was as fast as ever (396 GB/s). So Windows made room elsewhere, presumably by moving the other process's idle memory to host RAM. If another program takes memory *after* a Precompute, our Checkpoints could be moved in the same way. That has not been tried.
+  - **The interface** stands still for at most 8 ms during the Precompute after opening a Project, and at most 27 ms from an edit until the new waves show (up to 0.38 s with Taichi, on a new grid). Its limit in the test went from 0.25 to 0.1 s.
+  - **For WP3.4:**
+    - Done already: 22 bytes per cell instead of Taichi's blocks, GPU memory in the Properties panel, status bar and warnings, no advice about a budget. The calibration takes 3 s instead of 7.
+    - Open: the CUDA context (about 90 MiB) and the Source lists in the memory estimate, the time model with launches and tiles (see the 1024² rows above), and the separate rate for absorbing Materials (46.7 against 46.6 G/s here, so it can go).
+    - **One Checkpoint that fits is never used:** the interval is ceil(N / fitting), so the last one falls on or after the end of the run. With ceil(N / (fitting + 1)) the longest seek would be 5% shorter alone and 12% beside the 4 GB, and a GPU with room for one Checkpoint would get one instead of none.
+  - **For the tests:** `simulation_2048` in `test_app_simulation.py` holds 1 GB. Close it before a test that needs the whole GPU. The edit scenario of the interface uses 50 cells per wavelength to get above the 10 s limit, because 40 now take 7.6 s.
+  - **Final test run:** all 2,130 tests pass: 2,098 without `performance` in eight parallel groups (5.3 minutes, the slowest being `_solver_taichi` with `_solver_one_sided_sources`), and the 32 `performance` tests one after another (2.2 minutes). Two of the 32 failed at first because of the tests themselves (the two reasons above) and passed after the correction. After the last edits only the affected tests ran again.
+  - **Dimensional check:**
+    - Solver memory: 22 [byte/cell] · cells = [byte]. Checkpoint: 12 [byte/cell] · cells = [byte]. Limit: min([byte], [byte] + [byte] − [byte]) = [byte].
+    - Checkpoints that fit: [byte] / ([byte/cell] · [cell]) = [-].
+    - Shortest interval: ([s] per Checkpoint / 0.05 [-]) / ([s] per step) = [steps], with the cap of 0.25 [s] / ([s] per step) = [steps]. Rounded up to a multiple of 6 [steps].
+    - Saving: (12 [byte/cell] · cells) / ([byte/s]) = [s]. At 2208² this gives 58.5·10⁶ / 24.2·10⁹ = 2.4 ms, as measured.
 
 ### WP3.4: Calibration and estimates
 - [ ] **Status**: open
@@ -291,7 +332,7 @@ The package in brackets has the details in `docs/plan/M2.md`.
 - **Deliverables:**
   1. **GPU memory:** the bytes the solver really allocates (5 float32 fields, 2 bytes of material code, the Source lists) and what its CUDA context takes. Taichi's blocks and start memory go.
   2. **Time:** a launch advances up to 6 steps and works on whole tiles, so the cost follows the tiles that the active region touches, and a launch of 2 steps costs about as much as one of 6. An absorbing Material no longer makes a difference (48–49 against 46 G/s), so its separate rate can probably go.
-  3. **Shorter calibration.** It takes 7 s today, most of it for Taichi. Aim for under 2 s.
+  3. **Shorter calibration.** It takes 3 s since WP3.3 (7 s with Taichi). Aim for under 2 s.
   4. Checkpoint memory is GPU memory in the Properties panel, the status bar and the warnings. The advice to raise the Checkpoint budget goes. SPEC §4.2.
 - **Acceptance:**
   - Estimated and measured Precompute time differ by at most 10%, for all examples at 1024² and 2048² and for the Lens at 4096², on an idle GPU.

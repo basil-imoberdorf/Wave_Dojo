@@ -134,7 +134,6 @@ def test_lens_negative_size_is_rejected(field_name):
         lambda: Pulse(envelope_width=0.0),
         lambda: AxisEntry(gap=-1e-6, element=make_lens(pose=None)),
         lambda: SimulationSettings(duration=-1e-12),
-        lambda: SimulationSettings(duration=1e-12, checkpoint_budget=0),
         lambda: AbsorbingMaterial(damping=-1e12),
         lambda: DisplaySettings(gain=0.0),
     ],

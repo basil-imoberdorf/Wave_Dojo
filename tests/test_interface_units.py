@@ -69,7 +69,7 @@ def project():
     pulse = replace(own, time_signal=Pulse(envelope_width=6e-15))
     for node in (disc, follows, own, pulse):
         result = add_node(result, node).project
-    return replace(result, simulation=SimulationSettings(duration=8e-13, checkpoint_budget=2**31))
+    return replace(result, simulation=SimulationSettings(duration=8e-13))
 
 
 def open_editor(path, **preferences):
@@ -164,15 +164,6 @@ FREQUENCY = {"type_frequency": True}
         ),
         # cells per wavelength, counted at the shortest one in use [m]
         (SCENE_PATH, ("cells_per_wavelength",), "10", lambda n: n.cell_size, OWN / 10, {}),
-        # memory [byte]
-        (
-            SIMULATION_PATH,
-            ("checkpoint_budget",),
-            "1.5",
-            lambda n: n.checkpoint_budget,
-            1_610_612_736,
-            {},
-        ),
     ],
 )
 def test_what_is_typed_arrives_in_si_units(node, path, text, read, expected, preferences):
@@ -202,7 +193,6 @@ def test_a_typed_absorption_length_gives_the_damping_that_has_it(text):
         (SCENE_PATH, ("design_frequency",), LIGHT_SPEED / DESIGN / 1e12, "THz", {}),
         (SCENE_PATH, ("cells_per_wavelength",), 20, "", {}),  # 400 nm / 20 nm
         (SIMULATION_PATH, ("duration",), 8e-13 / DESIGN_PERIOD, "Periods (800 fs)", {}),
-        (SIMULATION_PATH, ("checkpoint_budget",), 2, "GiB", {}),
         (ELEMENT, POSE_X, 36, "µm", {}),
         (ELEMENT, POSE_X, 0.3, "× width (36 µm)", RELATIVE),
         (ELEMENT, POSE_Y, 0.35, "× height (14 µm)", RELATIVE),

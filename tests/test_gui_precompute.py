@@ -432,7 +432,7 @@ def test_a_refused_scene_is_told_with_both_numbers(window, application):
     set_cells_per_wavelength(window, 200)
     let_edits_settle(application)
     text = window.status_label.text()
-    assert "needs 9.6 GiB of GPU memory" in text and "7.0 GiB are free" in text
+    assert "needs 10.5 GiB of GPU memory" in text and "can have 4.0 GiB" in text
     assert greyed(window) == [True, True] and len(window.worker.jobs) == 1
     set_cells_per_wavelength(window, 10)
     let_edits_settle(application)
@@ -464,7 +464,7 @@ def test_a_source_with_a_short_wavelength_says_why_it_isnt_precomputed(window, a
 
     assert "Above 10 s it doesn't start by itself" in status_at(90e-9)
     text = status_at(27.5e-9)
-    assert "needs 9.6 GiB of GPU memory" in text and "longer wavelengths" in text
+    assert "needs 10.5 GiB of GPU memory" in text and "longer wavelengths" in text
     window.document.undo()
     window.document.undo()
     assert window.document.project.scene.cell_size == project.scene.cell_size

@@ -294,7 +294,6 @@ def test_everything_else_needs_a_new_precompute(project):
         replace_node(project, SCENE_PATH, replace(scene, cell_size=scene.cell_size / 2)),
         replace_node(project, SCENE_PATH, replace(scene, width=scene.width / 2)),
         replace_node(project, SIMULATION_PATH, replace(simulation, duration=1e-13)),
-        replace_node(project, SIMULATION_PATH, replace(simulation, checkpoint_budget=10**9)),
         replace_node(
             project, AXIS, replace(node_at(project, AXIS), pose=Pose(1e-5, 1e-5, math.pi))
         ),

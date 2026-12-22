@@ -61,7 +61,6 @@
   },
   "simulation": {
     "duration": 3.3022845424617053e-13,
-    "checkpoint_budget": null,
     "auto_precompute": true
   },
   "display": {

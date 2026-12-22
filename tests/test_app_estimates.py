@@ -9,17 +9,14 @@ import pytest
 
 from wave_dojo.app import (
     MachineCalibration,
-    checkpoint_budget,
     estimate_precompute,
     gpu_memory_estimate,
     load_calibration,
     minimum_checkpoint_interval,
     save_calibration,
-    system_memory,
     total_steps,
 )
 from wave_dojo.app.calibration import CALIBRATION_VERSION, current_machine
-from wave_dojo.app.estimates import TAICHI_ALLOCATION_BLOCK
 from wave_dojo.model import (
     BasicShape,
     Circle,
@@ -37,7 +34,6 @@ from wave_dojo.raster import grid_layout
 from wave_dojo.solver import stable_time_step
 
 WAVELENGTH = 1e-6  # [m]
-GIB = 2**30  # [byte]
 
 CALIBRATION = MachineCalibration(
     cell_update_rate=12e9,
@@ -51,9 +47,7 @@ CALIBRATION = MachineCalibration(
 )
 
 
-def project(
-    cells_per_wavelength=20, visible_cells=200, duration_periods=50.0, budget=None, elements=()
-):
+def project(cells_per_wavelength=20, visible_cells=200, duration_periods=50.0, elements=()):
     cell_size = WAVELENGTH / cells_per_wavelength  # [m]
     scene = Scene(
         width=visible_cells * cell_size,
@@ -66,7 +60,7 @@ def project(
     period = WAVELENGTH / 299_792_458.0  # [s]
     return Project(
         scene=scene,
-        simulation=SimulationSettings(duration=duration_periods * period, checkpoint_budget=budget),
+        simulation=SimulationSettings(duration=duration_periods * period),
     )
 
 
@@ -76,20 +70,20 @@ def test_total_steps_cover_the_duration():
     assert total_steps(1000.2 * time_step, time_step) == 1001
 
 
-def test_the_default_budget_is_a_quarter_of_the_system_memory():
-    settings = SimulationSettings(duration=1e-12)
-    assert checkpoint_budget(settings, total_memory=16 * GIB) == 4 * GIB
-    assert checkpoint_budget(dataclasses.replace(settings, checkpoint_budget=123), 16 * GIB) == 123
-    assert system_memory() > GIB
-
-
-def test_gpu_memory_is_five_fields_in_taichi_blocks_plus_one_block():
-    """Measured with nvidia-smi in fresh processes (WP1.8 notes): 2048² padded and 2208² padded
-    (a 2048² Scene with Sponge Layers) both take 128 MiB."""
-    for visible_cells, expected_mib in ((2048 - 160, 128), (2048, 128), (4096 - 160, 352)):
-        layout = grid_layout(project(visible_cells=visible_cells).scene)
-        assert gpu_memory_estimate(layout) == expected_mib * 2**20
-    assert TAICHI_ALLOCATION_BLOCK == 32 * 2**20
+def test_solver_and_checkpoints_share_the_memory_limit():
+    """A Scene of 4096² cells: at most 5·10⁹ byte together (WP3.3)."""
+    long_run = project(visible_cells=4096, duration_periods=400)
+    estimate = estimate_precompute(long_run)
+    cells = estimate.cell_count  # [-]
+    assert estimate.gpu_memory == gpu_memory_estimate(estimate.layout) == 22 * cells
+    # 21 fit. The interval of 655 steps is rounded up to whole launches, which leaves 20
+    assert estimate.checkpoint_plan.interval == 660
+    assert estimate.checkpoint_plan.checkpoint_count == 20
+    assert estimate.gpu_memory + estimate.checkpoint_memory <= 5e9
+    less = estimate_precompute(long_run, memory_limit=2 * 10**9)
+    assert 0 < less.gpu_memory + less.checkpoint_memory <= 2e9
+    none = estimate_precompute(long_run, memory_limit=estimate.gpu_memory - 1)
+    assert none.checkpoint_memory == 0 and none.checkpoint_plan.interval is None
 
 
 def test_cells_per_wavelength_use_the_densest_material_and_warn_below_6():
@@ -113,9 +107,9 @@ def test_cells_per_wavelength_use_the_densest_material_and_warn_below_6():
     assert estimate.warnings == ()
 
 
-def test_the_minimum_interval_keeps_saving_at_a_tenth_of_the_steps_and_seeks_quick():
-    small = 500**2  # [-] cells: save 1.5 ms → 15 ms of recompute between Checkpoints
-    assert minimum_checkpoint_interval(CALIBRATION, small) == pytest.approx(0.015 / 150e-6, abs=1)
+def test_the_minimum_interval_keeps_saving_at_a_twentieth_of_the_steps_and_seeks_quick():
+    small = 500**2  # [-] cells: save 1.5 ms → 30 ms of recompute between Checkpoints
+    assert minimum_checkpoint_interval(CALIBRATION, small) == pytest.approx(0.030 / 150e-6, abs=1)
     large = 2048**2  # [-] save 25 ms → capped at 0.25 s of recompute
     step_time = large / 12e9  # [s]
     assert minimum_checkpoint_interval(CALIBRATION, large) == pytest.approx(0.25 / step_time, abs=1)
@@ -123,7 +117,7 @@ def test_the_minimum_interval_keeps_saving_at_a_tenth_of_the_steps_and_seeks_qui
 
 
 def test_the_time_estimates_add_up_scene_setup_stepping_and_checkpoints():
-    estimate = estimate_precompute(project(), CALIBRATION, total_memory=16 * GIB)
+    estimate = estimate_precompute(project(), CALIBRATION)
     cells = estimate.cell_count
     plan = estimate.checkpoint_plan
     step_time = CALIBRATION.step_time(cells)  # [s]
@@ -135,27 +129,19 @@ def test_the_time_estimates_add_up_scene_setup_stepping_and_checkpoints():
         12 * cells / 3e9 + plan.longest_recompute * step_time
     )
     assert estimate.checkpoint_memory == plan.checkpoint_count * 12 * cells
-    without = estimate_precompute(project(), None, total_memory=16 * GIB)
+    without = estimate_precompute(project(), None)
     assert without.precompute_time is None and without.longest_seek_time is None
 
 
-def test_a_small_budget_on_a_long_run_warns_about_slow_seeking():
+def test_little_memory_on_a_long_run_warns_about_slow_seeking():
     cells = grid_layout(project().scene).cell_count
     estimate = estimate_precompute(
-        project(duration_periods=50_000, budget=2 * 12 * cells), CALIBRATION, 16 * GIB
+        project(duration_periods=50_000), CALIBRATION, memory_limit=(22 + 2 * 12) * cells
     )
-    # the budget fits 2; an odd step count puts the second multiple of the interval past the end
+    # 2 fit, but the second multiple of the interval may lie past the end
     assert estimate.checkpoint_plan.checkpoint_count in (1, 2)
     assert estimate.longest_seek_time > 0.5
     assert any("Seeking" in warning for warning in estimate.warnings)
-
-
-def test_checkpoints_larger_than_most_of_the_ram_warn():
-    estimate = estimate_precompute(
-        project(duration_periods=50_000, budget=15 * GIB), None, total_memory=16 * GIB
-    )
-    assert estimate.checkpoint_memory > 0.8 * 16 * GIB
-    assert any("system RAM" in warning for warning in estimate.warnings)
 
 
 def test_the_calibration_cache_round_trips_and_ignores_other_machines(tmp_path):

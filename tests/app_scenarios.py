@@ -1,18 +1,21 @@
 """Scenarios that need a fresh Python process, run by test_app_worker.py and test_app_simulation.py.
 
-The test session has already initialized Taichi on its main thread, and Taichi is bound to that
-thread. Each scenario here therefore runs in a process of its own and prints its result on the
-last line of stdout.
+The first shows that the worker starts everything it needs by itself, and the others measure what
+a process takes on the GPU. Each prints its result as JSON on the last line of stdout.
 
 Usage:
     python tests/app_scenarios.py worker
     python tests/app_scenarios.py gpu-memory NVIDIA_SMI
+    python tests/app_scenarios.py memory-limit
+    python tests/app_scenarios.py take-memory BYTES
 
 Arguments:
-    worker      SimulationWorker: Precompute, seek, cancel and close from the main thread
-                (prints "ok" and timings as JSON)
-    gpu-memory  GPU memory [byte] a Precompute of the 2048² test Scene adds, measured with
-                nvidia-smi (path NVIDIA_SMI, str)
+    worker        SimulationWorker: Precompute, seek, cancel and close from the main thread
+    gpu-memory    GPU memory [byte] that a short Precompute of the 2048² test Scene adds, measured
+                  with nvidia-smi (path NVIDIA_SMI, str), and that of its Checkpoints
+    memory-limit  the Lens example at 4096² visible cells, alone and beside a process that has taken
+                  4 GB: GPU memory by NVML [byte], Checkpoints, times [s], whether the waves agree
+    take-memory   take so much GPU memory [byte] (int), say so, and keep it until stdin is closed
 """
 
 import json
@@ -40,20 +43,92 @@ def gpu_memory(nvidia_smi: str) -> None:
     from test_app_simulation import project_2048
 
     from wave_dojo.app import Simulation
-    from wave_dojo.solver.taichi_solver import initialize_taichi, shutdown_taichi
+    from wave_dojo.solver.cuda_solver import prepare_cuda_solver
 
-    initialize_taichi()
+    prepare_cuda_solver()
     before = used_gpu_memory(nvidia_smi)
-    simulation = Simulation(total_memory=16 * 2**30)
-    simulation.precompute(project_2048(periods=1))
+    simulation = Simulation(memory_limit=lambda held: 10**9)  # [byte]
+    result = simulation.precompute(project_2048(periods=3))
     after = used_gpu_memory(nvidia_smi)
     simulation.close()
-    shutdown_taichi()
-    print(after - before)
+    print(json.dumps({"measured": after - before, "checkpoint_memory": result.checkpoint_memory}))
+
+
+def take_memory(byte_count: int) -> None:
+    from wave_dojo.solver.cuda_driver import GpuArray, cuda_context, synchronize
+
+    with cuda_context():
+        arrays = [GpuArray(byte_count // 16) for _ in range(16)]
+        for array in arrays:
+            array.clear()  # so that it really is on the GPU
+        synchronize()
+        print("taken", flush=True)
+        sys.stdin.read()
+        for array in arrays:
+            array.free()
+
+
+def memory_limit() -> None:
+    from dataclasses import replace
+    from pathlib import Path
+
+    from wave_dojo.app import Simulation, free_gpu_memory, measure_machine
+    from wave_dojo.model.project_json import load_project
+    from wave_dojo.solver.cuda_solver import prepare_cuda_solver
+
+    project = load_project(Path(__file__).parents[1] / "examples/plano_convex_lens.json")
+    scene = replace(project.scene, cell_size=project.scene.width / 4096)  # [m]
+    project = replace(project, scene=scene)
+    prepare_cuda_solver()
+    simulation = Simulation(calibration=measure_machine("test"))
+    states = []
+
+    def run() -> dict:
+        simulation.close()
+        time.sleep(0.5)
+        free_before = free_gpu_memory()  # [byte]
+        times = [simulation.precompute(project).elapsed_time for _ in range(3)]  # [s]
+        result = simulation.result
+        time.sleep(0.5)
+        free = free_gpu_memory()  # [byte]
+        seek_times = []  # [s]
+        for checkpoint_step in reversed(result.estimate.checkpoint_plan.checkpoint_steps):
+            start = time.perf_counter()
+            simulation.seek(checkpoint_step - 1)
+            simulation.solver.synchronize()
+            seek_times.append(time.perf_counter() - start)
+        simulation.seek(result.last_step // 2 + 5)
+        states.append(simulation.solver.get_state())
+        return {
+            "used_memory": free_before - free,
+            "free_memory": free,
+            "checkpoint_count": result.checkpoint_count,
+            "interval": result.estimate.checkpoint_plan.interval,
+            "steps": result.last_step,
+            "precompute_time": sorted(times)[1],
+            "longest_seek": max(seek_times),
+        }
+
+    report = {"alone": run()}
+    simulation.close()
+    other = subprocess.Popen(
+        [sys.executable, __file__, "take-memory", str(4 * 10**9)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert other.stdout.readline().strip() == "taken"
+        report["beside_another_program"] = run()
+    finally:
+        other.communicate(timeout=30)  # closes its stdin, so it ends
+        simulation.close()
+    report["same_waves"] = states[0].is_identical_to(states[1])
+    print(json.dumps(report))
 
 
 def worker() -> None:
-    from test_app_simulation import project_2048, small_project
+    from test_app_simulation import memory_for, project_2048, small_project
 
     from wave_dojo.app import SimulationWorker
     from wave_dojo.app.calibration import MachineCalibration, current_machine
@@ -69,18 +144,20 @@ def worker() -> None:
         machine=current_machine(),
     )
     report = {}
-    worker = SimulationWorker(calibration_path=None, total_memory=16 * 2**30)
+    limit = memory_for(checkpoints=5)  # [byte]
+    worker = SimulationWorker(calibration_path=None, memory_limit=lambda held: limit)
     worker.ready.result(60)
     # a calibration, so the first Precompute doesn't measure one (that is tested elsewhere)
     worker.submit(lambda simulation: setattr(simulation, "calibration", calibration)).result()
     threads = set()
-    project = small_project(duration_steps=600, checkpoints_in_budget=5)
+    project = small_project(duration_steps=600)
     job = worker.start_precompute(
         project, lambda done, total: threads.add(threading.current_thread().name)
     )
     result = job.result(60)
     assert result.completed and result.last_step == 600, result
-    assert threads == {"wave-dojo-taichi"}, threads
+    assert result.checkpoint_count == 5, result
+    assert threads == {"wave-dojo-solver"}, threads
 
     # seek on the worker, compared with a straight run on the worker
     def straight_state(simulation, step_number):
@@ -103,25 +180,20 @@ def worker() -> None:
     ).result(30)
     assert probe.shape == (16,) and np.all(np.isfinite(probe))
 
-    # a Scene that needs more GPU memory than there is fails before it touches anything
+    # a Scene that needs more GPU memory than it may have fails before it touches anything
     from wave_dojo.app import NotEnoughGpuMemoryError
-    from wave_dojo.app import worker as worker_module
 
     assert worker.calibration == calibration
-    assert worker.available_gpu_memory() > 0
-    read_memory = worker_module.free_gpu_memory
-    worker_module.free_gpu_memory = lambda: 0
+    assert worker.available_gpu_memory() == limit
     try:
         worker.start_precompute(project_2048(periods=1)).result(60)
         raise AssertionError("it should be refused")
     except NotEnoughGpuMemoryError as error:
-        assert error.needed > error.available == 64 * 2**20  # what the present solver holds
-    finally:
-        worker_module.free_gpu_memory = read_memory
+        assert error.needed > error.available == limit
     worker.seek(433).result(30)  # the Checkpoints from before are still there
 
     # a new Precompute cancels the running one; cancel() stops the second
-    long_project = small_project(duration_steps=2_000_000, checkpoints_in_budget=5)
+    long_project = small_project(duration_steps=2_000_000)
     first = worker.start_precompute(long_project)
     time.sleep(0.5)
     second = worker.start_precompute(long_project)
@@ -134,7 +206,7 @@ def worker() -> None:
     report["cancel_latency"] = time.perf_counter() - cancel_start
     assert not second_result.completed
 
-    # main-thread stalls while the worker steps (Taichi holds the GIL in its calls)
+    # main-thread stalls while the worker steps
     third = worker.start_precompute(long_project)
     time.sleep(0.3)
     gaps = []
@@ -169,5 +241,9 @@ if __name__ == "__main__":
         worker()
     elif sys.argv[1] == "gpu-memory":
         gpu_memory(sys.argv[2])
+    elif sys.argv[1] == "memory-limit":
+        memory_limit()
+    elif sys.argv[1] == "take-memory":
+        take_memory(int(sys.argv[2]))
     else:
         raise SystemExit(f"unknown scenario {sys.argv[1]!r}")

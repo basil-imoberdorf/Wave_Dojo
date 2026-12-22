@@ -24,7 +24,11 @@ calls of ``set_state`` or ``reset``, which clear the pair they don't fill. Very 
 flushed to zero here, as Taichi does. The box doesn't depend on that, only on how far the stencil
 reaches.
 
+**A Checkpoint stays in GPU memory** (``GpuState``): 12 bytes per cell, copied there and back within
+the GPU. It remembers its active region, because finding that needs the values on the CPU.
+
 **Nothing is compiled when the grid changes:** its shape is an argument of the kernels.
+``prepare_cuda_solver`` does everything that is slow the first time in a process.
 
 **Threads:** every call makes the module's CUDA context current for its duration
 (``cuda_driver``), so another library may use CUDA on the same thread. Waiting for the GPU
@@ -39,7 +43,7 @@ import numpy as np
 
 from wave_dojo.model import Source
 from wave_dojo.solver.active_region import CellBox, advanced_box, closed_axes, nonzero_box
-from wave_dojo.solver.cuda_driver import GpuArray, cuda_context, synchronize
+from wave_dojo.solver.cuda_driver import CudaError, GpuArray, cuda_context, synchronize
 from wave_dojo.solver.cuda_kernels import (
     INNER_CELLS,
     STEPS_PER_LAUNCH,
@@ -48,7 +52,7 @@ from wave_dojo.solver.cuda_kernels import (
     StepArguments,
     wave_kernels,
 )
-from wave_dojo.solver.interface import Medium, Quantity, Solver, SolverState
+from wave_dojo.solver.interface import Medium, Quantity, SavedState, Solver, SolverState
 from wave_dojo.solver.material_codes import encode_materials
 from wave_dojo.solver.rendering import (
     SMALLEST_AUTOMATIC_RANGE,
@@ -72,6 +76,59 @@ def _in_context(method: Callable) -> Callable:
             return method(*arguments, **named_arguments)
 
     return in_context
+
+
+class GpuState:
+    """A CudaSolver's complete state in GPU memory (``SavedState``): u^n, u^(n−1) and I one after
+    the other, in one piece of memory, because each allocation takes time.
+
+    Args:
+        step_number: n [-].
+        medium: the solver's Medium, the only one that the state fits.
+        active_box: the active region, None if everything is 0.
+        arrays: the solver's u^n, u^(n−1) and I, each of 4 bytes per cell. They are copied.
+    """
+
+    def __init__(
+        self,
+        step_number: int,
+        medium: Medium,
+        active_box: CellBox | None,
+        arrays: Sequence[GpuArray],
+    ) -> None:
+        self.step_number = step_number  # [-]
+        self.medium = medium
+        self.active_box = active_box
+        self.nbytes = sum(array.byte_count for array in arrays)  # [byte]
+        self._values: GpuArray | None = None
+        with cuda_context():
+            values = GpuArray(self.nbytes)
+            try:
+                start = 0  # [byte]
+                for array in arrays:
+                    values.copy_from(array, array.byte_count, start=start)
+                    start += array.byte_count
+            except CudaError:
+                values.free()
+                raise
+        self._values = values
+
+    def copy_to(self, arrays: Sequence[GpuArray]) -> None:
+        """Copy the values back into u^n, u^(n−1) and I."""
+        if self._values is None:
+            raise RuntimeError("this saved state was freed")
+        with cuda_context():
+            start = 0  # [byte]
+            for array in arrays:
+                array.copy_from(self._values, array.byte_count, source_start=start)
+                start += array.byte_count
+
+    def free(self) -> None:
+        """See ``SavedState.free``."""
+        if self._values is not None:
+            with cuda_context():
+                self._values.free()
+            self._values = None
 
 
 class CudaSolver(Solver):
@@ -241,22 +298,40 @@ class CudaSolver(Solver):
             intensity=self._grid_arrays["intensity"].download(self.shape),
         )
 
-    @_in_context
-    def set_state(self, state: SolverState) -> None:
+    def _state_arrays(self) -> tuple[GpuArray, GpuArray, GpuArray]:
+        """Where u^n, u^(n−1) and I are now."""
+        return (*self._field_pairs[0], self._grid_arrays["intensity"])
+
+    def save_state(self) -> GpuState:
         self._check_open()
+        return GpuState(self._step_number, self._medium, self._active_box, self._state_arrays())
+
+    @_in_context
+    def set_state(self, state: SolverState | SavedState) -> None:
+        self._check_open()
+        if isinstance(state, GpuState):
+            if state.medium is not self._medium:
+                raise ValueError("this state was saved with another Medium")
+            state.copy_to(self._state_arrays())
+            active_box = state.active_box
+        else:
+            active_box = self._upload_state(state)
+        for array in self._field_pairs[1]:
+            array.clear()  # outside the active region it has to be 0 (module docstring)
+        self._step_number = state.step_number
+        self._active_box = active_box
+
+    def _upload_state(self, state: SolverState) -> CellBox | None:
+        """Copy a state from the CPU to the GPU. Returns its active region."""
         if state.shape != self.shape:
             raise ValueError(f"state has shape {state.shape}, the solver's grid is {self.shape}")
         reflective = self._medium.reflective_mask
         if np.any(reflective & ((state.field != 0.0) | (state.previous_field != 0.0))):
             raise ValueError("u must be 0 in reflective cells (coefficient 0), in both time levels")
-        (field, previous_field), next_pair = self._field_pairs
-        field.upload(state.field)
-        previous_field.upload(state.previous_field)
-        self._grid_arrays["intensity"].upload(state.intensity)
-        for array in next_pair:  # outside the active region it has to be 0 (module docstring)
-            array.clear()
-        self._step_number = state.step_number
-        self._active_box = nonzero_box((state.field, state.previous_field, state.intensity))
+        values = (state.field, state.previous_field, state.intensity)
+        for array, array_values in zip(self._state_arrays(), values, strict=True):
+            array.upload(array_values)
+        return nonzero_box(values)
 
     # --------------------------------------------
     # Time stepping
@@ -423,3 +498,18 @@ class CudaSolver(Solver):
             high = float(largest.download((1,))[0] / np.float32(value_range.divisor))
             low, high = value_range.range_up_to(high if high >= SMALLEST_AUTOMATIC_RANGE else 0.0)
         return RenderedImage(pixels=pixels, value_range=(low, high))
+
+
+def prepare_cuda_solver() -> None:
+    """Do now what the first CudaSolver of a process takes extra time for, about 0.6 s in all:
+    the CUDA context, loading the kernels, and Numba loading the material encoder. Raises
+    CudaUnavailableError if this computer can't run the solver."""
+    shape = (4, 4)
+    medium = Medium(
+        coefficient=np.pad(np.ones((2, 2)), 1),
+        damping=np.zeros(shape),
+        cell_size=1e-6,  # [m] this and the next number make no difference
+        intensity_time_constant=1e-14,  # [s]
+    )
+    with CudaSolver(medium) as solver:
+        solver.synchronize()

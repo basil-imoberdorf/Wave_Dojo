@@ -428,10 +428,10 @@ def test_a_scene_too_large_for_the_gpu_is_refused_with_both_numbers_and_editing_
     assert desk.phase is Phase.REFUSED and len(desk.worker.jobs) == 1
     shortage = desk.controller.gpu_memory_shortage
     assert shortage.needed == gpu_memory_estimate(grid_layout(scene)) > 9.5 * GIB
-    assert shortage.available == 7 * GIB
+    assert shortage.available == 4 * GIB
     desk.controller.precompute_now()  # the button doesn't override this limit
     assert desk.phase is Phase.REFUSED and len(desk.worker.jobs) == 1
-    desk.worker.free_memory = 12 * GIB  # another program has ended
+    desk.worker.available_memory = 12 * GIB  # another program has ended
     desk.controller.precompute_now()
     assert desk.phase is Phase.RUNNING
     desk.document.undo()
@@ -440,18 +440,23 @@ def test_a_scene_too_large_for_the_gpu_is_refused_with_both_numbers_and_editing_
     assert desk.phase is Phase.READY
 
 
-def test_unknown_gpu_memory_refuses_nothing():
+def test_the_estimate_counts_the_checkpoints_that_the_memory_allows():
     desk = Desk(with_source(empty_project()))
-    desk.worker.free_memory = None
+    project = desk.document.project
+    solver_memory = gpu_memory_estimate(grid_layout(project.scene))  # [byte]
+    desk.worker.available_memory = solver_memory + 5 * 10**7
     desk.move_source()
-    desk.loop.advance(0.5)
-    assert desk.phase is Phase.RUNNING
+    estimate = desk.controller.estimate()
+    assert 0 < estimate.checkpoint_memory <= 5 * 10**7
+    desk.worker.available_memory = 4 * GIB
+    desk.move_source()
+    assert desk.controller.estimate().checkpoint_memory > 5 * 10**7
 
 
 def test_while_the_worker_is_busy_its_own_check_decides():
     """The controller doesn't trust a reading taken while the solver may be replacing its grid."""
     desk = Desk()
-    desk.worker.free_memory = 0
+    desk.worker.available_memory = 0
     desk.move_source()
     desk.loop.advance(0.5)
     assert desk.phase is Phase.RUNNING  # the first job hasn't reported yet

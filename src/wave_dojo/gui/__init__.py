@@ -7,7 +7,7 @@ the Properties panel (``properties_panel.py``), the Builder (``builder.py``), pl
 (``player.py``, ``transport.py``), Precomputes (``precompute_bar.py``), files (``file_menu.py``,
 ``dialogs.py``) and the dark theme (``theme.py``).
 
-The GUI never calls Taichi. Everything that touches the solver runs on the ``SimulationWorker``
+The GUI never calls the GPU. Everything that touches the solver runs on the ``SimulationWorker``
 thread, and results come back through queued Qt signals. Editing itself is in ``wave_dojo.app``,
 without Qt.
 """

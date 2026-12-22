@@ -4,13 +4,13 @@
 This package's top level imports no Taichi, so app services can use the interface, the scheme
 (time step, estimates) and the Source rasterization without a GPU runtime. The GPU solvers are
 
-- ``wave_dojo.solver.taichi_solver``, which the application uses. It needs Taichi initialized first
-  (``initialize_taichi()``).
-- ``wave_dojo.solver.cuda_solver``, which is to replace it (ADR 0007, docs/PLAN.md). It needs
-  nothing but NVIDIA's driver.
+- ``wave_dojo.solver.cuda_solver``, which the application uses. It needs nothing but NVIDIA's
+  driver.
+- ``wave_dojo.solver.taichi_solver``, which it replaces (ADR 0007). Tests and benchmarks still
+  compare the two. It needs Taichi initialized first (``initialize_taichi()``).
 """
 
-from wave_dojo.solver.interface import Medium, Quantity, Solver, SolverState
+from wave_dojo.solver.interface import Medium, Quantity, SavedState, Solver, SolverState
 from wave_dojo.solver.scheme import (
     COURANT_NUMBER,
     COURANT_SQUARED,
@@ -34,6 +34,7 @@ __all__ = [
     "GridSource",
     "Medium",
     "Quantity",
+    "SavedState",
     "SignalKind",
     "Solver",
     "SolverState",

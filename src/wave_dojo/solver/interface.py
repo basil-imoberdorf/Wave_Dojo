@@ -6,9 +6,11 @@ can be several solvers behind the same interface.
 - ``Medium``: the rasterized grid fields a solver loads (1/n² and the absorbing Materials' σ per
   cell, the Sponge Layer's σ per row and column), plus the grid's cell size, position and
   Intensity time constant. It knows nothing of the Scene.
-- ``SolverState``: the complete solver state u^n, u^(n−1), I^n and the step number n. A
-  Checkpoint stores exactly this.
-- ``Solver``: allocate and load a Medium, load Sources, get and set the state, step, wait for
+- ``SolverState``: the complete solver state u^n, u^(n−1), I^n and the step number n, as NumPy
+  arrays, to read, compare or make up.
+- ``SavedState``: the same in whatever form and place suits the solver best. A Checkpoint is one of
+  these.
+- ``Solver``: allocate and load a Medium, load Sources, get, save and set the state, step, wait for
   queued work, sample along a line, and render a Frame (``rendering.py``).
 """
 
@@ -16,7 +18,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TYPE_CHECKING, Self
+from typing import TYPE_CHECKING, Protocol, Self
 
 import numpy as np
 
@@ -218,8 +220,8 @@ class Medium:
 
 @dataclass(frozen=True, kw_only=True, eq=False)
 class SolverState:
-    """The complete solver state at step n: everything the time step reads. A Checkpoint holds
-    exactly this (SPEC §4.1). Arrays are float32 and indexed [ix, iy]."""
+    """The complete solver state at step n: everything the time step reads (SPEC §4.1). Arrays are
+    float32 and indexed [ix, iy]."""
 
     step_number: int  # [-] n
     field: np.ndarray  # [u] u^n
@@ -268,12 +270,33 @@ class SolverState:
         )
 
 
+class SavedState(Protocol):
+    """A solver's complete state in the form that this solver takes back fastest
+    (``Solver.save_state``). A Checkpoint is one (SPEC §4.1).
+
+    Only the solver that saved it can load it, and only while it has the same Medium. It stays
+    valid while the solver steps on. It may lie in GPU memory, which Python doesn't give back by
+    itself: call ``free``.
+    """
+
+    @property
+    def step_number(self) -> int:
+        """The step n [-] it was saved at."""
+
+    @property
+    def nbytes(self) -> int:
+        """Memory [byte] it takes: 12 bytes per cell (SPEC §4.2)."""
+
+    def free(self) -> None:
+        """Give the memory back. It can't be loaded afterwards. Doing it again does nothing."""
+
+
 _EDGE_TOLERANCE_CELLS = 1e-6  # [-] sample points this close outside the grid still count as inside
 
 
 class Solver(ABC):
-    """A wave solver for SPEC §3.3 on one grid. Implementations: ``TaichiSolver`` and
-    ``CudaSolver``, which is to replace it (ADR 0007).
+    """A wave solver for SPEC §3.3 on one grid. Implementations: ``CudaSolver``, and
+    ``TaichiSolver``, which it replaces (ADR 0007).
 
     A solver is made from a Medium, ``SomeSolver(medium)``, and is then at rest at step 0. It holds
     one Medium and one state. It knows nothing of Scenes, Optical Elements or Qt. All calls must
@@ -332,11 +355,16 @@ class Solver(ABC):
 
     @abstractmethod
     def get_state(self) -> SolverState:
-        """A copy of the complete state (for a Checkpoint)."""
+        """A copy of the complete state, to read."""
 
     @abstractmethod
-    def set_state(self, state: SolverState) -> None:
-        """Replace the state. u^n and u^(n−1) must be 0 in reflective cells."""
+    def save_state(self) -> SavedState:
+        """A copy of the complete state for ``set_state``, made and loaded as fast as this solver
+        can (a Checkpoint). ``free`` it when it is no longer needed."""
+
+    @abstractmethod
+    def set_state(self, state: SolverState | SavedState) -> None:
+        """Replace the state. In a SolverState, u^n and u^(n−1) must be 0 in reflective cells."""
 
     @abstractmethod
     def step(self, count: int = 1) -> None:
@@ -419,10 +447,6 @@ class Solver(ABC):
         range they were coloured with. Pixels outside the visible Scene are transparent. The
         algorithm is in ``rendering.py``.
         """
-
-    def prepare_rendering(self) -> None:  # noqa: B027 (optional, so not abstract)
-        """Do now what the first renders on a new grid would otherwise take extra time for, such
-        as compiling. The state is kept. A solver without such work leaves this out."""
 
     def render_geometry(self, view: ViewRectangle, output_size: tuple[int, int]) -> RenderGeometry:
         """Where the pixels of a render lie on this solver's grid (``rendering.py``)."""

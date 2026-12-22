@@ -71,17 +71,17 @@ def status_texts(controller: PrecomputeController) -> list[str]:
     if phase is PrecomputePhase.NO_SOURCE:
         texts = ["The Scene has no Source yet, so there is nothing to Precompute."]
         if controller.measuring:
-            texts.append("Measuring this machine's speed (once, about 7 s)")
+            texts.append("Measuring this machine's speed (once, about 3 s)")
         return texts
     if phase is PrecomputePhase.SETTLING:
         return ["The Scene has changed."]
     if phase is PrecomputePhase.MEASURING:
-        return ["Measuring this machine's speed first (once, about 7 s). The Precompute follows."]
+        return ["Measuring this machine's speed first (once, about 3 s). The Precompute follows."]
     if phase is PrecomputePhase.REFUSED:
         shortage = controller.gpu_memory_shortage
         return [
             f"Not Precomputed: this Scene needs {_format_memory(shortage.needed, up=True)} of GPU "
-            f"memory, and {_format_memory(shortage.available, up=False)} are free. "
+            f"memory, and it can have {_format_memory(shortage.available, up=False)}. "
             "Use fewer cells per wavelength, longer wavelengths or a smaller Scene."
         ]
     if phase is PrecomputePhase.FAILED:

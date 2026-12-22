@@ -14,7 +14,6 @@ from wave_dojo.model.common import (
     instance_of,
     optional,
     positive,
-    positive_integer_or_none,
     within,
 )
 from wave_dojo.model.scene import Scene
@@ -25,14 +24,9 @@ MAXIMUM_PLAYBACK_SPEED = 20.0  # [Periods/s]
 
 @dataclass(frozen=True, kw_only=True)
 class SimulationSettings:
-    """How long to simulate and how much host RAM the Checkpoints may use (SPEC §4.1).
-
-    A checkpoint_budget of None means the default, 25% of the system RAM, worked out on the
-    machine that runs the Precompute. A number in a file would not suit every machine.
-    """
+    """How long to simulate, and whether the Precompute starts by itself (SPEC §4.1)."""
 
     duration: float  # [s] simulated time
-    checkpoint_budget: int | None = None  # [bytes]
     auto_precompute: bool = True
 
     def __post_init__(self) -> None:
@@ -40,7 +34,6 @@ class SimulationSettings:
             self,
             {
                 "duration": positive,
-                "checkpoint_budget": positive_integer_or_none,
                 "auto_precompute": boolean,
             },
         )

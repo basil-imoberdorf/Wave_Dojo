@@ -229,7 +229,7 @@ def test_material_values_are_copied_into_the_sponge_layer():
     assert fields.reflective_mask[0, :].all()
 
 
-def test_gpu_memory_estimate_matches_the_rasterized_size():
+def test_the_layout_matches_the_rasterized_size():
     """The layout, computed without rasterizing, predicts the arrays' size (acceptance)."""
     scene = make_scene(cells_x=512, cells_y=300, edges=MIXED_EDGES)
     layout = grid_layout(scene)
@@ -238,7 +238,7 @@ def test_gpu_memory_estimate_matches_the_rasterized_size():
     assert fields.reflective_mask.shape == layout.padded_shape
     assert fields.damping.shape == layout.padded_shape
     assert layout.padded_shape == (512 + SPONGE_CELLS, 300 + 2 * SPONGE_CELLS)
-    assert layout.gpu_memory_estimate() == 5 * 4 * fields.coefficient.size
+    assert layout.cell_count == fields.coefficient.size
 
 
 def test_scene_size_is_rounded_to_whole_cells():

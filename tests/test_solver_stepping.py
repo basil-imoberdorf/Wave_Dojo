@@ -175,6 +175,41 @@ def test_get_state_returns_what_set_state_loaded(solver):
     assert solver.step_number == 123
 
 
+@pytest.mark.parametrize("start_step", [0, 7])
+def test_a_saved_state_is_the_state_it_was_saved_at(solver, start_step):
+    """It stays the same while the solver steps on, and can be loaded more than once."""
+    solver.set_state(random_state(solver.medium, step_number=start_step))
+    solver.step(5)  # into the middle of a launch, and u^n into the other pair of arrays
+    expected = solver.get_state()
+    saved = solver.save_state()
+    solver.step(9)
+    later = solver.get_state()
+    for _ in range(2):
+        solver.set_state(saved)
+        assert solver.step_number == start_step + 5
+        assert solver.get_state().is_identical_to(expected)
+        solver.step(9)
+        assert solver.get_state().is_identical_to(later)
+    assert saved.step_number == start_step + 5
+    assert saved.nbytes == 12 * solver.shape[0] * solver.shape[1]
+    saved.free()
+    saved.free()
+    with pytest.raises(RuntimeError, match="freed"):
+        solver.set_state(saved)
+    assert solver.get_state().is_identical_to(later)  # it failed before it changed anything
+
+
+def test_the_state_at_rest_can_be_saved(solver):
+    solver.reset()
+    saved = solver.save_state()
+    solver.set_state(random_state(solver.medium, step_number=3))
+    solver.set_state(saved)
+    saved.free()
+    assert solver.get_state().is_identical_to(SolverState.zeros(solver.shape))
+    solver.step(8)
+    assert not np.any(solver.get_state().field)
+
+
 def test_step_number_and_time_advance(solver):
     solver.reset()
     assert solver.step_number == 0

@@ -49,9 +49,9 @@ def main(argv: list[str] | None = None) -> int:
     application = QApplication.instance() or QApplication(sys.argv[:1])
     apply_dark_theme(application)
     pg.setConfigOptions(antialias=False)
-    worker = SimulationWorker()  # starts Taichi on its own thread right away
+    worker = SimulationWorker()  # prepares the GPU on its own thread right away
     try:
-        # ti.init holds the GIL for about 0.4 s: wait for it before the window shows
+        # Loading Numba holds the GIL for a while: wait for it before the window shows
         worker.ready.result()
     except Exception as error:
         worker.close()

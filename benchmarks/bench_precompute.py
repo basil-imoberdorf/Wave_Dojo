@@ -1,21 +1,24 @@
-"""Precompute, Checkpoints and seeking against their estimates (WP1.8, SPEC §4.1, §4.2, §8).
+"""Precompute, Checkpoints and seeking against their estimates (WP1.8, WP3.3, SPEC §4.1, §4.2, §8).
 
-Measures this machine's calibration, then for each visible grid size runs a Precompute of a
-Scene twice: cold (compiling) and warm. The Scenes are the calibration Scene's layout, scaled at
-the same cell size, and the example Projects, with the cell size changed at the same extent. It
-reports:
+Measures this machine's calibration, then for each visible grid size runs the Precompute of a
+Scene several times. The first run is on a new grid. The Scenes are the calibration Scene's layout,
+scaled at the same cell size, and the example Projects, with the cell size changed at the same
+extent. It reports:
 
 - the estimates (GPU memory, Checkpoint plan and memory, Precompute time, longest seek),
-- the measured warm Precompute time and the worst-case seek time (one step before a Checkpoint,
-  coming from later),
-- the longest simulation for which seeking stays under 0.5 s with the default budget.
+- the measured Precompute time and the worst-case seek time (one step before a Checkpoint, coming
+  from later),
+- the longest simulation for which seeking stays under 0.5 s with the memory there is.
+
+Run it on an idle GPU.
 
 Usage:
-    uv run python benchmarks/bench_precompute.py [--sizes 1024 2048 4096]
+    uv run python benchmarks/bench_precompute.py [--sizes 1024 2048 4096] [--runs 4]
         [--periods 200] [--scenes calibration plano_convex_lens double_slit]
 
 Arguments:
     --sizes    visible grid edge lengths in cells (int), default 1024 2048 4096
+    --runs     Precomputes per Scene and size (int), default 4
     --periods  simulated duration of the calibration Scene in Periods (float), default 200
     --scenes   "calibration" or names of example Projects (str), default as shown
 """
@@ -26,12 +29,13 @@ import statistics
 import time
 from pathlib import Path
 
-from wave_dojo.app import Simulation, measure_machine, system_memory
+from wave_dojo.app import Simulation, free_gpu_memory, measure_machine
 from wave_dojo.app.calibration import calibration_project
 from wave_dojo.app.estimates import SEEK_TIME_LIMIT
 from wave_dojo.model import SPEED_OF_LIGHT, Project, Scene, SimulationSettings
 from wave_dojo.model.project_json import load_project
-from wave_dojo.solver.taichi_solver import initialize_taichi
+from wave_dojo.solver.cuda_driver import device_name
+from wave_dojo.solver.cuda_solver import prepare_cuda_solver
 
 MIB = 2**20  # [byte]
 EXAMPLES_FOLDER = Path(__file__).resolve().parents[1] / "examples"
@@ -116,12 +120,11 @@ def longest_quick_seek_periods(project: Project, simulation: Simulation) -> floa
 
 
 def benchmark_project(
-    simulation: Simulation, name: str, visible_cells: int, project: Project
+    simulation: Simulation, name: str, visible_cells: int, project: Project, runs: int
 ) -> None:
-    estimate = simulation.estimate(project)
+    times = [simulation.precompute(project).elapsed_time for _ in range(runs)]  # [s]
+    estimate = simulation.result.estimate
     plan = estimate.checkpoint_plan
-    cold = simulation.precompute(project)
-    warm = simulation.precompute(project)
     seek_times = []
     for checkpoint_step in reversed(plan.checkpoint_steps[1:]):
         start = time.perf_counter()
@@ -136,12 +139,13 @@ def benchmark_project(
     print(
         f"    GPU memory estimate {estimate.gpu_memory / MIB:.0f} MiB; Checkpoints: interval "
         f"{plan.interval}, {plan.checkpoint_count} × {plan.bytes_per_checkpoint / MIB:.0f} MiB = "
-        f"{plan.memory / MIB:.0f} MiB (budget {estimate.checkpoint_budget / MIB:.0f} MiB)"
+        f"{plan.memory / MIB:.0f} MiB"
     )
+    median = statistics.median(times)  # [s]
     print(
-        f"    Precompute: estimated {estimate.precompute_time:.2f} s, measured warm "
-        f"{warm.elapsed_time:.2f} s ({warm.elapsed_time / estimate.precompute_time - 1:+.1%}), "
-        f"cold {cold.elapsed_time:.2f} s"
+        f"    Precompute: estimated {estimate.precompute_time:.3f} s, measured median "
+        f"{median:.3f} s ({median / estimate.precompute_time - 1:+.1%}), runs "
+        f"{', '.join(f'{duration:.3f}' for duration in times)} s"
     )
     if seek_times:
         print(
@@ -149,7 +153,7 @@ def benchmark_project(
             f"{statistics.median(seek_times):.3f} s, max {max(seek_times):.3f} s"
         )
     print(
-        "    seeking stays under 0.5 s with the default budget up to "
+        "    seeking stays under 0.5 s up to "
         f"{longest_quick_seek_periods(project, simulation):.0f} Periods"
     )
     for warning in estimate.warnings:
@@ -159,15 +163,16 @@ def benchmark_project(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--sizes", type=int, nargs="+", default=[1024, 2048, 4096])
+    parser.add_argument("--runs", type=int, default=4)
     parser.add_argument("--periods", type=float, default=200.0)
     parser.add_argument(
         "--scenes", nargs="+", default=["calibration", "plano_convex_lens", "double_slit"]
     )
     arguments = parser.parse_args()
 
-    arch = initialize_taichi()
+    prepare_cuda_solver()
     start = time.perf_counter()
-    calibration = measure_machine(arch.name)
+    calibration = measure_machine(device_name())
     print(f"calibration ({time.perf_counter() - start:.1f} s):")
     print(
         f"    {calibration.cell_update_rate / 1e9:.2f} G cell-updates/s "
@@ -178,7 +183,7 @@ def main() -> None:
         f"{calibration.checkpoint_load_rate / 1e9:.2f} GB/s, Scene set-up "
         f"{calibration.scene_setup_rate / 1e6:.1f} M cells/s"
     )
-    print(f"system RAM {system_memory() / 2**30:.1f} GiB")
+    print(f"{device_name()}, {free_gpu_memory() / 1e9:.1f} GB of GPU memory free")
     simulation = Simulation(calibration=calibration)
     for visible_cells in arguments.sizes:
         for name in arguments.scenes:
@@ -186,7 +191,7 @@ def main() -> None:
                 project = scaled_project(visible_cells, arguments.periods)
             else:
                 project = example_project(name, visible_cells)
-            benchmark_project(simulation, name, visible_cells, project)
+            benchmark_project(simulation, name, visible_cells, project, arguments.runs)
     simulation.close()
 
 

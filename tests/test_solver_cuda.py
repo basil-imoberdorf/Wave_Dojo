@@ -1,21 +1,23 @@
-"""What concerns the CudaSolver alone (WP3.2): its compiled kernels, the driver's messages, its
-memory, the tiles it skips, its CUDA context and its speed.
+"""What concerns the CudaSolver alone (WP3.2, WP3.3): its compiled kernels, the driver's messages,
+its memory and Checkpoints, the tiles it skips, its CUDA context and its speed.
 
 Everything that any solver has to do is tested through ``solver_class`` in the other files.
 """
 
 import ctypes
 import statistics
+import threading
 import time
 from dataclasses import replace
 
 import numpy as np
 import pytest
 from solver_checks import CELL_SIZE, random_medium, random_state, with_every_cell_active
-from test_app_simulation import check_a_failed_precompute
+from test_app_simulation import check_a_failed_precompute, small_project
 from test_examples import EXAMPLES_FOLDER
 from test_solver_throughput import full_medium, measured_rate
 
+from wave_dojo.app import Simulation, solver_gpu_memory
 from wave_dojo.model.project_json import load_project
 from wave_dojo.raster import rasterize
 from wave_dojo.solver import Medium, SolverState, cuda_driver, cuda_kernels
@@ -170,6 +172,138 @@ def test_stepping_the_whole_grid_really_does(cuda_gpu):
         assert solver._active_box == CellBox(15, 18, 5, 8)
         solver.set_state(with_every_cell_active(state))
         assert solver._active_box == CellBox.whole(medium.shape)
+
+
+# ============================================
+# SAVED STATES AND GPU MEMORY (WP3.3)
+# ============================================
+
+
+def test_a_saved_state_keeps_its_active_region(cuda_gpu):
+    """So nothing outside it is computed after loading, and nothing is left there from before."""
+    medium = random_medium((200, 300))
+    field = np.zeros(medium.shape)  # [u]
+    field[100:103, 150:152] = 1.0
+    small = replace(SolverState.zeros(medium.shape), field=field)
+    with CudaSolver(medium) as solver:
+        solver.set_state(small)
+        solver.step(6)
+        box = solver._active_box
+        assert box == CellBox(88, 115, 138, 164)
+        saved = solver.save_state()
+        solver.step(12)
+        expected = solver.get_state()
+        solver.set_state(random_state(medium))  # fills both pairs of arrays
+        solver.step(6)
+        solver.set_state(saved)
+        assert solver._active_box == box
+        solver.step(12)
+        assert solver.get_state().is_identical_to(expected)
+        saved.free()
+
+
+def test_a_state_saved_with_another_medium_is_refused(cuda_gpu):
+    with CudaSolver(random_medium()) as solver:
+        saved = solver.save_state()
+        solver.load_medium(random_medium(seed=1))
+        with pytest.raises(ValueError, match="another Medium"):
+            solver.set_state(saved)
+        saved.free()
+
+
+def test_a_copy_beyond_the_end_is_refused(cuda_gpu):
+    with cuda_context():
+        small, large = GpuArray(8), GpuArray(16)
+        try:
+            for arguments in ((small, 16), (large, 8, 12), (small, 8, 0, 4)):
+                with pytest.raises(ValueError, match="beyond the end"):
+                    large.copy_from(*arguments)
+        finally:
+            small.free()
+            large.free()
+
+
+@pytest.fixture
+def allocated(cuda_gpu, monkeypatch) -> dict[int, int]:
+    """The GPU memory that is allocated during the test and not freed yet: address → [byte]."""
+    sizes: dict[int, int] = {}
+    allocate, free = GpuArray.__init__, GpuArray.free
+
+    def counting_allocate(array, byte_count):
+        allocate(array, byte_count)
+        sizes[array.address] = byte_count
+
+    def counting_free(array):
+        sizes.pop(array.address, None)
+        free(array)
+
+    monkeypatch.setattr(GpuArray, "__init__", counting_allocate)
+    monkeypatch.setattr(GpuArray, "free", counting_free)
+    return sizes
+
+
+def test_the_solver_takes_as_much_as_the_estimate_says(allocated):
+    """22 bytes per cell. The Sponge Layer's profiles and the materials are small beside it."""
+    shape = (700, 900)
+    with CudaSolver(vacuum(shape)) as solver:
+        solver_memory = sum(allocated.values())  # [byte]
+        assert solver_memory == pytest.approx(solver_gpu_memory(700 * 900), rel=1e-3)
+        saved = solver.save_state()
+        assert sum(allocated.values()) - solver_memory == saved.nbytes == 12 * 700 * 900
+        saved.free()
+    assert allocated == {}
+
+
+def test_a_saved_state_that_fails_leaves_no_memory_behind(allocated, monkeypatch):
+    with CudaSolver(random_medium()) as solver:
+        before = dict(allocated)
+        with monkeypatch.context() as patch:
+
+            def fail(*arguments, **named_arguments):
+                raise CudaError("cuMemcpyDtoD_v2", "CUDA_ERROR_UNKNOWN", "unknown error")
+
+            patch.setattr(GpuArray, "copy_from", fail)
+            with pytest.raises(CudaError):
+                solver.save_state()
+        assert allocated == before
+
+
+def test_new_grids_and_cancelled_precomputes_leave_no_memory_behind(allocated):
+    """20 of each. What is held afterwards is what the first one held, apart from the number of
+    Checkpoints that a cancelled Precompute got to."""
+    simulation = Simulation(memory_limit=lambda held: 10**7)  # [byte]
+    projects = []
+    for extra_cells in (0, 13):
+        project = small_project(duration_steps=600)
+        scene = project.scene
+        larger = replace(scene, width=scene.width + extra_cells * scene.cell_size)
+        projects.append(replace(project, scene=larger))
+
+    def held() -> int:
+        """GPU memory [byte] beside the Checkpoints."""
+        return sum(allocated.values()) - simulation.result.checkpoint_memory
+
+    after = []  # [byte]
+    for index in range(20):
+        assert simulation.precompute(projects[index % 2]).completed
+        after.append((held(), len(allocated) - simulation.result.checkpoint_count))
+    assert after == after[:2] * 10
+
+    after.clear()
+    for index in range(20):
+        cancel = threading.Event()
+        last_step = 60 * (index % 7)  # [-] also before the first step
+
+        def progress(done, total, cancel=cancel, last_step=last_step):
+            if done >= last_step:
+                cancel.set()
+
+        result = simulation.precompute(projects[0], cancel, progress)
+        assert not result.completed
+        after.append((held(), len(allocated) - result.checkpoint_count))
+    assert after == after[:1] * 20
+    simulation.close()
+    assert allocated == {}
 
 
 # ============================================

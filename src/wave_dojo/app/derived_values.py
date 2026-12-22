@@ -196,7 +196,8 @@ def _of_the_simulation(
             label="Checkpoint memory",
             text=f"{format_memory(estimate.checkpoint_memory)} ({plan.checkpoint_count:,} "
             "Checkpoints)",
-            tooltip="Main memory (RAM) for the saved states from which playback starts",
+            tooltip="GPU memory for the saved states from which playback starts, beside that of "
+            "the grid",
         ),
         DerivedValue(label="Time steps", text=f"{estimate.total_steps:,}"),
         DerivedValue(

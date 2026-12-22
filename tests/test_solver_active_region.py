@@ -253,7 +253,7 @@ def test_late_sources_and_periodic_axes_match_the_whole_grid(
 
 @pytest.fixture(scope="module")
 def simulation(solver_class):
-    shared = Simulation(solver_factory=solver_class, total_memory=4 * 2**30)  # budget 1 GiB
+    shared = Simulation(solver_factory=solver_class, memory_limit=lambda held: 10**9)  # [byte]
     yield shared
     shared.close()
 
@@ -303,7 +303,7 @@ def test_a_growing_region_costs_less_than_the_whole_grid():
     from test_app_estimates import CALIBRATION
 
     project = load_project(EXAMPLES_FOLDER / "plano_convex_lens.json")
-    estimate = estimate_precompute(project, CALIBRATION, total_memory=16 * 2**30)
+    estimate = estimate_precompute(project, CALIBRATION)
     counts = active_cells_per_step(project.scene, estimate.layout, estimate.total_steps)
     assert 0.3 * estimate.cell_count < counts.mean() < 0.95 * estimate.cell_count
     whole_grid_time = estimate.total_steps * CALIBRATION.step_time(estimate.cell_count)  # [s]

@@ -344,11 +344,3 @@ def test_render_rejects_invalid_arguments(make_solver, view, output_size, colorm
     solver = make_solver(medium, np.zeros(medium.shape, dtype=np.float32))
     with pytest.raises(ValueError):
         solver.render(view, output_size, Quantity.FIELD, colormap, value_range)
-
-
-def test_preparing_the_rendering_keeps_the_state(make_solver):
-    medium = open_medium((37, 23))
-    solver = make_solver(medium, noisy_wave(medium))
-    before = solver.get_state()
-    solver.prepare_rendering()
-    assert solver.get_state().is_identical_to(before)

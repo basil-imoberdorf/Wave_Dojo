@@ -1,9 +1,8 @@
 """The editor window driven by a script, in a fresh process (run by test_gui_viewer.py).
 
-Taichi is bound to the thread that initialized it, and the test session has already initialized
-it on its main thread, so the window with its worker runs in a process of its own. The result is
-printed as JSON on the last line of stdout. The settings and recovery copies go to a temporary
-folder.
+The window with its worker runs in a process of its own, as the application does, so nothing that
+the test session has loaded already hides how long its start takes. The result is printed as JSON
+on the last line of stdout. The settings and recovery copies go to a temporary folder.
 
 Usage:
     python tests/gui_scenarios.py [--project PATH] [--play-seconds SECONDS] [--screenshot PNG]
@@ -179,7 +178,7 @@ def measure(arguments: argparse.Namespace, user_folder: Path) -> dict:
     report: dict = {"status": "failed"}
     worker = SimulationWorker()
     try:
-        worker.ready.result(timeout=60)  # Taichi up before the window shows (WP1.8 notes)
+        worker.ready.result(timeout=60)  # as the application does before the window shows
         project = load_project(arguments.project)
         if arguments.scale_mode is not None:
             display = replace(project.display, scale_mode=ScaleMode(arguments.scale_mode))
@@ -695,7 +694,7 @@ def run_edits(user_folder: Path) -> dict:
         desk.set_resolution(200)
         desk.wait_until(lambda: controller.phase is not PrecomputePhase.SETTLING)
         report["refused"] = [controller.phase.name, window.status_label.text()]
-        desk.set_resolution(40)
+        desk.set_resolution(50)  # about 15 s
         desk.wait_until(lambda: controller.phase is not PrecomputePhase.SETTLING)
         desk.wait(1.0)
         report["too_long"] = [controller.phase.name, window.status_label.text()]
