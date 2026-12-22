@@ -81,8 +81,8 @@ The packages build on each other: do them in order, one at a time.
 | WP2.3 Display controls | done | WP2.2 |
 | WP2.4 Automatic Precompute | done | WP2.2 |
 | WP2.5 Project tree and Properties panel | done | WP2.4 |
-| WP2.5a One-sided Sources | open: built, throughput still to be measured | WP2.5 |
-| WP2.5b A wavelength per Source | open: built, a few tests still to be run | WP2.5a |
+| WP2.5a One-sided Sources | done | WP2.5 |
+| WP2.5b A wavelength per Source | done | WP2.5a |
 | WP2.6 Scene overlays and selection | open | WP2.5b |
 | WP2.7 Mouse editing | open | WP2.6 |
 | WP2.8 Builder | open | WP2.7 |
@@ -264,7 +264,7 @@ The packages build on each other: do them in order, one at a time.
   - **Tests after the feedback:** 1,180. The 1,160 not marked `performance` passed in five parallel groups in 90 s (as in WP2.2, with `test_gui_*` on its own). **The 20 marked `performance` never all passed in one run with this change:** in the only complete run 18 did, while Chrome and other programs used a third of the GPU. `test_the_gpu_memory_estimate_holds_at_2048` read 57 instead of 128 MiB, then passed 3 times alone. The 2048² playback test (fixed scale) had a GUI stall of 0.32 s during the Precompute (limit 0.25 s), then passed 2 of 3 times alone (0.253 s once). It isn't this change: in 5 alternating runs the longest stall had a median of 0.149 s (0.133 to 0.226) without it and 0.156 s (0.137 to 0.263) with it, at 62 Frames/s both. Before the change, on an idle GPU, the 20 passed once, and once the 1024² playback test failed for a reason that wasn't recorded. **For WP2.9:** the limit of 0.25 s leaves little room when other programs use the GPU. Repeat the 20 on an idle one.
 
 ### WP2.5a: One-sided Sources
-- [ ] **Status**
+- [x] **Status**
 - **Depends on:** WP2.5
 - **Decided with the user (2026-12-22):** Line Sources and Gaussian Beams get a toggle between one-sided (local +x only) and two-sided. New ones are one-sided. Existing files stay two-sided, so the default of a missing key in the file is two-sided. A Point Source has no direction and no toggle.
 - **Deliverables:** the model attribute, the file key, the entry in `FIELDS`, the new default in `app/defaults.py`, the injection in `solver/sources.py` and the kernel, and SPEC §3.5 and §9.
@@ -281,7 +281,7 @@ The packages build on each other: do them in order, one at a time.
   - A wave reflected by a Curved Mirror passes back through the Source undisturbed.
   - The throughput of SPEC §8 holds.
 - **Notes:**
-  - **Still to be run, on an idle GPU** (the user was using it, 2026-12-22), before the status is ticked: `pytest -m performance` (20 tests), which holds the last acceptance criterion, throughput. One run was started and stopped after 4 tests (those of `test_app_simulation`), which had passed. Its criterion has no valid measurement yet: see *Timing* below. All other criteria are met.
+  - The throughput criterion was met in the final run, see the notes of WP2.5b.
   - **Built.** `one_sided` on `LineSource` and `GaussianBeam` (model and file, default two-sided), `True` in `app/defaults.py`, a toggle in `FIELDS`. In `solver/sources.py`, `_with_dipole` adds the dipole. A `GridSource` has a second strength per cell, `value_strength`, which multiplies s(θ) as `strength` multiplies ds/dθ. The kernel skips it where it is 0. The physics is in SPEC §3.5 and the derivation in the docstring of `solver/sources.py`.
   - **The plan's equation is right,** checked in the float64 reference before the kernel was touched. **Its hint for focused beams isn't:** a phased line sends its unwanted wave backwards *mirrored* in the line, not back along the ray. So the dipole stays normal to the line and gets 1/cos φ stronger, instead of being tilted along each ray. For w₀ = 4 λ, d = 8 λ this leaves 0.7% of the focus instead of 2.6% without the correction.
   - **Backwards, measured:** see the table in SPEC §3.5. Continuous Wave, w₀ = 6 λ, at 10 cells per wavelength: 0.10%, 0.07%, 0.10% and 0.08% of the forward amplitude (0° in vacuum and glass, 30° in vacuum and glass; limit 1%). Pulse 0.07 to 0.22%, Wave Packet 0.8 to 3.6%. A plane wave: below 3·10⁻⁵ at 6, 10 and 20 cells per wavelength.
@@ -297,7 +297,7 @@ The packages build on each other: do them in order, one at a time.
   - **Tests:** the 1,253 not marked `performance` passed in six parallel groups (4 minutes on a busy machine). `test_solver_one_sided_sources.py` is new and takes about 2 minutes: give it a group of its own. The slowest group was `test_solver_taichi`, `test_solver_sources`, `test_solver_active_region` (4 minutes), which now run with one-sided Sources too.
 
 ### WP2.5b: A wavelength per Source
-- [ ] **Status**
+- [x] **Status**
 - **Depends on:** WP2.5a
 - **Decided with the user (2026-12-22):**
   - Every Source can have its own vacuum wavelength. Without one it follows the Design Wavelength.
@@ -318,7 +318,8 @@ The packages build on each other: do them in order, one at a time.
   - A Project whose Sources all follow the Design Wavelength gives the same Frames as before, bit for bit.
   - Changing between wavelength and frequency changes nothing in the Project, and tabbing through the fields doesn't either.
 - **Notes:**
-  - **Still to be run, on an idle GPU,** before the status is ticked: `pytest -m performance` (throughput and estimates; together with WP2.5a's), and the test files listed under *Tests* as not run. No acceptance criterion depends on them.
+  - **Final test run for WP2.5a and WP2.5b (2026-12-22, idle GPU):** all 1,310 tests not marked `performance` passed, in seven parallel groups in under 3 minutes. Of the 20 marked `performance`, 19 passed, among them the throughput tests, WP2.5a's last criterion. **One failed:** the 2048² playback test (fixed scale), with a GUI stall of 0.28 s during the Precompute (limit 0.25 s). It isn't new: in 5 alternating pairs of runs the longest stall had a median of 0.162 s and a maximum of 0.249 s with the code before WP2.5 (a1324a4), and 0.159 and 0.248 s now.
+  - **Open, for WP2.6** (which profiles the GUI thread anyway): the stalls above 0.2 s come at the very end of the Precompute, in about every third run, also on an idle GPU. Find out what holds the GUI thread there, and fix that instead of raising the limit.
   - **Built.** `Source.wavelength` (m, `None` follows the Design Wavelength; the key `wavelength` in the file, missing = `null`) and `Source.emitted_wavelength`. `Scene.shortest_wavelength` and `has_other_wavelengths`. `grid_source` takes the Source's own ω for everything, so the kernel didn't change. `Medium.from_rasterized` now also takes the Sources, for τ_I. `app/conversions.py` holds the rules for cell size and times. In the panel: wavelength, frequency, the switch *Type in* and the button *Design*. `DerivedValues.notes` is shown under *Please note*.
   - **Superposition, measured** (float64 reference, 450 nm at 1 A and 650 nm at 0.7 A, both one-sided, Design Wavelength 550 nm, 10 cells per 450 nm): the field of both together differs from the sum of the two alone by less than 10⁻¹² A. Amplitudes within 0.08% of the set ones in vacuum and 0.02% in glass (n = 1.5). Wavelengths 452.1 and 651.6 nm in vacuum: that is the grid's own error at this resolution, and matches its dispersion relation within 10⁻⁴. Backwards at most 0.08% of the Source's amplitude. The kernel agrees with the reference within 3·10⁻⁵ for four Sources of four wavelengths.
   - **Bit for bit:** hashes of u^n, u^(n−1) and I at four steps up to 2,001, in the five examples, equal to those of the commit before (eac8462). Compared by hand; no test keeps it, because the bits depend on the GPU.
