@@ -17,8 +17,17 @@ doesn't move the fields.
 
 from collections.abc import Callable
 
-from PySide6.QtCore import QEvent, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPaintEvent, QPalette, QWheelEvent
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import (
+    QColor,
+    QIcon,
+    QPainter,
+    QPaintEvent,
+    QPalette,
+    QPen,
+    QPixmap,
+    QWheelEvent,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -34,13 +43,21 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from wave_dojo.app import DerivedValues, Document, PropertyEditor, tree_names, type_name
+from wave_dojo.app import (
+    DerivedValues,
+    Document,
+    PropertyEditor,
+    UserSettings,
+    tree_names,
+    type_name,
+)
 from wave_dojo.app.edits import node_at
 from wave_dojo.app.properties import (
     ChoiceField,
     NumberField,
     Path,
     PlacedField,
+    PreferenceField,
     TextField,
     ToggleField,
     VerticesField,
@@ -51,6 +68,7 @@ from wave_dojo.gui.view_header import ToggleButton
 
 MARGIN = 8  # [px]
 SPACING = 6  # [px]
+ICON_SIZE = 16  # [px]
 SECTION_GAP = 10  # [px] above the heading of a section
 WIDEST_LABEL = "Cells per wavelength"  # longer ones are wrapped
 MINIMUM_FIELD_WIDTH = 60  # [px]
@@ -74,6 +92,36 @@ def _wrapped(text: str) -> QLabel:
     label.setTextFormat(Qt.TextFormat.PlainText)  # a name may contain < or &
     label.setWordWrap(True)
     return label
+
+
+def centre_icon(widget: QWidget, extent: str, size: int) -> QIcon:
+    """The Scene as a frame, with a dot on its vertical or horizontal centre line.
+
+    Args:
+        widget: gives the colour and the screen's pixel ratio.
+        extent: "width" for the middle between left and right, "height" between bottom and top.
+        size: edge length [px].
+    """
+    ratio = widget.devicePixelRatioF()
+    pixmap = QPixmap(round(size * ratio), round(size * ratio))
+    pixmap.setDevicePixelRatio(ratio)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    colour = widget.palette().color(QPalette.ColorRole.ButtonText)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    middle = size / 2
+    painter.setPen(QPen(MUTED, 1.0))
+    painter.drawRect(QRectF(1.5, 1.5, size - 3.0, size - 3.0))
+    painter.setPen(QPen(colour, 1.5))
+    if extent == "width":
+        painter.drawLine(QPointF(middle, 0.0), QPointF(middle, size))
+    else:
+        painter.drawLine(QPointF(0.0, middle), QPointF(size, middle))
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(colour)
+    painter.drawEllipse(QPointF(middle, middle), 0.2 * size, 0.2 * size)
+    painter.end()
+    return QIcon(pixmap)
 
 
 class ElidedLabel(QLabel):
@@ -181,7 +229,8 @@ class _TextLine(_Line):
 
 
 class _NumberLine(_TextLine):
-    """A number with its unit, and a button for its special value (a flat surface)."""
+    """A number with its unit, and a button for its special value (a flat surface), or one that
+    centres a position."""
 
     def __init__(self, panel, grid, row, placed) -> None:
         super().__init__(panel, grid, row, placed)
@@ -201,7 +250,21 @@ class _NumberLine(_TextLine):
             self.special_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.special_button.clicked.connect(self._on_special)
             beside.addWidget(self.special_button)
+        self.centre_button: QToolButton | None = None
+        extent = placed.field.extent
+        if extent is not None:
+            self.centre_button = QToolButton()
+            self.centre_button.setIcon(centre_icon(self.centre_button, extent, ICON_SIZE))
+            self.centre_button.setIconSize(QSize(ICON_SIZE, ICON_SIZE))
+            self.centre_button.setToolTip(f"Put it at the middle of the Scene's {extent}")
+            self.centre_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            self.centre_button.clicked.connect(self._on_centre)
+            beside.addWidget(self.centre_button)
         grid.addLayout(beside, row, 2)
+
+    def _on_centre(self) -> None:
+        self.panel.finish_typing()
+        self.editor.centre(self.placed)
 
     def _on_special(self, on: bool) -> None:
         self.panel.finish_typing()
@@ -337,6 +400,7 @@ _LINES = {
     TextField: _TextLine,
     NumberField: _NumberLine,
     ToggleField: _ToggleLine,
+    PreferenceField: _ToggleLine,
     ChoiceField: _ChoiceLine,
     VerticesField: _VerticesLine,
 }
@@ -353,12 +417,18 @@ class PropertiesPanel(QWidget):
     Args:
         document: the open Project.
         calculate: returns the derived values of the selected node.
+        settings: where the panel's preferences are remembered.
     """
 
     draft_changed = Signal()  # there is a Draft now, or no longer
     draft_dropped = Signal(str)  # a sentence for the user
 
-    def __init__(self, document: Document, calculate: Callable[[], DerivedValues]) -> None:
+    def __init__(
+        self,
+        document: Document,
+        calculate: Callable[[], DerivedValues],
+        settings: UserSettings | None = None,
+    ) -> None:
         super().__init__()
         self._document = document
         self._calculate = calculate
@@ -419,7 +489,7 @@ class PropertiesPanel(QWidget):
         layout.addWidget(self.footer)
 
         self.calculated = DerivedValues()
-        self.editor = PropertyEditor(document, self._refresh, self._on_dropped)
+        self.editor = PropertyEditor(document, self._refresh, self._on_dropped, settings)
         self.follow_document()
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802 (Qt override)

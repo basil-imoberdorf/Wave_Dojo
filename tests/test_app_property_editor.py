@@ -43,6 +43,8 @@ from wave_dojo.app.properties import (
     VerticesField,
     vertex_fields,
 )
+from wave_dojo.app.property_editor import PanelPreferences
+from wave_dojo.app.user_settings import UserSettings
 from wave_dojo.model import (
     AbsorbingMaterial,
     AxisEntry,
@@ -176,6 +178,8 @@ WITHOUT_A_FIELD = {
 }
 # fields that stand for no single attribute
 WITHOUT_AN_ATTRIBUTE = {(Scene, CELLS_PER_WAVELENGTH), (DisplaySettings, "linked")}
+# fields that change how the panel works, and nothing in the Project
+PREFERENCES = {(Pose, "relative_positions"), (Scene, "scale_positions")}
 
 
 def model_classes():
@@ -197,7 +201,8 @@ def test_the_table_has_an_entry_for_every_attribute_of_the_model():
         in_the_model = {(model_class, field.name) for field in dataclasses.fields(model_class)}
         in_the_panel = {(model_class, entry.name) for entry in entries}
         assert len(in_the_panel) == len(entries), model_class
-        assert in_the_panel - WITHOUT_AN_ATTRIBUTE == in_the_model - WITHOUT_A_FIELD, model_class
+        without = WITHOUT_AN_ATTRIBUTE | PREFERENCES
+        assert in_the_panel - without == in_the_model - WITHOUT_A_FIELD, model_class
 
 
 T = period(WAVELENGTH)  # [s]
@@ -597,7 +602,7 @@ def test_the_test_above_covers_every_field_of_the_table():
         for entry in entries
         if isinstance(entry, Field)
     }
-    assert covered == fields
+    assert covered == fields - PREFERENCES
     parts = {entry.name for entries in FIELDS.values() for entry in entries if type(entry) is Part}
     assert parts == {"pose", "edges", "element"}
 
@@ -621,10 +626,12 @@ def every_number_and_text(desk):
 
 
 @pytest.mark.parametrize("path", EXAMPLES, ids=lambda path: path.stem)
-def test_entering_the_shown_texts_again_changes_nothing(path):
+@pytest.mark.parametrize("relative", [False, True])
+def test_entering_the_shown_texts_again_changes_nothing(path, relative):
     """Also when they are written differently: with a comma, another exponent, more zeros."""
     project = load_project(path)
     desk = Desk(project, None)
+    desk.editor.preferences = PanelPreferences(relative_positions=relative)
     count = 0
     for node_path in every_path(project):
         desk.document.select(node_path)
@@ -661,6 +668,122 @@ def test_random_numbers_arrive_as_if_they_were_written_in_si_units():
         assert desk.node.pose.x == float(f"{digits}e-6")
         desk.type(("pose", "angle"), digits)
         assert desk.node.pose.angle == math.radians(float(digits))
+
+
+# ============================================
+# POSITIONS
+# The new Scene is 99 × 33 µm.
+# ============================================
+
+RELATIVE = ("pose", "relative_positions")
+
+
+def relative_desk(*nodes, path=ELEMENT):
+    desk = Desk(project_with(*nodes, width=99e-6, height=33e-6), path)
+    desk.editor.preferences = PanelPreferences(relative_positions=True)
+    return desk
+
+
+@pytest.mark.parametrize("relative", [False, True])
+def test_a_node_is_centred_along_one_axis(relative):
+    desk = relative_desk(LENS)
+    desk.editor.switch(desk.field(*RELATIVE), relative)
+    desk.editor.centre(desk.field("pose", "x"))
+    assert desk.node == replace(LENS, pose=Pose(99e-6 / 2, 16.5e-6))
+    assert desk.document.undo_label == "Change Position x of Lens 1"
+    desk.type(("pose", "y"), "3 µm")
+    desk.editor.centre(desk.field("pose", "y"))
+    assert desk.node.pose == Pose(99e-6 / 2, 33e-6 / 2)
+    assert desk.edit_count() == 3
+    desk.editor.centre(desk.field("pose", "y"))  # it is there already
+    assert desk.edit_count() == 3
+
+
+def test_a_relative_position_is_a_fraction_of_the_scene():
+    desk = relative_desk(LENS)
+    desk.type(("pose", "x"), "0.2")
+    desk.type(("pose", "y"), "0,2")
+    assert desk.node.pose == Pose(19.8e-6, 6.6e-6)  # [m] as if typed in µm, every bit
+    x, y = desk.field("pose", "x"), desk.field("pose", "y")
+    assert (desk.editor.text(x), desk.editor.unit_text(x)) == ("0.2", "× width (19.8 µm)")
+    assert (desk.editor.text(y), desk.editor.unit_text(y)) == ("0.2", "× height (6.6 µm)")
+    before = desk.document.project
+    desk.editor.switch(desk.field(*RELATIVE), False)
+    assert (desk.editor.text(x), desk.editor.unit_text(x)) == ("19.8", "µm")
+    assert desk.document.project is before and desk.edit_count() == 2
+
+
+@pytest.mark.parametrize("relative", [False, True])
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [("20 %", 19.8e-6), ("20%", 19.8e-6), ("12.3 µm", 12.3e-6), ("550 nm", 550e-9)],
+)
+def test_other_units_of_a_position(relative, text, expected):
+    desk = relative_desk(LENS)
+    desk.editor.switch(desk.field(*RELATIVE), relative)
+    desk.type(("pose", "x"), text)
+    assert desk.node.pose.x == expected
+
+
+def test_a_unit_that_isnt_one_for_a_relative_position():
+    desk = relative_desk(LENS)
+    desk.type(("pose", "x"), "0.2 fs")
+    assert desk.editor.message == (
+        "Position x: “fs” is not a unit for it. Type the number in × width or % or µm or nm or mm."
+    )
+
+
+def contents_at(x, y):
+    """One node of every listed kind [m]."""
+    pose = Pose(x, y, 0.3)
+    return (
+        replace(LENS, pose=pose),
+        replace(axis(), pose=pose),
+        replace(source(PointSource()), pose=pose),
+        Probe(name="Probe", pose=pose, length=5e-6),
+    )
+
+
+def test_a_resized_scene_leaves_its_contents_where_they_are():
+    desk = relative_desk(*contents_at(19.8e-6, 16.5e-6), path=SCENE_PATH)
+    desk.type(("width",), "200")
+    expected = project_with(*contents_at(19.8e-6, 16.5e-6), width=200e-6, height=33e-6)
+    assert desk.document.project == expected
+
+
+def test_a_resized_scene_takes_its_contents_along():
+    desk = relative_desk(*contents_at(19.8e-6, 16.5e-6), path=SCENE_PATH)
+    before = desk.document.project
+    desk.editor.switch(desk.field("scale_positions"), True)
+    assert desk.document.project is before
+    desk.type(("width",), "200")
+    expected = project_with(*contents_at(40e-6, 16.5e-6), width=200e-6, height=33e-6)
+    assert desk.document.project == expected
+    desk.type(("height",), "-1")  # a Draft moves nothing
+    assert desk.document.project == expected
+    desk.type(("height",), "66")
+    expected = project_with(*contents_at(40e-6, 33e-6), width=200e-6, height=66e-6)
+    assert desk.document.project == expected
+    desk.document.undo()
+    desk.document.undo()  # size and positions are one Edit
+    assert desk.document.project == before
+    desk.type(("design_wavelength",), "0.6")  # no change of size
+    assert desk.document.project.scene.sources == before.scene.sources
+
+
+def test_the_preferences_are_remembered(tmp_path):
+    settings = UserSettings(tmp_path)
+    document = Document(project_with(LENS))
+    document.select(ELEMENT)
+    editor = PropertyEditor(document, settings=settings)
+    assert editor.preferences == PanelPreferences()
+    placed = next(placed for placed in editor.fields() if placed.path == RELATIVE)
+    editor.switch(placed, True)
+    assert editor.is_on(placed) and not editor.is_locked(placed)
+    again = PropertyEditor(document, settings=UserSettings(tmp_path))
+    assert again.preferences == PanelPreferences(relative_positions=True)
+    settings.write("properties_panel", {"relative_positions": "yes", "unknown": 1})
+    assert PropertyEditor(document, settings=settings).preferences == PanelPreferences()
 
 
 # ============================================

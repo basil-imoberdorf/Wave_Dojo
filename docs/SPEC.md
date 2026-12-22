@@ -16,7 +16,7 @@ Consequences the user must understand, stated in the in-app help:
 
 - Changing the Scene while a simulation is running. Every Scene change triggers a new Precompute.
 - Quantitative lens design, vector electromagnetics, 3D, and nonlinear or time-varying materials.
-- Multiple wavelengths and colour rendering before milestone M4.
+- Before milestone M4: dispersion (each wavelength with its own n) and colour rendering. Sources with wavelengths of their own come earlier (WP2.5b), all with n at the Design Wavelength.
 - Any issue tracker or pull-request workflow. This is a solo project.
 
 ## 2. Units and coordinates
@@ -259,6 +259,9 @@ Dark theme throughout: the window background, panels, menus, dialogs and control
 - **Properties panel** edits every property of the selected node and shows the derived values and warnings from §3.3 and §4.2.
   - Lengths are in µm, times in Periods (fs in brackets), angles in degrees, and an absorbing Material has its absorption length (§3.2).
   - The Scene's resolution is entered in cells per vacuum wavelength and stored as the cell size. Changing the Design Wavelength keeps the cells per wavelength, so the cell size follows. All other lengths and times stay as they are.
+  - **Positions.** A button beside x and y puts the node at the middle of the Scene's width or height. *Relative position* shows and takes both as fractions of the Scene's width and height (0.2 is at 20%), with the µm in brackets. "20%" and "10 µm" can be typed either way. Metres are stored in both cases.
+  - **Resizing the Scene** leaves everything where it is. With *Scale positions* on, all Sources, Optical Elements and Probes keep their fraction of the width and height instead. Sizes and Gaps stay. The resize and the moves are one edit.
+  - *Relative position* and *Scale positions* are the same for all nodes. They are remembered per computer, not in the Project, and can't be undone, as they change nothing by themselves.
   - **Invalid values.** The typed values are a Draft. While their combination is invalid (for example a clear aperture wider than twice a radius), the fields are marked red with the reason, and the Scene keeps its last valid state. Once the combination is valid, it is applied as one edit. Selecting another node drops an invalid Draft, and the status bar names the lost fields.
   - **When a typed value applies:** on Enter, on Tab, and when the user clicks elsewhere, never at a keystroke. Enter also leaves the field, unless something is to be corrected. Save, New, Open, Quit, the Precompute button and the actions on a node first apply what is being typed. Switching to another program doesn't.
   - **Esc** restores the text from before typing, then discards the Draft, then leaves the field. **Undo** takes back typing in the field, then discards the Draft, and only then takes back an edit.
@@ -352,7 +355,7 @@ These automated tests must pass before M1 is complete. Scenes are built in code,
 
 Decide these when they become relevant, not before:
 
-- **One-direction Line Sources.** A soft Line Source also emits backwards, toward the setup's rear. A total-field/scattered-field style injection would emit forward only. Revisit after M1 shows whether the backward wave is a nuisance.
+- **One-direction Line Sources.** A soft Line Source also emits backwards, toward the setup's rear. A total-field/scattered-field style injection would emit forward only. Decided 2026-12-22: it comes with WP2.5a, as the default for new Line Sources and Gaussian Beams.
 - **Sponge Layer at grazing incidence.** With W = 4λ the reflection is 5% at 70° and 33% at 80° (§3.4). A wider layer helps most: W = 6λ with σ_max = 0.75ω reflects 0.3% at 70° and 21% at 80° (WP1.15), for 50% more padding cells. A PML would remove the problem but is a deliberate omission (ADR 0003). Decided 2026-12-21: keep W = 4λ for now. Revisit if reflections from Edges are visible in practice.
 - **Absorbing Optical Elements.** A sharp jump in σ partly reflects waves. Consider an optional internal ramp if this looks wrong.
 - **Lateral offset (decenter) on an Optical Axis.** Currently not supported. Every attached element sits exactly on the axis.

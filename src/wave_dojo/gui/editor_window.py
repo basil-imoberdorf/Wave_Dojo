@@ -211,7 +211,7 @@ class EditorWindow(QMainWindow):
     def _build_panels(self) -> None:
         left, right = Qt.DockWidgetArea.LeftDockWidgetArea, Qt.DockWidgetArea.RightDockWidgetArea
         self.tree = ProjectTree(self.node_actions)
-        self.properties = PropertiesPanel(self.document, self._derived_values)
+        self.properties = PropertiesPanel(self.document, self._derived_values, self._settings)
         self.tree_panel = self._add_panel("Project tree", self.tree, left)
         self.properties_panel = self._add_panel("Properties", self.properties, left)
         # WP2.8 replaces the empty widget

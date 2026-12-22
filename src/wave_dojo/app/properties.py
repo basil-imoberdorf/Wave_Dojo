@@ -17,18 +17,20 @@ Periods (fs)       s           × T = λ / c₀ [s], and 10⁻¹⁵ s for fs
 absorption length  σ in 1/s    ``conversions.damping_from_absorption_length`` (SPEC §3.2)
 cells per λ        dx in m     dx = λ / cells
 GiB                byte        × 2³⁰, rounded to a whole byte
+× width, × height  m           × the Scene's extent along that axis [m] (relative positions)
 =================  ==========  ================================================================
 
 λ is the Design Wavelength. The user may also type a value in one of the unit's ``others``, such
 as "550 nm".
 
 **Fields without an attribute of their own:** the Scene's cells per wavelength (its cell size), and
-whether the views are linked. A ``ToggleField`` may change several attributes at once.
+whether the views are linked. A ``ToggleField`` may change several attributes at once. A
+``PreferenceField`` changes how the panel works and nothing in the Project.
 """
 
 import math
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from enum import StrEnum
 
@@ -169,6 +171,36 @@ ABSORPTION_LENGTH = Unit(
         )
     },
 )
+
+
+def position_unit(extent_name: str, extent: float, relative: bool) -> Unit:
+    """The unit of a position along one axis of the Scene.
+
+    Args:
+        extent_name: "width" or "height".
+        extent: of the Scene along that axis [m].
+        relative: whether it is shown as a fraction of the extent, or in µm. Either way the
+            other one, and percent, may be typed too.
+    """
+    size = Decimal(repr(extent))  # [m] decimal, so that 0.2 × 99 µm gives exactly 19.8e-6 m
+
+    def from_fraction(number: Decimal, _wavelength: float) -> float:
+        return float(number * size)
+
+    def from_percent(number: Decimal, _wavelength: float) -> float:
+        return float(number.scaleb(-2) * size)
+
+    if not relative:
+        return replace(MICROMETRES, others={**MICROMETRES.others, "%": from_percent})
+    return Unit(
+        symbol=f"× {extent_name}",
+        to_shown=lambda position, _wavelength: Decimal(repr(position)) / size,
+        to_model=from_fraction,
+        others={"%": from_percent, "µm": MICROMETRES.to_model, **MICROMETRES.others},
+        note=lambda position, _wavelength: f"({short_text(float(_in_micrometres(position)))} µm)",
+    )
+
+
 GIBIBYTES = Unit(
     symbol="GiB",
     to_shown=lambda size, _wavelength: size / GIBIBYTE,
@@ -216,6 +248,9 @@ class TextField(Field):
 class NumberField(Field):
     unit: Unit
     special: Special | None = None
+    # for a position: the Scene's attribute with its extent along the same axis. The panel then has
+    # a button that centres it, and may show it relative to the extent (``position_unit``).
+    extent: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -227,6 +262,12 @@ class ToggleField(Field):
     # its present value; default: its own attribute
     value: Callable[[Read], bool] | None = None
     is_locked: Callable[[Read], bool] = lambda read: False
+
+
+@dataclass(frozen=True, kw_only=True)
+class PreferenceField(Field):
+    """On or off, for a way in which the panel works: an attribute of ``PanelPreferences``. It is
+    the same for all nodes and Projects, and switching it is no Edit."""
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -493,6 +534,17 @@ FIELDS: dict[type, tuple[Entry, ...]] = {
     Scene: (
         _length("width", "Width", "Extent of the visible Scene along x", heading="Size"),
         _length("height", "Height", "Extent of the visible Scene along y"),
+        PreferenceField(
+            name="scale_positions",
+            label="Scale positions",
+            tooltip=(
+                "What happens to the Sources, Optical Elements and Probes when the width or height "
+                "changes.\n"
+                "Off: they stay where they are.\n"
+                "On: they move along, so that one at 20% of the width stays at 20%. Their sizes, "
+                "and the\nGaps on an Optical Axis, stay as they are."
+            ),
+        ),
         _length(
             "design_wavelength",
             "Design Wavelength",
@@ -684,8 +736,17 @@ FIELDS: dict[type, tuple[Entry, ...]] = {
         Part(name="element"),
     ),
     Pose: (
-        _length("x", "Position x", "Distance from the left Edge of the Scene"),
-        _length("y", "Position y", "Distance from the bottom Edge of the Scene"),
+        _length("x", "Position x", "Distance from the left Edge of the Scene", extent="width"),
+        _length("y", "Position y", "Distance from the bottom Edge of the Scene", extent="height"),
+        PreferenceField(
+            name="relative_positions",
+            label="Relative position",
+            tooltip=(
+                "On: positions are shown and typed as a fraction of the Scene's width and height, "
+                "so 0.2 is at 20%.\n"
+                "Off: in µm. 20% can be typed either way."
+            ),
+        ),
         NumberField(
             name="angle",
             label="Rotation",

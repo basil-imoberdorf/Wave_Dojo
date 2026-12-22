@@ -445,6 +445,23 @@ def test_a_button_applies_what_is_being_typed_first(hands):
     assert hands.edits == 2
 
 
+def test_the_buttons_of_a_position(hands):
+    scene = hands.project.scene
+    hands.type("3", "pose", "y")
+    hands.begin("12", "pose", "x")
+    hands.click(hands.line("pose", "y").centre_button)  # applies what is being typed first
+    assert hands.node.pose == Pose(12e-6, scene.height / 2)
+    hands.click(hands.line("pose", "x").centre_button)
+    assert hands.node.pose == Pose(scene.width / 2, scene.height / 2)
+    edits = hands.edits
+    hands.click(hands.widget("pose", "relative_positions"))
+    assert hands.widget("pose", "x").text() == "0.5" and hands.edits == edits
+    hands.click_node(SOURCE_PATH)  # the same for every node
+    assert hands.line("pose", "x").unit.text().startswith("× width")
+    hands.type("0.2", "pose", "x")
+    assert hands.node.pose.x == pytest.approx(0.2 * scene.width, rel=1e-15)
+
+
 def test_the_table_of_vertices(make_hands):
     project = new_project(1800)
     polygon = builder_node(BuilderItem.POLYGON, project.scene, 30e-6, 16.5e-6)

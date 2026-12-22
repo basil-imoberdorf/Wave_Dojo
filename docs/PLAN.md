@@ -81,7 +81,9 @@ The packages build on each other: do them in order, one at a time.
 | WP2.3 Display controls | done | WP2.2 |
 | WP2.4 Automatic Precompute | done | WP2.2 |
 | WP2.5 Project tree and Properties panel | done | WP2.4 |
-| WP2.6 Scene overlays and selection | open | WP2.5 |
+| WP2.5a One-sided Sources | open | WP2.5 |
+| WP2.5b A wavelength per Source | open | WP2.5a |
+| WP2.6 Scene overlays and selection | open | WP2.5b |
 | WP2.7 Mouse editing | open | WP2.6 |
 | WP2.8 Builder | open | WP2.7 |
 | WP2.9 Acceptance and polish | open | all |
@@ -244,7 +246,10 @@ The packages build on each other: do them in order, one at a time.
   - Changing the Design Wavelength keeps the cells per wavelength. One outside a used Material's range is a draft with the Material's message.
 - **Then:** the user tries it. Collect the feedback in the notes before WP2.6 starts.
 - **Notes:**
-  - **User feedback after trying it: _(still empty, to be filled in before WP2.6 starts)_**
+  - **User feedback after trying it (2026-12-22):** "already quite good", no bugs reported. Wishes:
+    - *Centre buttons and relative positions:* built in this package (SPEC §6). `NumberField.extent` marks a position, `position_unit` converts it, `PreferenceField` is a switch of the panel itself (`PanelPreferences`), and `with_scaled_positions` in `edits.py` moves the nodes along. Relative: position [m] = fraction [1] × extent [m]. A position on an Optical Axis is still a Gap.
+    - *One-sided Sources:* WP2.5a. *A wavelength for each Source:* WP2.5b. Both come before WP2.6, because they change the solver, the Project file and what the overlays draw.
+    - *Is the duration in Periods, and in fs if "fs" is typed?* Yes, as intended.
   - **Built:** Qt-free in `app/`: `properties.py` (the table of fields `FIELDS`, with the units), `property_editor.py` (`PropertyEditor`: what each field shows, the Draft, the messages in the words of the panel), `number_text.py`, `project_tree.py` (entries and names), `derived_values.py`. In `gui/`: `text_fields.py`, `properties_panel.py`, `project_tree.py`. `EditorWindow` connects them. The behaviour decided here is in SPEC §6 and §4.2.
   - **A new model field** needs an entry in `FIELDS`, or `test_the_table_has_an_entry_for_every_attribute_of_the_model` fails. The widgets follow by themselves.
   - **For WP2.6:** the shared selection is `document.select` with `Change.SELECTION`, and `_on_document_change` updates tree and panel. Clicking a view must take the keyboard from a text field (`WaveView` focus), as that applies the typed value *before* the selection changes. Esc in a field is used up there, so deselecting with Esc is still to be made. `placed_element_paths` maps the rasterizer's element index to a `NodePath`, and `tree_names` gives the names for messages. A Draft never reaches the document, so overlays show the last valid Scene.
@@ -256,10 +261,51 @@ The packages build on each other: do them in order, one at a time.
   - **Measured:** `estimate_precompute` for a 4096² Scene: 5.9 ms with 8,939 steps, 6.3 ms with 35,754. It grows with the steps (4.5 million: 56 ms), hence the limit of 20 million. Selecting a node takes 2 to 6 ms and is laid out within 25 ms. Playback at 2048² in a real fullscreen window with both panels filled (runs of 3 s, alternating with the commit before): median 61.1 Frames/s (58.5 to 62.7, 7 runs), and 62.0 (60.2 to 62.5) without this package. Eight earlier runs, not alternated and with either scale mode, had a median of 58.4 (56.4 to 62.3). Another program used the GPU at times that day, so a loss of about 1 Frame/s can't be excluded. The headroom WP2.6 needs is still to be gained. Nothing in tree or panel runs per Frame.
   - **Known:** the Precompute time shown leaves out compiling (SPEC §4.2), so right after opening a Project a run takes longer than shown (2048²: 2.7 to 3.8 s instead of 1.3 s). In panels narrower than about 330 px a Polygon's table scrolls sideways.
   - **Tests:** 1,159, all passed: 1,139 in four parallel groups, then the 20 marked `performance` alone. There `test_the_gpu_memory_estimate_holds_at_2048` failed 4 times in a row (51 to 253 instead of 128 MiB) while another program was using the GPU at up to 40%, then passed in a complete run and 5 times alone. `gui_scenarios.py --application` and a session with key and mouse events (open, type, Draft, wavelength, rename, duplicate, move, delete, undo everything, save, reopen) also ran in a real window, without a Traceback. The width of the panel can't be tested offscreen, where Qt's letters are much wider, so it was measured in a real window: at the default 400 px everything fits. `gui_scenarios.py` has a new `--fullscreen`, and fills the panel before it measures.
+  - **Tests after the feedback:** 1,180. The 1,160 not marked `performance` passed in five parallel groups in 90 s (as in WP2.2, with `test_gui_*` on its own). **The 20 marked `performance` never all passed in one run with this change:** in the only complete run 18 did, while Chrome and other programs used a third of the GPU. `test_the_gpu_memory_estimate_holds_at_2048` read 57 instead of 128 MiB, then passed 3 times alone. The 2048² playback test (fixed scale) had a GUI stall of 0.32 s during the Precompute (limit 0.25 s), then passed 2 of 3 times alone (0.253 s once). It isn't this change: in 5 alternating runs the longest stall had a median of 0.149 s (0.133 to 0.226) without it and 0.156 s (0.137 to 0.263) with it, at 62 Frames/s both. Before the change, on an idle GPU, the 20 passed once, and once the 1024² playback test failed for a reason that wasn't recorded. **For WP2.9:** the limit of 0.25 s leaves little room when other programs use the GPU. Repeat the 20 on an idle one.
+
+### WP2.5a: One-sided Sources
+- [ ] **Status**
+- **Depends on:** WP2.5
+- **Decided with the user (2026-12-22):** Line Sources and Gaussian Beams get a toggle between one-sided (local +x only) and two-sided. New ones are one-sided. Existing files stay two-sided, so the default of a missing key in the file is two-sided. A Point Source has no direction and no toggle.
+- **Deliverables:** the model attribute, the file key, the entry in `FIELDS`, the new default in `app/defaults.py`, the injection in `solver/sources.py` and the kernel, and SPEC §3.5 and §9.
+- **Physics (starting point, to be verified):** for u = A s(t − x/c) at x > 0 and 0 behind, the equation of §3.1 gives f = c A s′(t) δ(x) − c² A s(t) δ′(x), with x along the Source's normal. The first term is half of today's, the second is a dipole. Units: (m/s)(u/s)(1/m) = (m²/s²)(u)(1/m²) = u/s². The Source stays soft, so reflected light passes through it.
+- **Watch out:**
+  - The kernel only has ds/dθ now, and the dipole needs s(θ) as well. Keep V6 (determinism) and the active region (the dipole needs more cells).
+  - The dipole needs its own grid correction, or the backward wave doesn't cancel at 10 cells per wavelength.
+  - The cancellation is exact only along the normal. A plane-wave part at the angle θ leaves (1 − cos θ) / (2 cos θ) backwards, against (1 + cos θ) / (2 cos θ) forwards: 7% at 30°. For a focused beam, try a dipole along each point's own ray. The ends of a Line Source also radiate backwards. Say so in the tooltip.
+  - It also assumes one medium around the Source: not across the surface of a Lens.
+- **Acceptance:**
+  - A wide collimated beam, at 0° and at 30°, in vacuum and in glass, for all three time signals: the forward amplitude is as accurate as today's, and the backward one is measured and below 1% (Continuous Wave) of it.
+  - The backward part of a focused beam is measured and written into the SPEC.
+  - Two-sided Sources give the same result as before, bit for bit. The examples load unchanged.
+  - A wave reflected by a Curved Mirror passes back through the Source undisturbed.
+  - The throughput of SPEC §8 holds.
+
+### WP2.5b: A wavelength per Source
+- [ ] **Status**
+- **Depends on:** WP2.5a
+- **Decided with the user (2026-12-22):**
+  - Every Source can have its own vacuum wavelength. Without one it follows the Design Wavelength.
+  - **Glass has one n for all of them, at the Design Wavelength,** until M4 (the grid holds one c² per cell). So there is no dispersion: prisms don't split colours. For N-BK7 between 450 and 650 nm this leaves out about 2% in focal length. The panel says so visibly wherever wavelengths differ.
+  - The shortest wavelength in use sets the cell size, for the chosen cells per wavelength.
+  - **Wavelength or frequency:** a switch chooses which of the two is typed, by default the wavelength. The other one is calculated, f = c₀/λ, and greyed out (550 nm = 545.1 THz). The wavelength is stored. For Sources and for the Design Wavelength.
+- **Deliverables:** the above in model, file, solver, estimates and panel. SPEC §1, §2, §3.4 to §3.6, §4.2, §5, the glossary (*Design Wavelength* is no longer shared by every Source) and an ADR if it meets the criteria.
+- **To settle at the start, with the user where it is a matter of taste:**
+  - **The Intensity average** τ_I = 2 Periods doesn't average out the beat of two wavelengths, whose period is 1/|f₁ − f₂| (450 and 650 nm: 2.7 Periods at 550 nm), so the Intensity view will flicker. A longer τ_I follows changes more slowly, and nearly equal wavelengths beat too slowly for any τ_I.
+  - **Periods** stay those of the Design Wavelength for the duration and the speed. Should a Source's ramp and envelope count in its own?
+- **Watch out:**
+  - `GridSource` already has its own phase per step. `load_sources` takes one wavelength for all.
+  - The Sponge Layer (width 4 λ, σ_max = ω) is tuned for the Design Wavelength. Measure it for the longest and the shortest one in use, and take its width from the longest if needed.
+  - Half the shortest wavelength takes 4 times the memory and about 8 times as long. A typed wavelength can therefore run into the limits of SPEC §4.1: check that the reason is shown.
+  - `with_design_wavelength`, `cells_per_vacuum_wavelength` and `PropertyEditor` compute the cell size from the Design Wavelength alone. Adding, deleting or duplicating a Source can now change the grid.
+- **Acceptance:**
+  - Two Sources of different wavelengths in one Scene each give the wave they give alone (superposition, up to rounding), with the right wavelength and amplitude.
+  - A Project whose Sources all follow the Design Wavelength gives the same Frames as before, bit for bit.
+  - Changing between wavelength and frequency changes nothing in the Project, and tabbing through the fields doesn't either.
 
 ### WP2.6: Scene overlays and selection
 - [ ] **Status**
-- **Depends on:** WP2.5
+- **Depends on:** WP2.5b
 - **Deliverables:**
   1. **Overlays** in both views (SPEC §6) for Edges, Optical Elements, Sources, Probes and Optical Axes, with halo, selected state and the View menu switch. Overlap icons follow in M3.
   2. **Hit testing** in Qt-free code: the topmost node at a point. Sources, Probes and Optical Axes lie above the Optical Elements and are hit within a few screen pixels of their line. Among Optical Elements, the last in tree order wins. `raster/geometry.py` has `contains`, `local_bounds` and `boundary_points`.
@@ -326,5 +372,5 @@ The packages build on each other: do them in order, one at a time.
 
 ## M4: Colour and accuracy upgrades (outline)
 
-- Multiple wavelengths: one run per wavelength with n(λ) from the Material Library, composited into a colour image. The apochromat becomes possible.
-- Revisit the open questions in SPEC §9 (one-direction Line Source, PML).
+- Dispersion and colour: one run per wavelength with n(λ) from the Material Library, composited into a colour image (Sources have wavelengths of their own since WP2.5b). The apochromat becomes possible.
+- Revisit the open questions in SPEC §9 (PML).

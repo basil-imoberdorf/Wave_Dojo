@@ -14,13 +14,16 @@ one Edit. If not, everything stays in the Draft, the Scene keeps its last valid 
 ``message`` says why in the model's own words (``in_words_of_the_panel`` replaces attribute names by
 labels and metres by µm). A change back to the document's value leaves the Draft again.
 
+**Preferences** (``PanelPreferences``) belong to the panel and not to a Project: whether positions
+are shown relative to the Scene's size, and whether nodes move along when the Scene is resized.
+
 **A Draft ends** when it becomes valid, when the user discards it (Esc, or undo), and when the
 document changes under it: another node is selected, or the node itself is changed or deleted.
 """
 
 import re
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import asdict, dataclass, replace
 from decimal import Decimal
 
 from wave_dojo.app.conversions import cell_size_from_resolution, cells_per_vacuum_wavelength
@@ -33,6 +36,7 @@ from wave_dojo.app.edits import (
     node_at,
     rename_node,
     replace_node,
+    with_scaled_positions,
 )
 from wave_dojo.app.number_text import field_text, read_number, short_text
 from wave_dojo.app.project_tree import placed_element_paths, tree_names
@@ -45,14 +49,35 @@ from wave_dojo.app.properties import (
     NumberField,
     Path,
     PlacedField,
+    PreferenceField,
     Read,
     TextField,
+    Unit,
     attribute,
     placed_fields,
+    position_unit,
 )
+from wave_dojo.app.user_settings import UserSettings
 from wave_dojo.model import Project, ProjectError, Scene
 
 INFINITY_WORDS = ("∞", "inf", "infinity", "infinite")
+_PREFERENCES_KEY = "properties_panel"  # in the user settings
+
+
+@dataclass(frozen=True, kw_only=True)
+class PanelPreferences:
+    """How the panel works, remembered on this computer. Each has a ``PreferenceField``."""
+
+    relative_positions: bool = False  # shown as fractions of the Scene's width and height
+    scale_positions: bool = False  # nodes move along when the Scene is resized
+
+    @classmethod
+    def read(cls, settings: UserSettings | None) -> "PanelPreferences":
+        """The remembered preferences. What is missing or damaged is off."""
+        stored = settings.read(_PREFERENCES_KEY) if settings is not None else None
+        if not isinstance(stored, dict):
+            return cls()
+        return cls(**{name: stored.get(name) is True for name in asdict(cls())})
 
 
 class PropertyEditor:
@@ -64,6 +89,7 @@ class PropertyEditor:
             document's listeners.
         on_dropped: called with the labels of the fields whose Draft was lost because another
             node was selected.
+        settings: where the preferences are remembered. None: nowhere.
     """
 
     def __init__(
@@ -71,7 +97,10 @@ class PropertyEditor:
         document: Document,
         on_change: Callable[[], None] = lambda: None,
         on_dropped: Callable[[list[str]], None] = lambda labels: None,
+        settings: UserSettings | None = None,
     ) -> None:
+        self._settings = settings
+        self.preferences = PanelPreferences.read(settings)
         self._document = document
         self._on_change: Callable[[], None] = lambda: None  # not while it is being made
         self._on_dropped = on_dropped
@@ -126,11 +155,18 @@ class PropertyEditor:
             return value
         if field.special is not None and value == field.special.value:
             return field.special.shown
-        return field_text(field.unit.to_shown(value, self._wavelength))
+        return field_text(self._unit(field).to_shown(value, self._wavelength))
+
+    def _unit(self, field: NumberField) -> Unit:
+        """The unit in which a field is shown and typed now."""
+        if field.extent is None:
+            return field.unit
+        extent = getattr(self._project.scene, field.extent)  # [m]
+        return position_unit(field.extent, extent, self.preferences.relative_positions)
 
     def unit_text(self, placed: PlacedField) -> str:
         """The unit beside a number, with its value in a second unit: "Periods (5.5 fs)"."""
-        unit = placed.field.unit
+        unit = self._unit(placed.field)
         value = self.value(placed.path)
         if unit.note is None or placed.path in self._texts or self.is_special(placed):
             return unit.symbol
@@ -146,13 +182,17 @@ class PropertyEditor:
         )
 
     def is_on(self, placed: PlacedField) -> bool:
-        """Whether a ToggleField is on."""
+        """Whether a ToggleField or PreferenceField is on."""
+        if isinstance(placed.field, PreferenceField):
+            return getattr(self.preferences, placed.field.name)
         if placed.field.value is not None:
             return placed.field.value(self._reader(placed))
         return self.value(placed.path)
 
     def is_locked(self, placed: PlacedField) -> bool:
         """Whether a ToggleField can't be switched at the moment."""
+        if isinstance(placed.field, PreferenceField):
+            return False
         return placed.field.is_locked(self._reader(placed))
 
     def option_index(self, placed: PlacedField) -> int:
@@ -207,7 +247,7 @@ class PropertyEditor:
         ):
             return special.value
         number, typed_unit = read_number(text)
-        unit = field.unit
+        unit = self._unit(field)
         if typed_unit in ("", unit.symbol):
             for value in self._present_values(placed.path):
                 if self._is_shown_as(field, value, number):
@@ -240,7 +280,7 @@ class PropertyEditor:
     def _is_shown_as(self, field: NumberField, value: object, number: Decimal) -> bool:
         if field.special is not None and value == field.special.value:
             return False
-        shown = Decimal(field_text(field.unit.to_shown(value, self._wavelength)))
+        shown = Decimal(field_text(self._unit(field).to_shown(value, self._wavelength)))
         return shown == number
 
     def set_special(self, placed: PlacedField, on: bool) -> None:
@@ -249,8 +289,19 @@ class PropertyEditor:
         value = special.value if on else special.start(self._reader(placed), self._project)
         self._change(placed, {placed.path: value})
 
+    def centre(self, placed: PlacedField) -> None:
+        """The user pressed the button beside a position: put it at the middle of the Scene."""
+        extent = getattr(self._project.scene, placed.field.extent)  # [m]
+        self._change(placed, {placed.path: extent / 2})
+
     def switch(self, placed: PlacedField, on: bool) -> None:
-        """The user switched a ToggleField on or off."""
+        """The user switched a ToggleField or PreferenceField on or off."""
+        if isinstance(placed.field, PreferenceField):
+            self.preferences = replace(self.preferences, **{placed.field.name: on})
+            if self._settings is not None:
+                self._settings.write(_PREFERENCES_KEY, asdict(self.preferences))
+            self._on_change()
+            return
         changes = {placed.field.name: on}
         if placed.field.changes is not None:
             changes = placed.field.changes(on, self._reader(placed))
@@ -361,6 +412,8 @@ class PropertyEditor:
     def _edit(self) -> Edit:
         """The Edit with everything in the Draft. Raises ProjectError if that is impossible."""
         node = _rebuilt(self._base, self._changes)
+        if isinstance(node, Scene) and self.preferences.scale_positions:
+            node = with_scaled_positions(node, self._base.width, self._base.height)
         if [path[-1] for path in self._changes] == ["name"]:
             return rename_node(self._project, self.path, self._changes[next(iter(self._changes))])
         labels = set(self._touched.values())

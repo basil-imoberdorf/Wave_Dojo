@@ -22,6 +22,7 @@ the axis in place where they can:
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
+from decimal import Decimal
 from enum import StrEnum
 
 from wave_dojo.app.conversions import round_to_step, tidy_step
@@ -247,6 +248,41 @@ def replace_node(
     else:
         changed = replace(project, **{path.group.value: node})
     return Edit(project=changed, selection=path, label=label or f"Change {display_name(present)}")
+
+
+def with_scaled_positions(scene: Scene, old_width: float, old_height: float) -> Scene:
+    """A Scene that was resized, with every node at the same fraction of its width and height as
+    before. Sizes and rotations stay, and so do the Gaps on an Optical Axis.
+
+    Args:
+        scene: with its new size, and its nodes where they were.
+        old_width, old_height: the size [m] before.
+    """
+
+    def scaled(position: float, old: float, new: float) -> float:
+        # in decimal numbers, so that 0.2 of the width stays 0.2 and not 0.20000000000000004
+        old, new = Decimal(repr(old)), Decimal(repr(new))
+        return position if old == new else float(Decimal(repr(position)) / old * new)
+
+    def moved(nodes: Iterable[ListedNode]) -> tuple[ListedNode, ...]:
+        return tuple(
+            replace(
+                node,
+                pose=replace(
+                    node.pose,
+                    x=scaled(node.pose.x, old_width, scene.width),
+                    y=scaled(node.pose.y, old_height, scene.height),
+                ),
+            )
+            for node in nodes
+        )
+
+    return replace(
+        scene,
+        sources=moved(scene.sources),
+        optical_elements=moved(scene.optical_elements),
+        probes=moved(scene.probes),
+    )
 
 
 def rename_node(project: Project, path: NodePath, name: str) -> Edit:
