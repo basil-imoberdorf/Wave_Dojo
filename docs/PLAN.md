@@ -87,6 +87,8 @@ The packages build on each other: do them in order, one at a time.
 | WP2.7 Mouse editing | done | WP2.6 |
 | WP2.8 Builder | done | WP2.7 |
 | WP2.9 Acceptance and polish | open | all |
+| WP2.10 Handles for rotation and shape | open | WP2.8 |
+| WP2.11 Focal points | open | WP2.10 |
 
 **For every M2 package**
 - Behaviour goes into Qt-free classes in `app/` where it can (SPEC §4), and the widgets stay thin. Those classes get ordinary tests.
@@ -452,7 +454,11 @@ The packages build on each other: do them in order, one at a time.
   - 60 Frames per second at 2048² with overlays, both views and all panels open. Seeks under 0.5 s.
   - The whole test suite passes, the performance tests on an idle GPU.
   - A dimensional check of every conversion between the interface and the model (µm, Periods, degrees, absorption length).
-- **Remains open:** the user's own test (first point above).
+- **Remains open:** the user's own test (first point above), which goes on with WP2.10 and WP2.11, and a last complete test run after them.
+- **From the user's test, first round:**
+  - **Bug, fixed:** switching the automatic Precompute off lasted only until the next drag. The views kept the Project from before a change of the Simulation settings and made the drag's Edit from it, which also brought back an earlier duration. `EditorWindow._on_document_change` now hands them every change. Test: `test_simulation_settings_survive_every_edit_in_the_views`.
+  - Alt during a drag seemed to do nothing: it leaves out the tidy step (0.1 µm), which is less than a pixel at the usual zoom. It shows only near the centre line and in rotations.
+  - Wishes: WP2.10 and WP2.11.
 - **Notes:**
   - **Scripted scenario:** `tests/test_gui_scenario.py` (0.8 s, offscreen, fake worker). Empty Project → Scene size typed → Line Source and plano-convex Lens dropped → values typed → Lens dragged into place, dragged away, undone → saved, New, opened. The Scene equals the one built in code (the typed ramp time and the cell size to 12 digits), the rasterized fields are identical bit for bit, and the glass covers the area that the Lens formulas give within 3%. `Hands` (typing and clicking in the panels) moved from `test_gui_properties.py` to `gui_mouse.py`.
   - **Measured** 2026-12-22, 17:37 to 17:41, idle GPU (1%, 300 MHz), one run at a time. Real fullscreen window 2560 × 1440, 2048² Lens example, both views (1806 × 605 px), all three panels, overlays, Lens selected. Two runs:
@@ -492,9 +498,35 @@ The packages build on each other: do them in order, one at a time.
     - `property_editor.py` and `properties.py` are the largest files of the interface (638 and 1,099 lines). Not a problem yet, but handles, Gaps and Probes will add to them.
 - **Then:** move the M2 packages to `docs/plan/M2.md` and plan M3 with the user.
 
+### WP2.10 Handles for rotation and shape
+
+- [ ] **Status**
+- **Goal:** the main sizes of a selected node can be dragged in the views, and rotating it finds the right angles by itself. Asked for by the user on 2026-12-22, brought forward from M3.
+- **Deliverables:**
+  1. **Rotation:** the result snaps to 0°, 90°, 180° and −90° within ±3°. Otherwise 1° steps as before, Shift 15°, and Alt switches off rounding and snapping.
+  2. **The rotation handle is a symbol:** an arrow bent into a circle, instead of the plain round one. As visible on every colormap as the overlays (dark halo).
+  3. **Shape handles** on the selected node, clearly different from the rotation handle. The node's Pose stays, so sizes grow evenly to both sides:
+     - Circle: radius. Rectangle: width and height. Ellipse: both semi-axes. Polygon: every vertex.
+     - Lens: clear aperture (at the rim), centre thickness (at a vertex on the axis), and both radii.
+     - Curved Mirror: clear aperture, thickness, radius. Line Source: length. Gaussian Beam: waist.
+  4. **Radii by bending the surface:** the handle sits on the surface away from the axis, and dragging it along the local x bends the surface while its vertex stays. With the handle at height h and the sag s there, R = (s² + h²) / (2 s). Through s = 0 the surface is flat (R = ∞), and beyond it curves the other way, without a jump. Flat attracts within a few pixels, because it can't be hit otherwise.
+  5. **Limits stop the drag instead of failing:** a size stays at the last valid value (|R| at least half the aperture, surfaces that don't cross, Polygon edges that don't cross, sizes above 0).
+- **Rules like those of a move** (SPEC §6): only the outline moves, one Edit at the release, Esc cancels, sizes round to the tidy step unless Alt is down, no Precompute during the drag, the values in the status bar, and the panel shows them afterwards. A press on a handle doesn't make the size jump.
+- **Handles must not get in the way:** a small node on the screen can still be moved. Handles that would lie on each other or cover the node aren't shown until the user zooms in.
+- **Not here:** elements on an Optical Axis (M3), snapping sizes to other elements, handles for the Scene.
+- **Acceptance:** every handle has a test of its arithmetic without Qt (also for a rotated node, with its limits, and for a Lens surface from convex through flat to concave), and each kind of node one through the window. 60 Frames per second while a Lens is reshaped. Screenshots of every kind of node with its handles, on a light and on a dark colormap. Dimensional check.
+
+### WP2.11 Focal points
+
+- [ ] **Status**
+- **Goal:** a small crosshair shows where a Lens should focus. Asked for by the user on 2026-12-22, brought forward from M3.
+- **Known from M1:** the brightest point lies short of the paraxial focus, by 3.8% of f at NA 0.25 and 6.6% at NA 0.33, from physics alone. The Presets have an NA near 0.3. So a crosshair at the paraxial focus alone will look like an error of the simulation. What exactly is drawn is the user's decision, and is written here before the package starts.
+- **Deliverables:** the marks for Lenses and Curved Mirrors (f = R/2), for diverging ones as virtual focal points that look different, none for a flat plate. They follow while a Lens is moved, rotated or reshaped. The focal length among the calculated values in the Properties panel.
+- **Acceptance:** thick-lens values against numbers calculated independently, and against the V3 example's simulated focus. Dimensional check.
+
 ## M3: Optical design convenience (outline)
 
-- Shape handles in the views for Lenses, Curved Mirrors and Basic Shapes, with an estimated focal length and the expected intensity peak (see *For the in-app help and M3* above).
+- Shape handles and focal points came with M2 (WP2.10, WP2.11). What is left of them: handles for elements on an Optical Axis.
 - Optical Axis in the interface: add one from the Builder, attach and detach elements, drag Gaps, move or rotate the whole axis. Reordering by dragging in the Project tree.
 - Snap to grid and to other elements (the centre line is in M2), and overlap warning icons in the views.
 - Probes: placement from the Builder, the Probe strip with profile plots. On a 1440 px high screen two views already fill the height, so decide what gives way.
