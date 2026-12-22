@@ -188,7 +188,7 @@ The package in brackets has the details in `docs/plan/M2.md`.
   - **Dimensional check:** one step later = `start_time` [s] + Δt [s]. Differences are divided by the largest value in the same unit, [u]/[u] and [u²]/[u²]. Damping 10⁻³⁰ [1/s] · Δt/2 [s] = [–].
 
 ### WP3.2: The CUDA solver
-- [ ] **Status**: open
+- [x] **Status**: done (2026-12-22)
 - **Depends on:** WP3.1
 - **Prototype:** `cuda_solver.py`, `wave_kernels.cu`, `cuda_api.py`
 - **Deliverables**, all in `solver/`:
@@ -208,6 +208,60 @@ The package in brackets has the details in `docs/plan/M2.md`.
   - At least 40 G cell-updates/s at 1024² and 2048² with the whole grid active (prototype: 43 and 46). Report 4096².
   - Nothing compiles when the grid shape changes. Loading a Medium takes under 20 ms at 2048² (prototype: 9).
   - Dimensional check of every value passed to a kernel, noted in the handoff.
+- **Notes:**
+  - **Built in `solver/`:** `wave_kernels.cu` (the kernels, with an introduction for readers who don't know the GPU) and `wave_kernels.ptx`, `cuda_driver.py`, `cuda_kernels.py` (constants and argument layouts shared with the kernels, and the hash), `compile_kernels.py`, `material_codes.py`, `tile_sources.py`, `cuda_solver.py`. SPEC §3.3, §4, §7 and §8 describe it. The application still runs on Taichi.
+  - **After a change of the kernels** or of a constant they use: `uv run python -m wave_dojo.solver.compile_kernels`, and commit both files. Comments count for the hash too.
+  - **Different from the prototype:**
+    - The shared memory has a fixed size (48 KiB, the most that needs no special permission), and the constants are checked by the compiler: `static_assert` compares the size of each struct with Python's.
+    - An increment of exactly 0 from a Source is not added. −0 + 0 is +0, so the bits could have depended on how the steps are grouped.
+    - The materials are numbered in ascending order, so the codes don't depend on how the work was divided among the CPU threads.
+    - A failed allocation frees everything it had got so far. A test found the leak.
+  - **Shared by both solvers now:** `Solver.sample_positions` and `sources.active_source_cells`, moved out of `TaichiSolver`.
+  - **Against the reference** over 500 steps, all six grids: at most 7.5·10⁻⁶ (Field) and 4.5·10⁻⁶ (Intensity), like Taichi.
+  - **Against `TaichiSolver`** after the complete runs, as fractions of the largest value (limit 5·10⁻⁵):
+
+    | Example | Steps | Field | Intensity |
+    |---|---|---|---|
+    | plano_convex_lens | 2,235 | 0.4·10⁻⁵ | 0.1·10⁻⁵ |
+    | plano_convex_lens_2048 | 4,470 | 1.7·10⁻⁵ | 0.4·10⁻⁵ |
+    | double_slit | 2,407 | 0.9·10⁻⁵ | 0.2·10⁻⁵ |
+    | prism | 2,235 | 0.6·10⁻⁵ | 0.2·10⁻⁵ |
+    | concave_mirror | 3,095 | 1.3·10⁻⁵ | 0.7·10⁻⁵ |
+
+  - **Timings** on an idle GPU. Runs of 0.4 s or longer repeat within 1%:
+
+    | | 1024² | 2048² | 4096² |
+    |---|---|---|---|
+    | Lens examples (1104² and 2208² cells), whole grid active [G cell-updates/s] | 42.6–43.5 | 45.0–45.6 | – |
+    | `bench_solver.py`, without / with Sources | 42.2 / 44.7 | 44.9 / 48.6 | 46.4 / 47.8 |
+    | Random 1/n² in every cell (`test_solver_throughput.py`), without / with Sources | 35–37 / 36 | 38–42 / 39 | 40–44 / 41 |
+    | Loading a Medium [ms] | 2–3 | 7–11 | 32 |
+
+  - **The random Medium is the worst case:** every cell looks up another entry of the table of materials. In a Scene, neighbours are nearly always the same. So the 40 G/s are tested on the Lens examples, which is also what the prototype's 43 and 46 were measured on.
+  - **Flushing very small numbers to 0** (`--ftz`) changes nothing in the speed worth having (2 to 3% slower), so they are kept.
+  - **For WP3.3:**
+    - Starting costs about 0.6 s in all, once per process: importing 0.3, the context 0.1, the kernels 0.01 (0.18 the first time ever), and 0.2 for Numba to load the encoder at the first Medium. Do it when the worker starts. A new grid shape takes about 0.02 s.
+    - GPU memory: 91 MiB for the context, 2 for the kernels, 22 bytes per cell (107 MB at 2208², where NVML shows 117).
+    - `set_state` must leave the second pair of arrays at 0 outside the active region. A Checkpoint on the GPU should keep its box, because finding it needs the values on the CPU.
+    - `GpuArray` frees nothing by itself. Call `free`.
+    - `TooManyMaterialValuesError` leaves the solver as it was, `CudaError` for lack of memory leaves it closed. Both have messages for the status bar.
+  - **For WP3.4:** the rate depends a little on how varied the materials are (above), and by ±5% on where the arrays happen to lie in memory.
+  - **Final test run:** all 2,114 tests pass, 2,083 without `performance` in seven parallel groups (3.8 minutes) and the 31 `performance` tests alone (2.7 minutes). The slowest group is `_solver_taichi` with `_solver_sources`, because the comparison of the examples is in there: split it.
+  - **Dimensional check** of what the kernels get:
+
+    | Value | Units |
+    |---|---|
+    | u^n, u^(n−1), I | [u], [u], [u²] |
+    | C = (c₀Δt/dx)² / n² | (m/s · s / m)² = [–] |
+    | d_m, d_x, d_y = σΔt/2 | 1/s · s = [–] |
+    | Intensity rate 2Δt/τ_I | s/s = [–] |
+    | Phase per step ωΔt, ramp ωT_r, width ωτ, centre 4ωτ, delay | rad/s · s = [rad] |
+    | Phase increment and offset | [rad] / (2π/2³² rad) = [–] |
+    | Start time t_start/Δt | s/s = [steps] |
+    | Strength per ds/dθ and per s | [u], because s, θ and ds/dθ have no dimension |
+    | Update: C·L u, (1 − d)·u, all divided by (1 + d), plus the Sources | [u] + [u] + [u] |
+    | View, visible Scene, sample points | m/m = [cells], [cells/px] |
+    | Range low, scale 1/(high − low), divisor | [u] or [u²], its inverse, [–] |
 
 ### WP3.3: Checkpoints in GPU memory, and the application on the new solver
 - [ ] **Status**: open

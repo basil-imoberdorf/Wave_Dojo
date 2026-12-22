@@ -2,12 +2,14 @@
 
 Every test of a solver builds it from ``solver_class``, so it runs once for each entry of
 ``SOLVERS``. Such a test may use only what the ``Solver`` interface promises. What concerns one
-implementation alone is in a file of its own (``test_solver_taichi.py``).
+implementation alone is in a file of its own (``test_solver_taichi.py``, ``test_solver_cuda.py``).
 """
 
 import pytest
 
 from wave_dojo.solver import Solver
+from wave_dojo.solver.cuda_driver import cuda_context
+from wave_dojo.solver.cuda_solver import CudaSolver
 from wave_dojo.solver.taichi_solver import TaichiSolver, initialize_taichi
 
 
@@ -22,9 +24,18 @@ def taichi_gpu():
     return initialize_taichi(require_gpu=False)  # test_smoke reports a CPU fallback itself
 
 
+@pytest.fixture(scope="session")
+def cuda_gpu():
+    """Check that there is a GPU for the CudaSolver. It starts by itself, and each of its calls
+    brings its own CUDA context, so tests that use Taichi may come in between."""
+    with cuda_context():
+        pass
+
+
 # Every solver to test: its class, and the fixture that starts what it runs on
 SOLVERS = {
     "TaichiSolver": (TaichiSolver, "taichi_gpu"),
+    "CudaSolver": (CudaSolver, "cuda_gpu"),
 }
 
 

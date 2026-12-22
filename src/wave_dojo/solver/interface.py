@@ -1,7 +1,7 @@
 """The solver interface (SPEC §4, ADR 0001): what goes in, what comes out, and what a solver does.
 
-Pure Python and NumPy, with no Taichi, so app services can use it without a GPU runtime and the
-solver can be reimplemented (CuPy, Warp) behind the same interface.
+Pure Python and NumPy, with no Taichi, so app services can use it without a GPU runtime, and there
+can be several solvers behind the same interface.
 
 - ``Medium``: the rasterized grid fields a solver loads (1/n² and the absorbing Materials' σ per
   cell, the Sponge Layer's σ per row and column), plus the grid's cell size, position and
@@ -268,8 +268,12 @@ class SolverState:
         )
 
 
+_EDGE_TOLERANCE_CELLS = 1e-6  # [-] sample points this close outside the grid still count as inside
+
+
 class Solver(ABC):
-    """A wave solver for SPEC §3.3 on one grid. Implementations: ``TaichiSolver``.
+    """A wave solver for SPEC §3.3 on one grid. Implementations: ``TaichiSolver`` and
+    ``CudaSolver``, which is to replace it (ADR 0007).
 
     A solver is made from a Medium, ``SomeSolver(medium)``, and is then at rest at step 0. It holds
     one Medium and one state. It knows nothing of Scenes, Optical Elements or Qt. All calls must
@@ -361,6 +365,35 @@ class Solver(ABC):
         centres and the grid edge the nearest centre's value is used. Points outside the grid
         raise ValueError.
         """
+
+    def sample_positions(
+        self, start: tuple[float, float], end: tuple[float, float], sample_count: int
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Where the points of a ``sample_line`` lie on this solver's grid: x and y [cells] from the
+        centre of cell (0, 0), as float32, moved to the outermost cell centres where they lie
+        beyond. Raises ValueError for points outside the grid."""
+        if not isinstance(sample_count, int) or sample_count < 1:
+            raise ValueError(f"sample_count must be an integer ≥ 1, got {sample_count!r}")
+        medium = self.medium
+        positions = []
+        for axis in (0, 1):
+            cells = medium.shape[axis]  # [-]
+            scene_position = np.linspace(start[axis], end[axis], sample_count)  # [m]
+            # [cells] 0 at the grid's left or lower edge
+            position = (scene_position - medium.origin[axis]) / medium.cell_size
+            if (
+                position.min() < -_EDGE_TOLERANCE_CELLS
+                or position.max() > cells + _EDGE_TOLERANCE_CELLS
+            ):
+                x_min, y_min = medium.origin  # [m]
+                x_max = x_min + medium.shape[0] * medium.cell_size  # [m]
+                y_max = y_min + medium.shape[1] * medium.cell_size  # [m]
+                raise ValueError(
+                    f"sample_line from {start} to {end} m reaches outside the grid, which spans x "
+                    f"in [{x_min}, {x_max}] m and y in [{y_min}, {y_max}] m"
+                )
+            positions.append(np.clip(position - 0.5, 0.0, cells - 1).astype(np.float32))
+        return positions[0], positions[1]
 
     @abstractmethod
     def render(

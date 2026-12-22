@@ -78,7 +78,7 @@ from wave_dojo.model import (
     Source,
     WavePacket,
 )
-from wave_dojo.solver.active_region import closed_axes
+from wave_dojo.solver.active_region import CellBox, SourceCells, closed_axes
 from wave_dojo.solver.interface import Medium
 from wave_dojo.solver.scheme import (
     COURANT_SQUARED,
@@ -278,6 +278,24 @@ def source_increment(grid_sources, step_number: int, shape: tuple[int, int]) -> 
             grid_source_.increment(step_number),
         )
     return increment
+
+
+def active_source_cells(grid_sources) -> tuple[SourceCells, ...]:
+    """Where the Sources write and from which step on, for the active region. Sources without
+    cells are left out."""
+    return tuple(
+        SourceCells(
+            CellBox(
+                int(grid_source_.cell_x.min()),
+                int(grid_source_.cell_x.max()) + 1,
+                int(grid_source_.cell_y.min()),
+                int(grid_source_.cell_y.max()) + 1,
+            ),
+            window[0],
+        )
+        for grid_source_ in grid_sources
+        if (window := grid_source_.active_steps()) is not None
+    )
 
 
 # ============================================

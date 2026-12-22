@@ -1,30 +1,31 @@
-"""Throughput of the full TaichiSolver on a realistic Scene (WP1.5, WP1.6, SPEC §8).
+"""Throughput of a solver on a realistic Scene (WP1.5, WP1.6, WP3.2, SPEC §8).
 
 For each grid size it builds a Scene whose padded grid (visible Scene plus Sponge Layers at all
 four absorbing Edges) is exactly size × size cells, with a Lens, a Curved Mirror, a prism and an
-absorbing stop, and the same Scene without the stop. With an absorbing Material the kernel reads
-a damping field, without one it doesn't (WP1.13). For each it rasterizes the Scene, then
+absorbing stop, and the same Scene without the stop. With an absorbing Material Taichi's kernel
+reads a damping field, without one it doesn't (WP1.13). For each it rasterizes the Scene, then
 reports:
 
 - the solver throughput in G cell-updates/s (all padded cells count, because all are updated),
   over several runs, with the median,
-- the time to create a solver (allocation plus kernel compilation, first steps included),
+- the time to create a solver (allocation plus kernel compilation, first steps included), and to
+  load a Medium into it again,
 - the time of get_state and set_state (one Checkpoint save and load, for WP1.8's seek budget),
 - the same throughput with Sources active at every step (a focused Continuous Wave Gaussian
   Beam across 60% of the Scene's height and a Continuous Wave Point Source), and the time to
   load them (rasterize, upload, and the first call that compiles the kernel with Sources).
 
-SPEC §8 targets at least 12 G cell-updates/s at 2048². The bare 5-point stencil
-(bench_stencil.py) measures about 32.
+SPEC §8 has the targets and earlier results. Run one solver at a time, on an idle GPU.
 
 Usage:
-    uv run python benchmarks/bench_solver.py [--sizes 2048 4096] [--steps 1000] [--runs 5]
-        [--stops absorbing none]
+    uv run python benchmarks/bench_solver.py [--solver cuda] [--sizes 1024 2048 4096]
+        [--steps 1020] [--runs 5] [--stops absorbing none]
 
 Arguments:
-    --sizes  padded grid edge lengths in cells (int), default 2048 4096
-    --steps  timed steps per run (int, even: the Intensity is updated every second step),
-             default 1000
+    --solver the solver to measure: "cuda" (default) or "taichi"
+    --sizes  padded grid edge lengths in cells (int), default 1024 2048 4096
+    --steps  timed steps per run (int, even: the Intensity is updated every second step. The
+             CudaSolver takes 6 at a time), default 1020
     --runs   timed runs per size (int), default 5
     --stops  which Scenes to run: with the absorbing stop ("absorbing"), without ("none"),
              default both
@@ -35,7 +36,6 @@ import statistics
 import time
 
 import numpy as np
-import taichi as ti
 
 from wave_dojo.model import (
     AbsorbingMaterial,
@@ -56,12 +56,12 @@ from wave_dojo.model import (
     Source,
 )
 from wave_dojo.raster import grid_layout, rasterize
-from wave_dojo.solver import Medium, SolverState
-from wave_dojo.solver.taichi_solver import TaichiSolver, initialize_taichi
+from wave_dojo.solver import Medium, Solver, SolverState
 
 CELLS_PER_WAVELENGTH = 10  # [-] vacuum, the default (SPEC §3.3), Sponge Layer of 40 cells
 CELL_SIZE = 50e-9  # [m]
 DESIGN_WAVELENGTH = CELLS_PER_WAVELENGTH * CELL_SIZE  # [m] 500 nm
+WARM_UP_TIME = 0.5  # [s] before each series of runs
 
 
 def benchmark_scene(padded_cells: int, absorbing_stop: bool = True) -> Scene:
@@ -134,13 +134,29 @@ def benchmark_sources(scene: Scene) -> list[Source]:
     ]
 
 
-def measure_rates(solver: TaichiSolver, steps: int, runs: int) -> list[float]:
-    """Cell-updates per second [1/s] of each run."""
+def load_solver_class(name: str) -> type[Solver]:
+    """The solver to measure, ready to use. Only its own GPU library is started."""
+    if name == "taichi":
+        from wave_dojo.solver.taichi_solver import TaichiSolver, initialize_taichi
+
+        initialize_taichi()
+        return TaichiSolver
+    from wave_dojo.solver.cuda_solver import CudaSolver
+
+    return CudaSolver
+
+
+def measure_rates(solver: Solver, steps: int, runs: int) -> list[float]:
+    """Cell-updates per second [1/s] of each run, after a warm-up that lets the GPU's clock rise."""
+    start = time.perf_counter()  # [s]
+    while time.perf_counter() - start < WARM_UP_TIME:
+        solver.step(120)
+        solver.synchronize()
     rates = []
     for _ in range(runs):
         start = time.perf_counter()  # [s]
         solver.step(steps)
-        ti.sync()
+        solver.synchronize()
         rates.append(solver.shape[0] * solver.shape[1] * steps / (time.perf_counter() - start))
     return rates
 
@@ -166,7 +182,9 @@ def initial_state(medium: Medium) -> SolverState:
     )
 
 
-def benchmark_size(padded_cells: int, steps: int, runs: int, absorbing_stop: bool) -> None:
+def benchmark_size(
+    solver_class: type[Solver], padded_cells: int, steps: int, runs: int, absorbing_stop: bool
+) -> None:
     start = time.perf_counter()  # [s]
     scene = benchmark_scene(padded_cells, absorbing_stop)
     medium = Medium.from_rasterized(rasterize(scene), DESIGN_WAVELENGTH)
@@ -174,13 +192,20 @@ def benchmark_size(padded_cells: int, steps: int, runs: int, absorbing_stop: boo
     rasterize_time = time.perf_counter() - start  # [s]
 
     start = time.perf_counter()
-    solver = TaichiSolver(medium)
+    solver = solver_class(medium)
     state = initial_state(medium)
     solver.set_state(state)
-    solver.step(2)  # compiles both ping-pong instances of the step kernel
+    solver.step(2)  # Taichi compiles both ping-pong instances of the step kernel
     solver.get_state()
-    ti.sync()
     setup_time = time.perf_counter() - start  # [s]
+
+    load_times = []
+    for _ in range(5):
+        start = time.perf_counter()
+        solver.load_medium(medium)
+        solver.synchronize()
+        load_times.append(time.perf_counter() - start)
+    solver.set_state(state)
 
     rates = measure_rates(solver, steps, runs)
 
@@ -192,7 +217,7 @@ def benchmark_size(padded_cells: int, steps: int, runs: int, absorbing_stop: boo
         get_times.append(time.perf_counter() - start)
         start = time.perf_counter()
         solver.set_state(checkpoint)
-        ti.sync()
+        solver.synchronize()
         set_times.append(time.perf_counter() - start)
 
     start = time.perf_counter()
@@ -201,8 +226,8 @@ def benchmark_size(padded_cells: int, steps: int, runs: int, absorbing_stop: boo
     load_sources_time = time.perf_counter() - start  # [s]
     entry_count = sum(source.cell_count for source in solver.sources)  # [-]
     start = time.perf_counter()
-    solver.step(2)  # compiles both ping-pong instances of the kernel with Sources
-    ti.sync()
+    solver.step(2)  # Taichi compiles both ping-pong instances of the kernel with Sources
+    solver.synchronize()
     compile_time = time.perf_counter() - start  # [s]
     source_rates = measure_rates(solver, steps, runs)
     solver.close()
@@ -213,7 +238,11 @@ def benchmark_size(padded_cells: int, steps: int, runs: int, absorbing_stop: boo
     report_rates("with Sources", source_rates, padded_cells)
     print(
         f"        rasterize {rasterize_time:.2f} s, first solver (allocate, compile, first steps) "
-        f"{setup_time:.2f} s, get_state {statistics.median(get_times) * 1e3:.0f} ms, "
+        f"{setup_time:.2f} s"
+    )
+    print(
+        f"        load_medium {statistics.median(load_times) * 1e3:.1f} ms, "
+        f"get_state {statistics.median(get_times) * 1e3:.0f} ms, "
         f"set_state {statistics.median(set_times) * 1e3:.0f} ms"
     )
     print(
@@ -224,20 +253,22 @@ def benchmark_size(padded_cells: int, steps: int, runs: int, absorbing_stop: boo
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--sizes", type=int, nargs="+", default=[2048, 4096])
-    parser.add_argument("--steps", type=int, default=1000)
+    parser.add_argument("--solver", choices=["cuda", "taichi"], default="cuda")
+    parser.add_argument("--sizes", type=int, nargs="+", default=[1024, 2048, 4096])
+    parser.add_argument("--steps", type=int, default=1020)
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument(
         "--stops", nargs="+", choices=["absorbing", "none"], default=["absorbing", "none"]
     )
     arguments = parser.parse_args()
 
-    arch = initialize_taichi()
-    taichi_version = ".".join(str(part) for part in ti.__version__)
-    print(f"Taichi {taichi_version}, backend: {arch}")
+    solver_class = load_solver_class(arguments.solver)
+    print(solver_class.__name__)
     for padded_cells in arguments.sizes:
         for stop in arguments.stops:
-            benchmark_size(padded_cells, arguments.steps, arguments.runs, stop == "absorbing")
+            benchmark_size(
+                solver_class, padded_cells, arguments.steps, arguments.runs, stop == "absorbing"
+            )
 
 
 if __name__ == "__main__":

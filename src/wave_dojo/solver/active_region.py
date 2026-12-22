@@ -1,8 +1,8 @@
 """The active region: a box of cells outside which u^n, u^(n−1) and I are exactly 0 (WP1.12).
 
 A time step maps zeros to zeros, so a solver that steps only the cells in this box gets the same
-bits as one that steps the whole grid. Used by ``TaichiSolver`` to skip work, and by the estimates
-to count that work. Pure Python and NumPy, with no Taichi.
+bits as one that steps the whole grid. Used by the solvers to skip work, and by the estimates to
+count that work. Pure Python and NumPy, with no Taichi.
 
 **Growth.** The 9-point stencil reaches two cells along each axis (SPEC §3.3), so a step carries a
 non-zero value at most two cells further. This bound is exact, whatever the medium.

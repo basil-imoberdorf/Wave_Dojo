@@ -126,11 +126,11 @@ from wave_dojo.solver.sources import (
     PHASE_FIXED_POINT_STEPS,
     PULSE_CUTOFF_IN_WIDTHS,
     GridSource,
+    active_source_cells,
     grid_source,
 )
 
 GPU_ARCHS = (ti.cuda, ti.vulkan, ti.opengl, ti.dx11, ti.metal)
-_EDGE_TOLERANCE_CELLS = 1e-6  # [-] sample points this close outside the grid still count as inside
 # Blocks of 128 threads per launch. High enough that threads hardly jump at 4096² (131,072 blocks'
 # worth of cells), low enough not to slow down loops that always launch the full number: those
 # whose length is an argument, as in ``_render`` (module docstring, WP1.16).
@@ -837,24 +837,10 @@ class TaichiSolver(Solver):
             )
         self._source_buffer.upload(grid_sources, self.shape[1])
         self._grid_sources = grid_sources
-        active_sources = [
-            (source, window)
-            for source in grid_sources
-            if (window := source.active_steps()) is not None
-        ]
-        self._source_windows = tuple(window for _, window in active_sources)
-        self._source_cells = tuple(
-            SourceCells(
-                CellBox(
-                    int(source.cell_x.min()),
-                    int(source.cell_x.max()) + 1,
-                    int(source.cell_y.min()),
-                    int(source.cell_y.max()) + 1,
-                ),
-                window[0],
-            )
-            for source, window in active_sources
+        self._source_windows = tuple(
+            window for source in grid_sources if (window := source.active_steps()) is not None
         )
+        self._source_cells = active_source_cells(grid_sources)
 
     @property
     def sources(self) -> tuple[GridSource, ...]:
@@ -1070,29 +1056,7 @@ class TaichiSolver(Solver):
         quantity: Quantity = Quantity.FIELD,
     ) -> np.ndarray:
         self._check_open()
-        if not isinstance(sample_count, int) or sample_count < 1:
-            raise ValueError(f"sample_count must be an integer ≥ 1, got {sample_count!r}")
-        medium = self._medium
-        cells_x, cells_y = medium.shape
-        scene_x = np.linspace(start[0], end[0], sample_count)  # [m]
-        scene_y = np.linspace(start[1], end[1], sample_count)  # [m]
-        grid_x = (scene_x - medium.origin[0]) / medium.cell_size  # [-] 0 at the grid's left edge
-        grid_y = (scene_y - medium.origin[1]) / medium.cell_size  # [-]
-        tolerance = _EDGE_TOLERANCE_CELLS
-        if (
-            grid_x.min() < -tolerance
-            or grid_x.max() > cells_x + tolerance
-            or grid_y.min() < -tolerance
-            or grid_y.max() > cells_y + tolerance
-        ):
-            raise ValueError(
-                f"sample_line from {start} to {end} m reaches outside the grid, which spans x in "
-                f"[{medium.origin[0]}, {medium.origin[0] + cells_x * medium.cell_size}] m and "
-                f"y in [{medium.origin[1]}, {medium.origin[1] + cells_y * medium.cell_size}] m"
-            )
-        # shift to cell-centre coordinates and clamp: nearest centre beyond the outermost ones
-        centre_x = np.clip(grid_x - 0.5, 0.0, cells_x - 1).astype(np.float32)  # [-]
-        centre_y = np.clip(grid_y - 0.5, 0.0, cells_y - 1).astype(np.float32)  # [-]
+        centre_x, centre_y = self.sample_positions(start, end, sample_count)  # [cells]
         source = self._field if Quantity(quantity) is Quantity.FIELD else self._intensity
         output = np.empty(sample_count, dtype=np.float32)
         _sample_bilinear(source, centre_x, centre_y, output)

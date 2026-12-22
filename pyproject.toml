@@ -17,6 +17,7 @@ wave-dojo = "wave_dojo.gui.main:main"
 
 [dependency-groups]
 dev = [
+    "nvidia-cuda-nvrtc-cu12==12.9.86",
     "pytest>=8",
     "ruff>=0.8",
 ]

@@ -229,6 +229,36 @@ def test_a_whole_scene_matches_the_reference_over_500_steps(solver_class, name):
     assert differences.intensity < LARGEST_DIFFERENCE
 
 
+@pytest.mark.parametrize("first_step", [0, 37])
+@pytest.mark.parametrize(
+    "name", ["161 x 145, periodic along y", "23 x 31, several times in one tile"]
+)
+def test_the_bits_do_not_depend_on_how_the_steps_are_grouped(solver_class, name, first_step):
+    """One step per call, all in one call, and split at random (ADR 0002), from an even and an odd
+    step. A solver that computes several steps at once must hide it. Most Sources start and stop
+    during these steps."""
+    last_step = 300  # [-]
+    scene = SCENES[name]
+    generator = np.random.default_rng(first_step)
+    splits = [np.ones(last_step - first_step, dtype=int), [last_step - first_step]]
+    for _ in range(3):
+        ends = np.unique(generator.integers(first_step + 1, last_step, 60))
+        splits.append(np.diff([first_step, *ends, last_step]))
+    with solver_class(medium_of(scene)) as solver:
+        solver.load_sources(scene.sources, scene.design_wavelength)
+        solver.step(first_step)
+        start = solver.get_state()
+        results = []
+        for counts in splits:
+            solver.set_state(start)
+            for count in counts:
+                solver.step(int(count))
+            results.append(solver.get_state())
+    assert results[0].step_number == last_step and np.abs(results[0].field).max() > 0.1
+    for result in results[1:]:
+        assert result.is_identical_to(results[0])
+
+
 # ============================================
 # DELIBERATE ERRORS
 # ============================================
