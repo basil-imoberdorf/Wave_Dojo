@@ -260,9 +260,10 @@ def _source(item: BuilderItem, scene: Scene, pose: Pose, lengths: _TidyLengths) 
         case BuilderItem.POINT_SOURCE:
             shape = PointSource()
         case BuilderItem.LINE_SOURCE:
-            shape = LineSource(length=lengths.heights(LINE_SOURCE_LENGTH))
+            shape = LineSource(length=lengths.heights(LINE_SOURCE_LENGTH), one_sided=True)
         case BuilderItem.GAUSSIAN_BEAM:
-            shape = GaussianBeam(waist=lengths.heights(GAUSSIAN_BEAM_WAIST))  # collimated
+            waist = lengths.heights(GAUSSIAN_BEAM_WAIST)  # [m]
+            shape = GaussianBeam(waist=waist, one_sided=True)  # collimated
         case _:
             raise ValueError(f"{item} is not a Source")
     return Source(

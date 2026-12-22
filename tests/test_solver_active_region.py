@@ -163,7 +163,7 @@ def test_a_state_far_from_full_leaves_the_rest_untouched(taichi_gpu):
         assert solver.get_state().intensity[10, 10] == 1.0
 
 
-def edge_scene(periodic_x: bool, periodic_y: bool) -> Scene:
+def edge_scene(periodic_x: bool, periodic_y: bool, one_sided: bool = False) -> Scene:
     """90 × 70 cells with a late Pulse, a Line Source near a corner and a late Gaussian Beam."""
 
     def edges():
@@ -195,14 +195,16 @@ def edge_scene(periodic_x: bool, periodic_y: bool) -> Scene:
             Source(
                 pose=Pose(x=1 * CELL_SIZE, y=3 * CELL_SIZE, angle=0.4),
                 amplitude=0.5,
-                shape=LineSource(length=20 * CELL_SIZE),
+                shape=LineSource(length=20 * CELL_SIZE, one_sided=one_sided),
                 time_signal=Pulse(envelope_width=0.3 * PERIOD),
                 start_time=2 * PERIOD,
             ),
             Source(
                 pose=Pose(x=45 * CELL_SIZE, y=35 * CELL_SIZE, angle=2.0),
                 amplitude=0.5,
-                shape=GaussianBeam(waist=5 * CELL_SIZE, focus_distance=20 * CELL_SIZE),
+                shape=GaussianBeam(
+                    waist=5 * CELL_SIZE, focus_distance=20 * CELL_SIZE, one_sided=one_sided
+                ),
                 time_signal=ContinuousWave.with_default_ramp(WAVELENGTH),
                 start_time=5 * PERIOD,
             ),
@@ -212,8 +214,11 @@ def edge_scene(periodic_x: bool, periodic_y: bool) -> Scene:
 
 @pytest.mark.parametrize("periodic_x", [False, True])
 @pytest.mark.parametrize("periodic_y", [False, True])
-def test_late_sources_and_periodic_axes_match_the_whole_grid(taichi_gpu, periodic_x, periodic_y):
-    scene = edge_scene(periodic_x, periodic_y)
+@pytest.mark.parametrize("one_sided", [False, True], ids=["two-sided", "one-sided"])
+def test_late_sources_and_periodic_axes_match_the_whole_grid(
+    taichi_gpu, periodic_x, periodic_y, one_sided
+):
+    scene = edge_scene(periodic_x, periodic_y, one_sided)
     layout = grid_layout(scene)
     counts = active_cells_per_step(scene, layout, 200)
     with TaichiSolver(Medium.from_rasterized(rasterize(scene), WAVELENGTH)) as solver:

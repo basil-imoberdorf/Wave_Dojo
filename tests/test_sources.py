@@ -23,10 +23,12 @@ from wave_dojo.solver import (
     COURANT_SQUARED,
     Medium,
     discrete_angular_frequency,
+    reference_step,
     stable_time_step,
     stencil_symbol_slope,
 )
 from wave_dojo.solver.sources import (
+    DIPOLE_REACH,
     PHASE_FIXED_POINT_STEPS,
     POINT_SOURCE_HANKEL,
     SignalKind,
@@ -329,6 +331,157 @@ def test_damping_divides_the_strength():
     assert grid_source(source, damped, WAVELENGTH).strength[0] == pytest.approx(
         plain / (1 + half_damping), rel=1e-12
     )
+
+
+# ============================================
+# ONE-SIDED SOURCES
+# ============================================
+
+
+def emitted_plane_wave(result, medium, angle, refractive_index=1.0) -> complex:
+    """The plane wave [u] that a line emits in a direction [rad]: its cells' phasors summed with
+    the grid's own wavevector. The part per unit of s is real, that per unit of ds/dθ imaginary."""
+    wavenumber = grid_wavenumber(ANGULAR_FREQUENCY, angle, medium.cell_size, refractive_index)
+    phase = (
+        wavenumber
+        * medium.cell_size
+        * ((result.cell_x - 48) * math.cos(angle) + (result.cell_y - 32) * math.sin(angle))
+    )  # [rad] about the Source
+    phasor = (result.value_strength + 1j * result.strength) * np.exp(-1j * result.delay)
+    return complex(np.sum(phasor * np.exp(1j * phase)))
+
+
+@pytest.mark.parametrize("refractive_index", [1.0, 1.5])
+@pytest.mark.parametrize("angle", [0.0, 0.4, math.pi / 4, math.pi / 2, 2.5, math.pi, -1.2])
+@pytest.mark.parametrize("offset", [0.0, 0.31, 0.5])
+def test_a_one_sided_line_emits_the_two_sided_wave_forwards_and_none_backwards(
+    angle, refractive_index, offset
+):
+    """The sum over the cells is the exact far field, so this checks the cancellation itself, at
+    any angle and sub-cell position."""
+    medium = uniform_medium(coefficient=1 / refractive_index**2)
+    pose = Pose((48.5 + offset) * CELL_SIZE, (32.5 - offset) * CELL_SIZE, angle)
+    fields = {
+        one_sided: grid_source(
+            continuous_source(LineSource(length=30 * CELL_SIZE, one_sided=one_sided), pose=pose),
+            medium,
+            WAVELENGTH,
+        )
+        for one_sided in (False, True)
+    }
+    two_sided = abs(emitted_plane_wave(fields[False], medium, angle, refractive_index))
+    one_sided = abs(emitted_plane_wave(fields[True], medium, angle, refractive_index))
+    backward = abs(emitted_plane_wave(fields[True], medium, angle + math.pi, refractive_index))
+    assert one_sided == pytest.approx(two_sided, rel=1e-6)
+    assert backward < 1e-6 * one_sided
+
+
+def test_a_two_sided_source_has_no_part_that_follows_the_signal_itself():
+    for shape in (PointSource(), LineSource(length=2e-6), GaussianBeam(waist=5e-7)):
+        assert not np.any(
+            grid_source(continuous_source(shape), uniform_medium(), WAVELENGTH).value_strength
+        )
+
+
+def test_the_dipole_reaches_two_cells_further_along_the_normal_only():
+    medium = uniform_medium()
+    pose = Pose(40.5 * CELL_SIZE, 32 * CELL_SIZE)
+    line = grid_source(
+        continuous_source(LineSource(length=20 * CELL_SIZE, one_sided=True), pose=pose),
+        medium,
+        WAVELENGTH,
+    )
+    assert set(line.cell_x.tolist()) == set(range(40 - DIPOLE_REACH, 40 + DIPOLE_REACH + 1))
+    assert (line.cell_y.min(), line.cell_y.max()) == (21, 42)  # as a two-sided line
+    cells = line.cell_x.astype(int) * medium.shape[1] + line.cell_y
+    assert np.unique(cells).size == line.cell_count
+    np.testing.assert_allclose(line.value_strength.sum(), 0.0, atol=1e-15)  # a dipole
+    assert not np.any(line.value_strength[line.cell_x == 40])
+    assert set(line.cell_x[line.strength != 0.0].tolist()) == {40}
+
+
+def test_the_rays_of_a_focused_beam_each_cancel_backwards():
+    """A line whose delays grow evenly emits one tilted plane wave, and backwards its mirror image.
+    That is what each part of a focused beam does, so the dipole must grow as 1/cos φ."""
+    medium = uniform_medium(cells=(128, 128))
+    waist = 12 * CELL_SIZE  # [m]
+    focus = 24 * CELL_SIZE  # [m]
+    pose = Pose(40.5 * CELL_SIZE, 64.5 * CELL_SIZE)
+    beam = GaussianBeam(waist=waist, focus_distance=focus, one_sided=True)
+    result = grid_source(continuous_source(beam, pose=pose), medium, WAVELENGTH)
+    for row in (64, 70, 76, 56):  # rays at 0°, 14°, 27° and −18°
+        in_row = result.cell_y == row
+        ray = math.atan2((row + 0.5) * CELL_SIZE - pose.y, focus)  # [rad]
+        wavenumber = grid_wavenumber(ANGULAR_FREQUENCY, math.pi - ray, CELL_SIZE, 1.0)
+        phase = wavenumber * math.cos(ray) * CELL_SIZE * (result.cell_x[in_row] - 40)  # [rad]
+        phasor = result.value_strength[in_row] + 1j * result.strength[in_row]
+        backward = abs(np.sum(phasor * np.exp(-1j * phase)))
+        forward = abs(np.sum(phasor * np.exp(1j * phase)))
+        assert backward < 1e-3 * forward, row
+    # a focus right in front of the line would need an unlimited dipole
+    extreme = GaussianBeam(waist=waist, focus_distance=1e-3 * CELL_SIZE, one_sided=True)
+    result = grid_source(continuous_source(extreme, pose=pose), medium, WAVELENGTH)
+    assert np.all(np.isfinite(result.value_strength))
+    assert np.abs(result.value_strength).max() < 5 * np.abs(result.strength).max()
+
+
+def test_the_dipole_never_reaches_past_a_mirror_or_around_the_grid():
+    """Neither behind a reflective layer one cell thick, nor through a closed Edge."""
+    coefficient = np.ones((96, 64), dtype=np.float32)
+    coefficient[[0, -1], :] = 0.0  # reflective Edges left and right
+    coefficient[50, :] = 0.0  # a thin mirror
+    medium = Medium(
+        coefficient=coefficient,
+        damping=np.zeros_like(coefficient),
+        cell_size=CELL_SIZE,
+        intensity_time_constant=1e-14,
+    )
+
+    def columns(centre):
+        shape = LineSource(length=20 * CELL_SIZE, one_sided=True)
+        pose = Pose(centre * CELL_SIZE, 32 * CELL_SIZE)
+        return set(
+            grid_source(continuous_source(shape, pose=pose), medium, WAVELENGTH).cell_x.tolist()
+        )
+
+    assert columns(49.5) == {47, 48, 49}  # right in front of the mirror
+    assert columns(51.5) == {51, 52, 53}  # right behind it
+    assert columns(50.0) == {47, 48, 49}  # half in it
+    assert columns(1.5) == {1, 2, 3}  # beside the left Edge
+    assert columns(94.5) == {92, 93, 94}
+    assert columns(0.5) == set()  # in the Edge's own cells
+
+
+def test_the_float64_reference_leaves_nothing_behind_a_one_sided_line():
+    """The whole chain in float64: a plane wave on a periodic axis, stepped by the reference."""
+    cells = (300, 8)
+    coefficient = np.ones(cells, dtype=np.float32)
+    coefficient[[0, -1], :] = 0.0
+    medium = Medium(
+        coefficient=coefficient,
+        damping=np.zeros(cells, dtype=np.float32),
+        cell_size=CELL_SIZE,
+        intensity_time_constant=1e-14,
+    )
+    source = continuous_source(
+        LineSource(length=8 * CELL_SIZE, one_sided=True),
+        pose=Pose(150.3 * CELL_SIZE, 4 * CELL_SIZE),
+    )
+    result = grid_source(source, medium, WAVELENGTH)
+    arrays = (np.zeros(cells), np.zeros(cells), np.zeros(cells))
+    for step_number in range(240):  # the wave has travelled 140 cells and not reached an Edge
+        arrays = reference_step(
+            *arrays,
+            medium.step_coefficient(),
+            medium.half_damping(),
+            0.0,
+            source_increment([result], step_number, cells),
+            step_number=step_number,
+        )
+    field = arrays[0]  # [u]
+    assert np.abs(field[160:220]).max() == pytest.approx(1.0, abs=0.02)  # steady
+    assert np.abs(field[:146]).max() < 5e-3  # also the ramp, which holds other frequencies
+    assert np.abs(field[120:140]).max() < 1e-4  # steady
 
 
 # ============================================

@@ -379,6 +379,20 @@ CASES = {
         "9.9",
         source(LineSource(length=9.9e-6)),
     ),
+    (LineSource, "one_sided"): (
+        source(LineSource(length=5e-6)),
+        SOURCE,
+        ("shape", "one_sided"),
+        True,
+        source(LineSource(length=5e-6, one_sided=True)),
+    ),
+    (GaussianBeam, "one_sided"): (
+        source(GaussianBeam(waist=2e-6, one_sided=True)),
+        SOURCE,
+        ("shape", "one_sided"),
+        False,
+        source(GaussianBeam(waist=2e-6)),
+    ),
     (GaussianBeam, "waist"): (
         source(GaussianBeam(waist=2e-6)),
         SOURCE,

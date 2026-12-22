@@ -1,4 +1,4 @@
-"""Sources on the grid: rasterize a Source and evaluate its time signal (SPEC §3.5; WP1.6).
+"""Sources on the grid: rasterize a Source and evaluate its time signal (SPEC §3.5; WP1.6, WP2.5a).
 
 Pure Python and NumPy, with no Taichi. ``grid_source(source, medium, design_wavelength)`` turns a
 model Source into a ``GridSource``: the cells it injects into, a strength and a delay per cell,
@@ -43,6 +43,23 @@ like Optical Elements), and so are reflective cells, which must stay at u = 0.
 **Focus.** A Gaussian Beam with focus distance d delays each point of the line by
 δ(s) = k (√(d² + s_end²) − √(d² + s²)) [rad], with k = n ω / c₀ the wavenumber in the medium at
 the Source, so the line's ends fire first and every wavelet reaches the focus in phase.
+
+**One-sided Sources** (WP2.5a). For u = A s(t − x/c) in front of the line and 0 behind it, the wave
+equation needs f = c A s'(t) δ(x) − c² A s(t) δ'(x): half of the two-sided term above (the
+monopole, which emits A/2 both ways) plus a dipole, which emits +A/2 forwards and −A/2 backwards.
+[m/s · u/s · 1/m] = [m²/s² · u · 1/m²] = [u/s²]. Hence a GridSource has two strengths per cell, one
+per unit of ds/dθ and one per unit of s.
+
+On the grid, with M the monopole per cell and D a difference along the normal, the dipole is
+−D M / G. An antisymmetric difference multiplies a plane wave exp(±i k·x) by ±i G with G real
+(``_dipole_symbol``), and ds/dθ is i times s. So for a steady wave the two parts are exactly equal
+in front and exactly opposite behind, whatever the angle, the resolution, the medium and the
+sub-cell position of the line, and the normalization above holds unchanged. At other frequencies
+G is off by the error of the difference, which is why it is of fourth order: a Pulse leaves 0.07%
+backwards in vacuum at 10 cells per wavelength, against 0.35% with the second-order one.
+
+A focused beam's delays tilt the wave of each part of the line by an angle φ, and G then holds the
+component of k along the normal: G ≈ k dx cos φ. SPEC §3.5 lists what leaves backwards anyway.
 """
 
 import math
@@ -61,6 +78,7 @@ from wave_dojo.model import (
     Source,
     WavePacket,
 )
+from wave_dojo.solver.active_region import closed_axes
 from wave_dojo.solver.interface import Medium
 from wave_dojo.solver.scheme import (
     COURANT_SQUARED,
@@ -73,6 +91,12 @@ LINE_SAMPLES_PER_CELL = 4  # [-] samples per cell length along a line Source
 PULSE_CUTOFF_IN_WIDTHS = 8.0  # [-] a Pulse ends at t₀ + 8τ, where its envelope is below e^-32
 PHASE_FIXED_POINT_STEPS = 2**32  # [-] the GPU counts the oscillation phase in 2π / 2^32 units
 EULER_GAMMA = 0.5772156649015329  # [-] Euler–Mascheroni constant
+# (offset in cells, weight) of the fourth-order central difference
+# u'(x) dx ≈ Σ w_j (u(x + j dx) − u(x − j dx)), which makes a one-sided Source's dipole
+DIFFERENCE_WEIGHTS = ((1, 8.0 / 12.0), (2, -1.0 / 12.0))  # [-]
+DIPOLE_REACH = 2  # [-] cells per axis by which the dipole reaches beyond a line's own cells
+STEEPEST_CANCELLED_RAY = math.radians(60.0)  # [rad] from the normal, see ``_with_dipole``
+_RAY_ANGLES = 33  # [-] table size for the grid wavenumber over a focused beam's rays
 
 
 class SignalKind(IntEnum):
@@ -166,7 +190,8 @@ class GridSource:
 
     At the step from n to n + 1 the solver adds, to u^(n+1) in each of its cells,
 
-        strength · ds/dθ (θ(n) − delay),   θ(n) = ω Δt (n − start_steps),
+        strength · ds/dθ (θ(n) − delay) + value_strength · s(θ(n) − delay),
+        θ(n) = ω Δt (n − start_steps),
 
     which is SPEC §3.3's Δt² f^n / (1 + σΔt/2). Cells are unique and never reflective.
     """
@@ -174,6 +199,7 @@ class GridSource:
     cell_x: np.ndarray  # [-] int32 cell index ix
     cell_y: np.ndarray  # [-] int32 cell index iy
     strength: np.ndarray  # [u] float64, added to u^(n+1) per unit of ds/dθ
+    value_strength: np.ndarray  # [u] float64, the same per unit of s: 0 unless one-sided
     delay: np.ndarray  # [rad] float64 phase delay ≥ 0 (Gaussian Beam focus), else 0
     signal_kind: SignalKind
     phase_per_step: float  # [rad] ω Δt, a whole number of 2π / 2^32 units
@@ -200,7 +226,8 @@ class GridSource:
         """The float64 values [u] added to u^(n+1) in each cell at the step from n to n + 1."""
         theta = self.local_phase(step_number) - self.delay  # [rad] per cell
         rate = signal_rate(self.signal_kind, theta, self.ramp_phase, self.envelope_width)
-        return self.strength * rate
+        value = signal_value(self.signal_kind, theta, self.ramp_phase, self.envelope_width)
+        return self.strength * rate + self.value_strength * value
 
     def active_steps(self) -> tuple[int, int | None] | None:
         """The steps n whose increment may be nonzero, (first, last), with last None for a
@@ -501,6 +528,7 @@ def grid_source(source: Source, medium: Medium, design_wavelength: float) -> Gri
             cell_x = np.array([centre_cell[0]])
             cell_y = np.array([centre_cell[1]])
         delay = np.zeros(cell_x.size)  # [rad]
+        value_strength = np.zeros(cell_x.size)  # [u]
         # Δt² f = Δt² (4c² A / (ω |H₀|)) ω ds/dθ / dx² = 4 C A / |H₀| · ds/dθ, divided by the
         # grid's mean far-field factor
         far_field_factor = point_source_far_field_factor(
@@ -514,6 +542,15 @@ def grid_source(source: Source, medium: Medium, design_wavelength: float) -> Gri
         cell_x, cell_y, strength, delay = _line_cells(
             source, medium, step_coefficient, wavenumber, angular_frequency, refractive_index
         )
+        value_strength = np.zeros(cell_x.size)  # [u]
+        if shape.one_sided and cell_x.size > 0:
+            cell_x, cell_y, strength, value_strength, delay = _with_dipole(
+                source,
+                medium,
+                (cell_x, cell_y, strength, delay),
+                angular_frequency,
+                refractive_index,
+            )
     else:
         raise TypeError(f"unknown Source shape {type(shape).__name__}")
 
@@ -527,10 +564,12 @@ def grid_source(source: Source, medium: Medium, design_wavelength: float) -> Gri
     half_damping = damping * (time_step / 2.0)  # [-]
     transparent = medium.coefficient[cell_x, cell_y] > 0.0
     strength = strength / (1.0 + half_damping)
+    value_strength = value_strength / (1.0 + half_damping)
     return GridSource(
         cell_x=cell_x[transparent].astype(np.int32),
         cell_y=cell_y[transparent].astype(np.int32),
         strength=strength[transparent],
+        value_strength=value_strength[transparent],
         delay=delay[transparent],
         signal_kind=kind,
         phase_per_step=quantized_phase_per_step(angular_frequency * time_step),
@@ -607,3 +646,140 @@ def _line_cells(
         / array_factor
     )  # [u]
     return cell_x, cell_y, strength, cell_delay
+
+
+def _antisymmetric_symbol(phase_per_cell: np.ndarray) -> np.ndarray:
+    """D(k dx) [-] = Σ 2 w_j sin(j k dx) of ``DIFFERENCE_WEIGHTS``: the difference along one axis
+    multiplies a plane wave exp(i k x) by i D. D → k dx on a fine grid."""
+    return sum(
+        2.0 * weight * np.sin(offset * phase_per_cell) for offset, weight in DIFFERENCE_WEIGHTS
+    )
+
+
+def _dipole_symbol(
+    source: Source,
+    medium: Medium,
+    cell_x: np.ndarray,
+    cell_y: np.ndarray,
+    angular_frequency: float,
+    refractive_index: float,
+) -> np.ndarray:
+    """G [-] per cell of the line: the dipole's response to the backward wave of that part of the
+    line, G = |cos α D(k_x dx) + sin α D(k_y dx)| with k its grid wavevector.
+
+    The delays of a focused beam give each part of the line a wave along its own ray, at the angle
+    φ from the normal, and a backward one *mirrored* in the line, at 180° − φ: both keep the
+    component of k along the line. So G ≈ k dx cos φ, and a collimated beam has φ = 0.
+    """
+    pose = source.pose
+    cell_size = medium.cell_size  # [m]
+    focus = getattr(source.shape, "focus_distance", math.inf)  # [m]
+    if math.isinf(focus):
+        ray_angle = np.zeros(cell_x.size)  # [rad] φ
+        wavenumber = np.full(
+            cell_x.size,
+            grid_wavenumber(angular_frequency, pose.angle, cell_size, refractive_index),
+        )  # [rad/m]
+    else:
+        centre_x = medium.origin[0] + (cell_x + 0.5) * cell_size  # [m]
+        centre_y = medium.origin[1] + (cell_y + 0.5) * cell_size  # [m]
+        along = (centre_y - pose.y) * math.cos(pose.angle) - (centre_x - pose.x) * math.sin(
+            pose.angle
+        )  # [m] local y
+        ray_angle = np.clip(
+            -np.arctan2(along, focus), -STEEPEST_CANCELLED_RAY, STEEPEST_CANCELLED_RAY
+        )  # [rad] φ
+        # the grid's wavenumber hardly depends on the direction, so a small table is enough
+        table_angle = np.linspace(ray_angle.min(), ray_angle.max(), _RAY_ANGLES)  # [rad]
+        table = [
+            grid_wavenumber(
+                angular_frequency, pose.angle + math.pi - angle, cell_size, refractive_index
+            )
+            for angle in table_angle
+        ]  # [rad/m]
+        wavenumber = np.interp(ray_angle, table_angle, table)  # [rad/m]
+    backward_angle = pose.angle + math.pi - ray_angle  # [rad]
+    phase_x = wavenumber * np.cos(backward_angle) * cell_size  # [rad] per cell
+    phase_y = wavenumber * np.sin(backward_angle) * cell_size  # [rad] per cell
+    return np.abs(
+        math.cos(pose.angle) * _antisymmetric_symbol(phase_x)
+        + math.sin(pose.angle) * _antisymmetric_symbol(phase_y)
+    )
+
+
+def _with_dipole(
+    source: Source,
+    medium: Medium,
+    line: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+    angular_frequency: float,
+    refractive_index: float,
+):
+    """Make a line's Source term one-sided (module docstring): halve it and add the dipole.
+
+    Rays steeper than ``STEEPEST_CANCELLED_RAY`` are cancelled as if they had that angle, because
+    1/cos φ would grow without limit for a focus very close to the line.
+
+    The dipole of a cell reaches ``DIPOLE_REACH`` cells along each axis, but like the stencil never
+    past a reflective cell, nor around the grid on an axis that is closed.
+
+    Args:
+        line: (cell_x, cell_y, strength [u], delay [rad]) of the two-sided line.
+
+    Returns (cell_x, cell_y, strength [u], value_strength [u], delay [rad]) with unique cells.
+    """
+    cell_x, cell_y, strength, delay = line
+    transparent = medium.coefficient[cell_x, cell_y] > 0.0
+    cell_x = cell_x[transparent]
+    cell_y = cell_y[transparent]
+    monopole = 0.5 * strength[transparent]  # [u] per unit of ds/dθ
+    delay = delay[transparent]
+    if cell_x.size == 0:
+        return cell_x, cell_y, monopole, monopole, delay
+    dipole = monopole / _dipole_symbol(
+        source, medium, cell_x, cell_y, angular_frequency, refractive_index
+    )  # [u] per unit of s
+
+    # every contribution is a phasor: real part per unit of s, imaginary part per unit of ds/dθ
+    # (for s = sin θ = Im e^(iθ), ds/dθ = Im i e^(iθ))
+    cells_x, cells_y = medium.shape
+    closed = closed_axes(medium.reflective_mask)
+    all_index = [cell_x * cells_y + cell_y]
+    all_phasor = [1j * monopole]  # [u]
+    all_delay = [delay]
+    normal = (math.cos(source.pose.angle), math.sin(source.pose.angle))  # [-]
+    for axis, normal_component in enumerate(normal):
+        if abs(normal_component) < 1e-12:  # a line along an axis: cos 90° is not quite 0
+            continue
+        for direction in (1, -1):
+            reached = np.ones(cell_x.size, dtype=bool)
+            for offset, weight in DIFFERENCE_WEIGHTS:
+                target = [cell_x, cell_y]
+                shifted = target[axis] + direction * offset
+                if closed[axis]:
+                    reached = reached & (shifted >= 0) & (shifted < medium.shape[axis])
+                target[axis] = shifted % medium.shape[axis]
+                # minus the derivative of the line's profile: + in front, − behind
+                contribution = direction * weight * normal_component * dipole  # [u]
+                all_index.append((target[0] * cells_y + target[1])[reached])
+                all_phasor.append(contribution[reached].astype(complex))
+                all_delay.append(delay[reached])
+                reached = reached & (medium.coefficient[target[0], target[1]] > 0.0)
+    phasor = np.concatenate(all_phasor)  # [u]
+    contribution_delay = np.concatenate(all_delay)  # [rad]
+    unique_index, inverse = np.unique(np.concatenate(all_index), return_inverse=True)
+
+    def per_cell(values: np.ndarray) -> np.ndarray:
+        return np.bincount(inverse, weights=values, minlength=unique_index.size)
+
+    # one delay per cell, the weighted mean, and each contribution turned to it by the difference
+    # (exact at the Source's frequency, and the differences are below k dx)
+    magnitude = np.abs(phasor)  # [u]
+    cell_delay = per_cell(magnitude * contribution_delay) / per_cell(magnitude)  # [rad]
+    phasor = phasor * np.exp(1j * (cell_delay[inverse] - contribution_delay))
+    return (
+        unique_index // cells_y,
+        unique_index % cells_y,
+        per_cell(phasor.imag),
+        per_cell(phasor.real),
+        cell_delay,
+    )

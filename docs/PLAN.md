@@ -81,7 +81,7 @@ The packages build on each other: do them in order, one at a time.
 | WP2.3 Display controls | done | WP2.2 |
 | WP2.4 Automatic Precompute | done | WP2.2 |
 | WP2.5 Project tree and Properties panel | done | WP2.4 |
-| WP2.5a One-sided Sources | open | WP2.5 |
+| WP2.5a One-sided Sources | open: built, throughput still to be measured | WP2.5 |
 | WP2.5b A wavelength per Source | open | WP2.5a |
 | WP2.6 Scene overlays and selection | open | WP2.5b |
 | WP2.7 Mouse editing | open | WP2.6 |
@@ -280,6 +280,21 @@ The packages build on each other: do them in order, one at a time.
   - Two-sided Sources give the same result as before, bit for bit. The examples load unchanged.
   - A wave reflected by a Curved Mirror passes back through the Source undisturbed.
   - The throughput of SPEC §8 holds.
+- **Notes:**
+  - **Still to be run, on an idle GPU** (the user was using it, 2026-12-22), before the status is ticked: `pytest -m performance` (20 tests), which holds the last acceptance criterion, throughput. One run was started and stopped after 4 tests (those of `test_app_simulation`), which had passed. Its criterion has no valid measurement yet: see *Timing* below. All other criteria are met.
+  - **Built.** `one_sided` on `LineSource` and `GaussianBeam` (model and file, default two-sided), `True` in `app/defaults.py`, a toggle in `FIELDS`. In `solver/sources.py`, `_with_dipole` adds the dipole. A `GridSource` has a second strength per cell, `value_strength`, which multiplies s(θ) as `strength` multiplies ds/dθ. The kernel skips it where it is 0. The physics is in SPEC §3.5 and the derivation in the docstring of `solver/sources.py`.
+  - **The plan's equation is right,** checked in the float64 reference before the kernel was touched. **Its hint for focused beams isn't:** a phased line sends its unwanted wave backwards *mirrored* in the line, not back along the ray. So the dipole stays normal to the line and gets 1/cos φ stronger, instead of being tilted along each ray. For w₀ = 4 λ, d = 8 λ this leaves 0.7% of the focus instead of 2.6% without the correction.
+  - **Backwards, measured:** see the table in SPEC §3.5. Continuous Wave, w₀ = 6 λ, at 10 cells per wavelength: 0.10%, 0.07%, 0.10% and 0.08% of the forward amplitude (0° in vacuum and glass, 30° in vacuum and glass; limit 1%). Pulse 0.07 to 0.22%, Wave Packet 0.8 to 3.6%. A plane wave: below 3·10⁻⁵ at 6, 10 and 20 cells per wavelength.
+  - **Forwards, one-sided against two-sided:** Continuous Wave 0.9977 to 0.9981 A against 0.9978 to 0.9983 A. Largest error of the time signal 1 λ ahead, in vacuum / glass: Pulse 0.0025 / 0.0035 A against 0.0028 / 0.0052 A, Wave Packet 0.020 / 0.20 A against 0.030 / 0.24 A.
+  - **Two-sided, bit for bit:** hashes of u^n, u^(n−1) and I at six steps up to 2,000, in the five examples and five test Scenes, equal to those of the commit before. Compared by hand; no test keeps it, because the bits depend on the GPU.
+  - **A Curved Mirror's reflection** (up to 1.9 A behind the Source) comes through a one-sided Source with a difference of at most 0.0024 A, 0.13%.
+  - **Decided here, not in the plan:** the difference is of fourth order (a Pulse leaves 0.07% instead of 0.35% in vacuum). The dipole never reaches past a reflective cell or around a closed axis. The correction for steep rays stops at 60°, as 1/cos φ has no limit. Changing the shape in the panel gives a new, one-sided shape.
+  - **Dimensional check:** c A s′ δ: [m/s][u][1/s][1/m] = [u/s²]. c² A s δ′: [m²/s²][u][1/m²] = [u/s²]. On the grid, both strengths are increments of u^(n+1), Δt² f: [s²][u/s²] = [u]. `value_strength` = `strength` [u] / G [–], with G = Σ 2 w_j sin(j k dx) [–] and k dx [rad]. φ = atan(s/d), [m]/[m].
+  - **For WP2.5b:** `_with_dipole` and `_dipole_symbol` take the Source's angular frequency as an argument, because G depends on it. Give them the Source's own, like `grid_wavenumber`. The cancellation is exact at that frequency only. A one-sided Source fills about 6 cells across the line instead of 2, which `estimates._source_cells` knows (`DIPOLE_REACH`), and beyond 16,384 cells for all Sources together the buffer grows and the kernels compile once more.
+  - **For WP2.6:** SPEC §6 gives only the Gaussian Beam an arrow. With this package the arrow could say which way a Source emits, for Line Sources too, and a two-sided one needs its own look. Settle it there with the user.
+  - **For WP2.7 and WP2.8:** the arrow keys and drags need nothing new. A dropped Line Source or Gaussian Beam is one-sided toward +x.
+  - **Timing, indicative only** (a browser used about 15 to 30% of the GPU; three alternating runs against the commit before, medians): 17.8 G cell-updates/s at 2048² with a two-sided or a one-sided beam, 17.7 before.
+  - **Tests:** the 1,253 not marked `performance` passed in six parallel groups (4 minutes on a busy machine). `test_solver_one_sided_sources.py` is new and takes about 2 minutes: give it a group of its own. The slowest group was `test_solver_taichi`, `test_solver_sources`, `test_solver_active_region` (4 minutes), which now run with one-sided Sources too.
 
 ### WP2.5b: A wavelength per Source
 - [ ] **Status**

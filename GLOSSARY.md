@@ -76,6 +76,10 @@ _Avoid_: Plane wave source
 **Gaussian Beam**:
 A Line Source with a Gaussian amplitude profile across its length.
 
+**One-sided**:
+Said of a Line Source or Gaussian Beam that emits only along its own +x direction. A two-sided one emits the same wave to both sides.
+_Avoid_: One-way, unidirectional, directional, forward-only
+
 **Continuous Wave**:
 A Source time signal that oscillates at one frequency without end after a smooth ramp-up.
 _Avoid_: CW (in the UI), harmonic source

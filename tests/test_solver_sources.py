@@ -107,9 +107,9 @@ def cell_of(solver: TaichiSolver, point) -> tuple[int, int]:
 # ============================================
 
 
-def mixed_scene() -> Scene:
+def mixed_scene(one_sided: bool = False) -> Scene:
     """A damped, partly reflective Scene with every Source shape and time signal, two of them
-    sharing a cell, and start times between steps."""
+    sharing a cell, and start times between steps. The line-shaped ones may be one-sided."""
     cell_size = WAVELENGTH / 10  # [m]
     centre = Pose(x=20.5 * cell_size, y=20.5 * cell_size)
     pulse = Pulse(envelope_width=0.5 * WAVELENGTH / 299_792_458.0)  # short, so it ends soon
@@ -126,14 +126,16 @@ def mixed_scene() -> Scene:
             Source(
                 pose=Pose(x=12.2 * cell_size, y=22 * cell_size, angle=0.35),
                 amplitude=0.5,
-                shape=GaussianBeam(waist=5 * cell_size, focus_distance=15 * cell_size),
+                shape=GaussianBeam(
+                    waist=5 * cell_size, focus_distance=15 * cell_size, one_sided=one_sided
+                ),
                 time_signal=WavePacket(),
                 start_time=1.1e-15,
             ),
             Source(
                 pose=Pose(x=30 * cell_size, y=14.7 * cell_size, angle=-1.1),
                 amplitude=2.0,
-                shape=LineSource(length=12 * cell_size),
+                shape=LineSource(length=12 * cell_size, one_sided=one_sided),
                 time_signal=continuous_wave(),
             ),
         ],
@@ -149,9 +151,14 @@ def mixed_scene() -> Scene:
     )
 
 
+@pytest.fixture(scope="module", params=[False, True], ids=["two-sided", "one-sided"])
+def one_sided(request) -> bool:
+    return request.param
+
+
 @pytest.fixture(scope="module")
-def mixed_solver(taichi_gpu):
-    with loaded_solver(mixed_scene()) as solver:
+def mixed_solver(taichi_gpu, one_sided):
+    with loaded_solver(mixed_scene(one_sided)) as solver:
         yield solver
 
 
@@ -205,10 +212,12 @@ def test_sources_never_touch_reflective_cells(mixed_solver):
     assert not np.any(state.field[solver.medium.reflective_mask])
 
 
-def test_split_runs_and_checkpoints_with_sources_give_the_same_bits(taichi_gpu, mixed_solver):
+def test_split_runs_and_checkpoints_with_sources_give_the_same_bits(
+    taichi_gpu, mixed_solver, one_sided
+):
     """V6 with Sources: injection depends only on the step number, so a run split at an odd
     step, resumed from a Checkpoint, or repeated on a fresh solver gives the same bits."""
-    scene = mixed_scene()
+    scene = mixed_scene(one_sided)
     solver = mixed_solver
     solver.reset()
     solver.step(700)
@@ -391,8 +400,9 @@ def test_point_source_gives_amplitude_a_at_one_wavelength(taichi_gpu, cells_per_
         pytest.param(WavePacket(), 32, 1.0, id="Wave Packet"),
     ],
 )
+@pytest.mark.parametrize("is_one_sided", [False, True], ids=["two-sided", "one-sided"])
 def test_line_source_emits_the_time_signal_itself(
-    taichi_gpu, signal, cells_per_wavelength, travel_wavelengths
+    taichi_gpu, signal, cells_per_wavelength, travel_wavelengths, is_one_sided
 ):
     """The source term is ds/dt, so a Line Source's wave is A s(t − x/c): the signal arrives
     with its own shape (within 2% of A) and leaves no static offset behind. The walls are far
@@ -405,7 +415,7 @@ def test_line_source_emits_the_time_signal_itself(
     source = Source(
         pose=Pose(x=source_x, y=height / 2),
         amplitude=1.3,
-        shape=LineSource(length=height),
+        shape=LineSource(length=height, one_sided=is_one_sided),
         time_signal=signal,
     )
     with loaded_solver(scene_with([source], width, height, cell_size, edges)) as solver:

@@ -122,7 +122,7 @@ def full_project() -> Project:
             Source(
                 pose=Pose(1e-6, 4e-6, -0.1),
                 amplitude=0.5,
-                shape=LineSource(length=3e-6),
+                shape=LineSource(length=3e-6, one_sided=True),
                 time_signal=Pulse.with_default_width(DESIGN_WAVELENGTH),
                 start_time=1.7e-14,
             ),
@@ -135,7 +135,7 @@ def full_project() -> Project:
             Source(
                 pose=Pose(5e-6, 16e-6),
                 amplitude=1.0,
-                shape=GaussianBeam(waist=1e-6),
+                shape=GaussianBeam(waist=1e-6, one_sided=True),
                 time_signal=WavePacket(),
             ),
         ],
@@ -216,6 +216,32 @@ def test_names_and_unlinked_display_settings_are_in_the_file(full_project):
     assert data["scene"]["probes"][0]["name"] == "Focus"
     assert data["display"]["intensity_gain"] == 0.5
     assert data["display"]["intensity_scale_mode"] == "fixed"
+
+
+@pytest.mark.parametrize(
+    "shape", [{"type": "line", "length": 3e-6}, {"type": "gaussian_beam", "waist": 2e-6}]
+)
+def test_a_source_is_two_sided_unless_the_file_says_otherwise(shape):
+    """Files from before WP2.5a don't have the key and must keep their picture."""
+
+    def read(shape):
+        data = minimal_project_dict()
+        data["scene"]["sources"] = [
+            {
+                "pose": {"x": 1e-6, "y": 5e-6},
+                "amplitude": 1.0,
+                "shape": shape,
+                "time_signal": {"type": "wave_packet"},
+            }
+        ]
+        return project_from_dict(data).scene.sources[0].shape
+
+    assert read(shape).one_sided is False
+    assert read(shape | {"one_sided": True}).one_sided is True
+    with pytest.raises(ProjectError, match=r"sources\[0\]\.shape\.one_sided: expected true or"):
+        read(shape | {"one_sided": 1})
+    with pytest.raises(ProjectError, match=r"unknown key 'one_sided'"):
+        read({"type": "point", "one_sided": True})
 
 
 def test_linked_display_settings_are_null():

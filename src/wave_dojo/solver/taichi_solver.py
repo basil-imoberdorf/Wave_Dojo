@@ -60,7 +60,9 @@ Sources (WP1.6) are injected by a second top-level loop in the same kernel launc
 Δt² f^n / (1 + d) to u^(n+1) in each Source cell and corrects that cell's Intensity. A separate
 launch per step would cost about 130 µs of Python overhead, a third of a step at 2048². Source
 cells are grouped per cell (``_SourceBuffer``), so a cell shared by two Sources is still written
-by one thread. Steps at which no Source can be active use the plain kernel.
+by one thread. Steps at which no Source can be active use the plain kernel. A one-sided Source
+also adds a multiple of the signal itself, s, not only of its rate ds/dθ (``sources.py``). Entries
+without that part skip it, so a two-sided Source gives the same bits as before WP2.5a.
 
 The time signal is evaluated on the GPU from the step number, without large float32 times: the
 oscillation phase is counted in exact unsigned 32-bit fixed point (2π / 2^32 units), set up in
@@ -297,6 +299,29 @@ def _signal_rate(kind, phase, theta, ramp_phase, envelope_width, envelope_centre
     return rate
 
 
+@ti.func
+def _signal_value(kind, phase, theta, ramp_phase, envelope_width, envelope_centre):
+    """s(θ) [-] in float32, as ``sources.signal_value``, with the arguments of ``_signal_rate``."""
+    value = 0.0
+    if theta >= 0.0:
+        if kind == 0:  # Continuous Wave
+            ramp = 1.0
+            if theta < ramp_phase:
+                ramp_sine = ti.sin(math.pi / (2.0 * ramp_phase) * theta)
+                ramp = ramp_sine * ramp_sine
+            value = ti.sin(phase) * ramp
+        elif kind == 1:  # Pulse
+            offset = theta - envelope_centre  # [rad]
+            if offset <= PULSE_CUTOFF_IN_WIDTHS * envelope_width:
+                envelope = ti.exp(-offset * offset / (2.0 * envelope_width * envelope_width))
+                value = ti.sin(phase) * envelope
+        else:  # Wave Packet
+            if theta <= _TWO_PI:
+                half_sine = ti.sin(0.5 * theta)
+                value = ti.sin(theta) * half_sine * half_sine
+    return value
+
+
 @ti.kernel
 def _leapfrog_step_with_sources(
     field: ti.template(),
@@ -361,6 +386,16 @@ def _leapfrog_step_with_sources(
                 sources.envelope_width[index],
                 sources.envelope_centre[index],
             )
+            value_strength = sources.entry_value_strength[entry]  # [u] 0 unless one-sided
+            if value_strength != 0.0:
+                total += value_strength * _signal_value(
+                    sources.kind[index],
+                    phase,
+                    theta,
+                    sources.ramp_phase[index],
+                    sources.envelope_width[index],
+                    sources.envelope_centre[index],
+                )
         old_value = previous_field[ix, iy]  # [u] u^(n+1) without Sources
         new_value = old_value + total  # [u]
         previous_field[ix, iy] = new_value
@@ -538,8 +573,9 @@ class _SourceBuffer:
     """The loaded GridSources on the GPU, in fields of fixed capacity (so a new set of Sources
     that fits compiles nothing).
 
-    Per Source: its time signal parameters. Per entry (one Source in one cell): strength and
-    delay. Per segment (one cell): the cell and its range of entries, sorted by cell.
+    Per Source: its time signal parameters. Per entry (one Source in one cell): strength,
+    value_strength and delay. Per segment (one cell): the cell and its range of entries, sorted by
+    cell.
     """
 
     def __init__(self, source_capacity: int, entry_capacity: int) -> None:
@@ -559,6 +595,7 @@ class _SourceBuffer:
             builder.dense(ti.i, source_capacity).place(source_field)
         self.entry_source = ti.field(ti.i32)
         self.entry_strength = ti.field(ti.f32)
+        self.entry_value_strength = ti.field(ti.f32)
         self.entry_delay = ti.field(ti.f32)
         self.segment_x = ti.field(ti.i32)
         self.segment_y = ti.field(ti.i32)
@@ -587,6 +624,7 @@ class _SourceBuffer:
         return (
             self.entry_source,
             self.entry_strength,
+            self.entry_value_strength,
             self.entry_delay,
             self.segment_x,
             self.segment_y,
@@ -638,6 +676,7 @@ class _SourceBuffer:
         entry_values = {
             "entry_source": source_index[order],
             "entry_strength": concatenate("strength", np.float64)[order],
+            "entry_value_strength": concatenate("value_strength", np.float64)[order],
             "entry_delay": concatenate("delay", np.float64)[order],
             "segment_x": cell_x[order][segment_first],
             "segment_y": cell_y[order][segment_first],
@@ -668,6 +707,7 @@ _SOURCE_FIELD_NAMES = (
 _ENTRY_FIELD_NAMES = (
     "entry_source",
     "entry_strength",
+    "entry_value_strength",
     "entry_delay",
     "segment_x",
     "segment_y",
@@ -675,7 +715,8 @@ _ENTRY_FIELD_NAMES = (
     "segment_end",
 )
 _MINIMUM_SOURCE_CAPACITY = 8  # [-]
-_MINIMUM_ENTRY_CAPACITY = 16_384  # [-] a line across a 4096² grid needs about 8,200 cells
+# a line across a 4096² grid needs about 8,200 cells, a one-sided one 3 times as many (it grows)
+_MINIMUM_ENTRY_CAPACITY = 16_384  # [-]
 
 
 def _capacity(needed: int, minimum: int) -> int:

@@ -96,7 +96,7 @@ All Sources are **soft**: their term f is *added* to the field, so waves pass ba
 
 **The source term is the derivative of the time signal**, f ∝ ds/dt. A soft line source with f = g(t) δ(x) emits u = (1/(2c)) ∫ g dt each way, so f ∝ ds/dt makes the emitted wave the time signal itself, A s(t − |x|/c): no 90° phase shift, and no static offset left behind (∫ ds/dt dt returns to 0). The time signals below are therefore the waves the Sources emit.
 
-**Shapes** (in the Source's local frame, which emits along local ±x):
+**Shapes** (in the Source's local frame, which emits along local ±x, or along +x only when one-sided, see below):
 
 | Shape | Geometry | Amplitude normalization |
 |---|---|---|
@@ -112,7 +112,23 @@ Rasterization and normalization (in the medium at the Source's position):
 - Sources are clipped at the visible Scene like Optical Elements, and never inject into reflective cells.
 - The amplitudes include the grid's own response, so they hold at any resolution: for a line, the lattice factor of the discrete Green's function along the line's normal and the array factor of the bilinear spread (exact at any angle and sub-cell position); for a Point Source, the grid's far-field factor averaged over directions. Both come from the Laplacian's symbol (§3.3). A single cell radiates slightly anisotropically on the grid (WP1.15 notes give the spread).
 
-A Line Source emits in **both** directions (±x). Emission in one direction only is listed in §9.
+**One-sided Sources.** A Line Source or Gaussian Beam emits either to both sides (±x) or, when it is *one-sided*, along local +x only (WP2.5a). New ones from the interface are one-sided. Forwards, both kinds emit the same wave. A Point Source has no direction.
+
+- **Source term.** For u = A s(t − x/c) in front of the line and 0 behind it, §3.1 gives f = c A s′(t) δ(x) − c² A s(t) δ′(x): half of the two-sided term, plus a dipole that follows the signal s itself. Units: (m/s)([u]/s)(1/m) = (m²/s²)[u](1/m²) = [u]/s². It is still *added* to the field, so waves that come back pass through.
+- **On the grid** the dipole is minus the fourth-order central difference, along the normal, of the line's own cells. The grid's response to such a difference is purely imaginary, so with its strength divided by that response the backward plane wave cancels exactly at the Design Wavelength, at any angle, resolution and sub-cell position (measured: below 3·10⁻⁵ A). The dipole reaches two cells beyond the line's, but never past a reflective cell.
+- **Focused beams.** The delays give each point s of the line a wave at the angle φ = atan(s/d) to the normal, and its backward wave is that wave mirrored in the line. It cancels when the dipole there is 1/cos φ stronger (up to φ = 60°). A dipole tilted along each ray would be worse than no correction: it leaves sin²φ / cos φ instead of (1 − cos φ) / (2 cos φ).
+- **What still leaves backwards**, largest amplitude from 2λ behind the line on, at 10 cells per wavelength (`tests/test_solver_one_sided_sources.py`). Diffraction adds waves at an angle θ to the wave of each point, and they cancel only to (1 − cos θ) / (2 cos θ).
+
+  | Source | Backward amplitude |
+  |---|---|
+  | Collimated beam, w₀ = 6λ, Continuous Wave, 0° and 30°, n = 1 and 1.5 | 0.10% of the forward one |
+  | The same, Pulse / Wave Packet: they hold other frequencies too | ≤ 0.22% / ≤ 3.6% |
+  | Collimated beam, w₀ = 3λ / 1λ | 0.2% / 0.9% of A |
+  | Focused beam, w₀ = 4λ, d = 16λ (1/e ray at 14°) | 0.3% of the focus (0.6% of A), 2·10⁻⁵ of the power |
+  | Focused beam, w₀ = 4λ, d = 8λ (1/e ray at 27°), 0° and 30° | 0.7% of the focus (1.8% of A), 8·10⁻⁵ of the power |
+  | Line Source, 20λ long: its two ends emit round waves | 4% of A, 3·10⁻⁴ of the power |
+
+- **One medium.** The dipole is normalized for the medium at the Source's position, like the amplitude. A one-sided Source lying across the surface of a Lens emits some light backwards.
 
 **Time signals** (t measured from when the Source starts, T = one Period):
 
@@ -201,7 +217,7 @@ Project
 │   │     ├── Curved Mirror: pose, R [m], clear_aperture [m], thickness [m], material (reflective)
 │   │     ├── Basic Shape:   pose, rectangle | circle | ellipse | polygon (local vertices), material
 │   │     └── Optical Axis:  pose, [ (gap [m], element), … ]
-│   ├── sources: name, pose, amplitude, shape (+ parameters), time signal (+ parameters), start time
+│   ├── sources: name, pose, amplitude, shape (+ parameters, one_sided), time signal (+ parameters), start time
 │   └── probes:  name, pose, length [m]
 ├── simulation: duration [s], checkpoint_budget [bytes], auto_precompute (bool)
 └── display:    field/intensity colormap, gain, scale mode (fixed | auto),
@@ -225,6 +241,7 @@ File encoding:
 - Loading is strict: unknown keys, missing required keys, wrong types and invalid values are rejected with a message naming the place in the file. Keys with a default may be omitted.
 - **Names** (M2) are optional text, not necessarily unique, and may be empty. They only label an entry in the Project tree. An attached element has its own name.
 - **Linked display settings** (M2): `intensity_gain` and `intensity_scale_mode` are either both `null`, and the Intensity view uses `gain` and `scale_mode`, or both set, and `gain` and `scale_mode` belong to the Field view alone (§6).
+- **`one_sided`** (WP2.5a), in the `shape` of a Line Source or Gaussian Beam: `true` or `false`. Without the key, the Source is two-sided, so older files keep their picture.
 - These keys all have defaults, so `format_version` stays 1 and files from M1 still load.
 
 **A new Project** (File → New, M2):
@@ -266,6 +283,7 @@ Dark theme throughout: the window background, panels, menus, dialogs and control
   - **When a typed value applies:** on Enter, on Tab, and when the user clicks elsewhere, never at a keystroke. Enter also leaves the field, unless something is to be corrected. Save, New, Open, Quit, the Precompute button and the actions on a node first apply what is being typed. Switching to another program doesn't.
   - **Esc** restores the text from before typing, then discards the Draft, then leaves the field. **Undo** takes back typing in the field, then discards the Draft, and only then takes back an edit.
   - **Numbers** may have a decimal comma or point, an exponent, spaces around them, and another unit of the same kind ("550 nm", "20 fs"). They arrive in the Project exactly as typed. Up to 10 digits are shown, and a value that was only looked at keeps all of its digits.
+  - **One-sided** (§3.5) is a toggle of a Line Source and a Gaussian Beam. Its tooltip says what still leaves backwards. Changing a Source's shape makes a new one, which is one-sided.
   - **Infinite values:** a button beside the number, *Flat* for a surface and *Collimated* for a beam, switches it on and off. "∞" can also be typed.
   - No shortcut acts on the selected node or on playback while a text field has the keyboard. The mouse wheel scrolls the panel and never changes a dropdown.
   - Changing the kind of a Material, geometry, Source shape or time signal brings valid starting values for the Scene. Only the Materials that the element allows are offered.
@@ -297,7 +315,7 @@ An item's outline follows the cursor at its real size. Dropping adds and selects
 | Lens presets | clear aperture 0.6 H, thin-lens focal length ±H from f = 1 / ((n − 1)(1/R₁ − 1/R₂)), which puts the numerical aperture near 0.3. Meniscus: R₁ = 0.4 H. Plano Lenses have their curved side toward −x, where the light comes from. The thinnest place (rim or centre) is 2 λ thick |
 | Curved Mirrors | clear aperture 0.6 H, focal length H (radius 2 H), 2 λ thick |
 | Rectangle, circle, ellipse, polygon | rectangle 0.2 × 0.6 H, circle of radius 0.15 H, ellipse with semi-axes 0.1 and 0.2 H, equilateral triangle (a prism) with side 0.5 H |
-| Line Source, Gaussian Beam | length 0.6 H, or waist 0.1 H and collimated |
+| Line Source, Gaussian Beam | length 0.6 H, or waist 0.1 H and collimated. One-sided (§3.5) |
 | Material | N-BK7, or Custom n = 1.5 if the Design Wavelength is outside its valid range. Curved Mirrors are reflective |
 | All Sources | Continuous Wave with the default ramp, amplitude 1, emitting toward +x, starting at t = 0 |
 
@@ -355,7 +373,6 @@ These automated tests must pass before M1 is complete. Scenes are built in code,
 
 Decide these when they become relevant, not before:
 
-- **One-direction Line Sources.** A soft Line Source also emits backwards, toward the setup's rear. A total-field/scattered-field style injection would emit forward only. Decided 2026-12-22: it comes with WP2.5a, as the default for new Line Sources and Gaussian Beams.
 - **Sponge Layer at grazing incidence.** With W = 4λ the reflection is 5% at 70° and 33% at 80° (§3.4). A wider layer helps most: W = 6λ with σ_max = 0.75ω reflects 0.3% at 70° and 21% at 80° (WP1.15), for 50% more padding cells. A PML would remove the problem but is a deliberate omission (ADR 0003). Decided 2026-12-21: keep W = 4λ for now. Revisit if reflections from Edges are visible in practice.
 - **Absorbing Optical Elements.** A sharp jump in σ partly reflects waves. Consider an optional internal ramp if this looks wrong.
 - **Lateral offset (decenter) on an Optical Axis.** Currently not supported. Every attached element sits exactly on the axis.

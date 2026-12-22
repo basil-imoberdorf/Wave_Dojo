@@ -503,6 +503,25 @@ def _edge(name: str, periodic_name: str) -> ChoiceField:
     )
 
 
+def _one_sided(remains: str) -> ToggleField:
+    """The direction of a Line Source or Gaussian Beam (SPEC §3.5).
+
+    Args:
+        remains: what a one-sided Source of this shape still emits backwards.
+    """
+    return ToggleField(
+        name="one_sided",
+        label="One-sided",
+        tooltip=(
+            "On: the wave leaves along the Source's x axis only, to the right at 0° rotation.\n"
+            "Off: the same wave also leaves to the other side.\n"
+            f"{remains}\n"
+            "Keep the Source inside one Material: across a surface, some light leaves backwards.\n"
+            "Waves that come back pass through the Source either way."
+        ),
+    )
+
+
 def _visible_view(name: str, other_name: str, is_field_view: bool, heading: str) -> ToggleField:
     """A Project file may hide both views, and the window then shows the Field view."""
 
@@ -820,7 +839,10 @@ FIELDS: dict[type, tuple[Entry, ...]] = {
         ),
     ),
     PointSource: (),
-    LineSource: (_length("length", "Length", "Length of the emitting line, across the beam"),),
+    LineSource: (
+        _length("length", "Length", "Length of the emitting line, across the beam"),
+        _one_sided("The two ends of the line still send weak round waves backwards."),
+    ),
     GaussianBeam: (
         _length(
             "waist",
@@ -842,6 +864,7 @@ FIELDS: dict[type, tuple[Entry, ...]] = {
                 start=_starting_focus_distance,
             ),
         ),
+        _one_sided("A narrow or strongly focused beam still sends a little light backwards."),
     ),
     ContinuousWave: (
         NumberField(

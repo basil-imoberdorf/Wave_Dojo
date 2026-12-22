@@ -1,6 +1,8 @@
 """Sources: a Pose, an amplitude, a shape and a time signal (SPEC §3.5, §5).
 
-Shapes are defined in the Source's local frame, which emits along local ±x. Time signal
+Shapes are defined in the Source's local frame, which emits along local ±x, or along +x only if
+the shape is one-sided. That is off by default, which is also what a Project file without the key
+means. New Sources from the Builder switch it on (``app/defaults.py``). Time signal
 parameters are stored in seconds like every other quantity. The interface shows them in Periods,
 and ``period`` converts between the two.
 """
@@ -12,6 +14,7 @@ from typing import Self
 from wave_dojo.model.common import (
     SPEED_OF_LIGHT,
     Pose,
+    boolean,
     check_fields,
     instance_of,
     non_negative,
@@ -46,9 +49,10 @@ class LineSource:
     """Emits from a segment along local y, centred on the Source's position, uniform amplitude."""
 
     length: float  # [m]
+    one_sided: bool = False  # emits along local +x only, instead of ±x
 
     def __post_init__(self) -> None:
-        check_fields(self, {"length": positive})
+        check_fields(self, {"length": positive, "one_sided": boolean})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -61,9 +65,13 @@ class GaussianBeam:
 
     waist: float  # [m] w₀
     focus_distance: float = math.inf  # [m]
+    one_sided: bool = False  # emits along local +x only, instead of ±x
 
     def __post_init__(self) -> None:
-        check_fields(self, {"waist": positive, "focus_distance": positive_or_infinite})
+        check_fields(
+            self,
+            {"waist": positive, "focus_distance": positive_or_infinite, "one_sided": boolean},
+        )
 
     @property
     def length(self) -> float:

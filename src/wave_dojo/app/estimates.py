@@ -35,6 +35,7 @@ from wave_dojo.raster import GridLayout, grid_layout
 from wave_dojo.raster.layout import BYTES_PER_FLOAT32, GPU_FIELDS_PER_CELL
 from wave_dojo.solver import stable_time_step
 from wave_dojo.solver.active_region import CellBox, SourceCells, advanced_box
+from wave_dojo.solver.sources import DIPOLE_REACH
 
 DEFAULT_CHECKPOINT_BUDGET_SHARE = 0.25  # [-] share of system RAM (SPEC §4.1)
 SEEK_TIME_LIMIT = 0.5  # [s] longest acceptable seek (SPEC §4.1, §8)
@@ -147,7 +148,10 @@ def gpu_memory_estimate(layout: GridLayout) -> int:
 def _source_cells(source: Source, layout: GridLayout, time_step: float) -> SourceCells | None:
     """Where and when a Source starts to write, from its geometry alone: at most two cells more
     each way than the cells the solver rasterizes. None if it lies outside the visible Scene."""
-    half_length = 0.0 if isinstance(source.shape, PointSource) else source.shape.length / 2.0  # [m]
+    is_point = isinstance(source.shape, PointSource)
+    half_length = 0.0 if is_point else source.shape.length / 2.0  # [m]
+    # cells beyond those the line passes through: the bilinear spread, and the dipole
+    spread = 1 if is_point or not source.shape.one_sided else 1 + DIPOLE_REACH  # [-]
     pose = source.pose
     bounds = []
     padded_x, padded_y = layout.padded_shape
@@ -162,13 +166,13 @@ def _source_cells(source: Source, layout: GridLayout, time_step: float) -> Sourc
         ),
     ):
         reach = half_length * abs(direction)  # [m] the line runs along the Source's local y
-        start = math.floor((centre - reach) / layout.cell_size) - 1  # [-] visible cells
-        stop = math.floor((centre + reach) / layout.cell_size) + 2  # [-] bilinear spread: ±1
+        start = math.floor((centre - reach) / layout.cell_size) - spread  # [-] visible cells
+        stop = math.floor((centre + reach) / layout.cell_size) + 1 + spread  # [-]
         if stop <= 0 or start >= visible_cells:
             return None
-        # a point at the visible Scene's edge spreads one cell into the Sponge Layer
-        start = max(start, -1) + sponge_cells
-        stop = min(stop, visible_cells + 1) + sponge_cells
+        # a point at the visible Scene's edge spreads into the Sponge Layer
+        start = max(start, -spread) + sponge_cells
+        stop = min(stop, visible_cells + spread) + sponge_cells
         bounds += [max(start, 0), min(stop, padded_cells)]
     first_step = max(0, math.ceil(source.start_time / time_step) - 1)  # [-] as the solver does
     return SourceCells(CellBox(*bounds), first_step)

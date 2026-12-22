@@ -166,6 +166,8 @@ def test_sources_start_as_a_continuous_wave_toward_plus_x(item):
     assert source.amplitude == 1.0
     assert source.start_time == 0.0
     assert source.time_signal == ContinuousWave.with_default_ramp(WAVELENGTH)
+    if item is not BuilderItem.POINT_SOURCE:
+        assert source.shape.one_sided  # unlike the default of the model and of a file (SPEC §5)
 
 
 def test_glass_falls_back_to_a_custom_index_outside_its_range():

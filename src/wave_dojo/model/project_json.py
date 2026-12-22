@@ -148,12 +148,13 @@ def _source_shape_to_dict(shape) -> dict:
         case PointSource():
             return {"type": "point"}
         case LineSource():
-            return {"type": "line", "length": shape.length}
+            return {"type": "line", "length": shape.length, "one_sided": shape.one_sided}
         case GaussianBeam():
             return {
                 "type": "gaussian_beam",
                 "waist": shape.waist,
                 "focus_distance": _length_or_null(shape.focus_distance),
+                "one_sided": shape.one_sided,
             }
     raise TypeError(f"not a Source shape: {shape!r}")
 
@@ -573,12 +574,18 @@ _OPTICAL_ELEMENT_READERS = {**_ATTACHABLE_ELEMENT_READERS, "optical_axis": _read
 
 _SOURCE_SHAPE_READERS = {
     "point": lambda reader: PointSource(),
-    "line": lambda reader: _build(reader.path, LineSource, length=reader.number("length")),
+    "line": lambda reader: _build(
+        reader.path,
+        LineSource,
+        length=reader.number("length"),
+        one_sided=reader.boolean("one_sided", False),
+    ),
     "gaussian_beam": lambda reader: _build(
         reader.path,
         GaussianBeam,
         waist=reader.number("waist"),
         focus_distance=reader.number_or_infinity("focus_distance", math.inf),
+        one_sided=reader.boolean("one_sided", False),
     ),
 }
 
