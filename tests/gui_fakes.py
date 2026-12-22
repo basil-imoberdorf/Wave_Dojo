@@ -9,6 +9,7 @@ import numpy as np
 
 from wave_dojo.app import Frame, PrecomputeResult, estimate_precompute
 from wave_dojo.gui.dialogs import RecoveryChoice, SaveChoice
+from wave_dojo.solver.rendering import AutomaticRange, RenderedImage
 
 
 class FakeClock:
@@ -22,8 +23,9 @@ class FakeClock:
 
 
 class FakeWorker:
-    """Has the methods of SimulationWorker that the window uses. Frames are black and ready at
-    once. A Precompute finishes when the test calls ``finish``."""
+    """Has the methods of SimulationWorker that the window uses. Frames are white and ready at
+    once. With the auto scale, their largest value is that of ``largest_value``. A Precompute
+    finishes when the test calls ``finish``."""
 
     def __init__(self) -> None:
         self.jobs: list[SimpleNamespace] = []  # one per started Precompute
@@ -60,12 +62,23 @@ class FakeWorker:
         job.future.set_result(result)
         return result
 
+    @staticmethod
+    def largest_value(step_number: int) -> float:
+        """The largest |u| [u] or I [u²] in a Frame of this step."""
+        return 0.01 * step_number
+
     def submit(self, function, request) -> Future:
         self.frame_steps.append(request.step_number)
-        images = tuple(
-            np.full((view.output_size[1], view.output_size[0], 4), 255, dtype=np.uint8)
-            for view in request.views
-        )
+
+        def render(view) -> RenderedImage:
+            value_range = view.value_range
+            if isinstance(value_range, AutomaticRange):
+                largest = self.largest_value(request.step_number)
+                value_range = value_range.range_up_to(largest / value_range.divisor)
+            pixels = np.full((view.output_size[1], view.output_size[0], 4), 255, dtype=np.uint8)
+            return RenderedImage(pixels, value_range)
+
+        images = tuple(render(view) for view in request.views)
         future: Future = Future()
         future.set_result(Frame(request=request, images=images, compute_time=0.0))
         return future

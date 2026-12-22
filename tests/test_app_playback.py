@@ -1,28 +1,21 @@
-"""Playback clock, fixed colour scale, colormaps and Frame coalescing (SPEC §4.1, §6, WP1.10).
+"""Playback clock and Frame coalescing (SPEC §4.1, WP1.10).
 
 Pure Python: no GPU and no Qt.
 """
 
 import math
-from dataclasses import replace
 from pathlib import Path
 
-import numpy as np
 import pytest
 
 from wave_dojo.app import (
-    TABLE_SIZE,
     FramePipeline,
     FrameRequest,
     PlaybackClock,
     ViewRequest,
-    available_colormaps,
-    colormap_table,
-    fixed_value_range,
     steps_per_period,
 )
-from wave_dojo.app.colormaps import MAGMA_ANCHORS, expand_anchors
-from wave_dojo.model import FieldColormap, IntensityColormap
+from wave_dojo.model import FieldColormap
 from wave_dojo.model.project_json import load_project
 from wave_dojo.solver import Quantity
 from wave_dojo.solver.scheme import COURANT_NUMBER
@@ -118,53 +111,6 @@ def test_steps_per_period_follows_from_the_cells_per_wavelength():
     project = load_project(EXAMPLES / "plano_convex_lens.json")  # 10 cells per wavelength
     # one Period is λ / c₀ = 10 dx / c₀, one step COURANT_NUMBER · dx / c₀
     assert steps_per_period(project) == pytest.approx(10 / COURANT_NUMBER)
-
-
-# ============================================
-# FIXED SCALE
-# ============================================
-
-
-def test_the_fixed_scale_spans_the_largest_source_amplitude_divided_by_the_gain():
-    project = load_project(EXAMPLES / "double_slit.json")
-    amplitude = max(abs(source.amplitude) for source in project.scene.sources)
-    gain = project.display.gain
-    assert gain == 4.0  # the example sets it, and the viewer must honour it
-    assert fixed_value_range(project, Quantity.FIELD, gain) == (-amplitude / 4, amplitude / 4)
-    assert fixed_value_range(project, Quantity.INTENSITY, gain) == (0.0, amplitude**2 / 4)
-    without_sources = replace(project, scene=replace(project.scene, sources=()))
-    assert fixed_value_range(without_sources, Quantity.FIELD, 1.0) == (-1.0, 1.0)
-    with pytest.raises(ValueError):
-        fixed_value_range(project, Quantity.FIELD, 0.0)
-
-
-# ============================================
-# COLORMAPS
-# ============================================
-
-
-def test_wildfire_shows_zero_as_black_at_the_centre_entry():
-    table = colormap_table(FieldColormap.WILDFIRE)
-    assert table.shape == (TABLE_SIZE, 4) and table.dtype == np.uint8
-    assert np.array_equal(table[TABLE_SIZE // 2], [0, 0, 0, 255])
-    assert np.all(table[:, 3] == 255)
-    assert not table.flags.writeable
-
-
-def test_magma_reproduces_the_matplotlib_table():
-    table = colormap_table(IntensityColormap.MAGMA)
-    # first and last entries of matplotlib's 256-entry magma
-    assert np.array_equal(table[0, :3], [0, 0, 4])
-    assert np.array_equal(table[-1, :3], [252, 253, 191])
-    brightness = table[:, :3].astype(float) @ [0.2126, 0.7152, 0.0722]
-    assert np.all(np.diff(brightness) >= -0.5)  # rises evenly, never visibly falls
-    assert np.array_equal(expand_anchors(MAGMA_ANCHORS, TABLE_SIZE), table)
-
-
-def test_colormaps_of_later_milestones_say_so():
-    assert set(available_colormaps()) == {FieldColormap.WILDFIRE, IntensityColormap.MAGMA}
-    with pytest.raises(NotImplementedError, match="M2"):
-        colormap_table(IntensityColormap.JET)
 
 
 # ============================================

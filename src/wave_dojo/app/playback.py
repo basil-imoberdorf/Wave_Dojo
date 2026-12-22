@@ -1,4 +1,4 @@
-"""Playback: the clock, the fixed colour scale and the Frames the views show (SPEC §4.1, §6).
+"""Playback: the clock and the Frames the views show (SPEC §4.1).
 
 Pure Python, no Qt and no Taichi, so it can be tested on its own. The GUI owns a
 ``PlaybackClock`` and a ``FramePipeline`` on its own thread. The pipeline hands ``FrameRequest``s
@@ -22,13 +22,11 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
-import numpy as np
-
 from wave_dojo.app.colormaps import Colormap, colormap_table
 from wave_dojo.model import Project
 from wave_dojo.model.sources import period
 from wave_dojo.solver import Quantity
-from wave_dojo.solver.rendering import ViewRectangle
+from wave_dojo.solver.rendering import RenderedImage, ValueRange, ViewRectangle
 from wave_dojo.solver.scheme import stable_time_step
 
 TARGET_FRAME_RATE = 60.0  # [Frames/s] (SPEC §4.1)
@@ -36,7 +34,7 @@ FRAME_INTERVAL = 1.0 / TARGET_FRAME_RATE  # [s]
 
 
 # ============================================
-# TIME AND SCALE
+# TIME
 # ============================================
 
 
@@ -44,23 +42,6 @@ def steps_per_period(project: Project) -> float:
     """Time steps [-] in one Period of the Design Wavelength, T / Δt."""
     scene = project.scene
     return period(scene.design_wavelength) / stable_time_step(scene.cell_size)
-
-
-def maximum_source_amplitude(project: Project) -> float:
-    """A_max [u], the largest |amplitude| of the Scene's Sources; 1 without Sources."""
-    amplitudes = [abs(source.amplitude) for source in project.scene.sources]
-    return max(amplitudes, default=1.0)
-
-
-def fixed_value_range(project: Project, quantity: Quantity, gain: float) -> tuple[float, float]:
-    """The fixed colour scale (SPEC §6): ±A_max / Gain [u] for the Field view and
-    [0, A_max² / Gain] [u²] for the Intensity view."""
-    if not (math.isfinite(gain) and gain > 0):
-        raise ValueError(f"gain must be a positive number, got {gain!r}")
-    amplitude = maximum_source_amplitude(project)  # [u]
-    if Quantity(quantity) is Quantity.FIELD:
-        return (-amplitude / gain, amplitude / gain)
-    return (0.0, amplitude * amplitude / gain)
 
 
 class PlaybackClock:
@@ -174,7 +155,9 @@ class ViewRequest:
     view: ViewRectangle  # [m] (x_min, y_min, x_max, y_max) in Scene coordinates
     output_size: tuple[int, int]  # [px] (width, height)
     colormap: Colormap
-    value_range: tuple[float, float]  # [u] or [u²]
+    value_range: ValueRange  # [u] or [u²]
+    # [u] or [u²] A_max or A_max² of the Scene, in which the colour bar gives the range
+    scale_unit: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -187,11 +170,11 @@ class FrameRequest:
 
 @dataclass(frozen=True, eq=False)
 class Frame:
-    """A computed Frame: one RGBA image per view, (height, width, 4) uint8, row 0 at the bottom
+    """A computed Frame: per view its image with the value range it was coloured with
     (``Solver.render``)."""
 
     request: FrameRequest
-    images: tuple[np.ndarray, ...]
+    images: tuple[RenderedImage, ...]
     compute_time: float  # [s] seek and render on the worker
 
 

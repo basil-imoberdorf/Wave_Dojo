@@ -689,10 +689,10 @@ def test_a_failed_precompute_is_reported(make_window, application):
     assert worker.closed
 
 
-def test_speed_and_gain_go_to_the_display_settings_unrounded(make_window, application):
+def test_the_speed_goes_to_the_display_settings_unrounded(make_window, application):
     worker = FakeWorker()
     window = make_window(OTHER_EXAMPLE, worker)
-    display = replace(window.document.project.display, playback_speed=3.3333, gain=1.05)
+    display = replace(window.document.project.display, playback_speed=3.3333)
     window.document.set_display(display)
     assert window.document.project.display == display  # showing it has not rounded it
     window.start()
@@ -700,9 +700,7 @@ def test_speed_and_gain_go_to_the_display_settings_unrounded(make_window, applic
     settle(application)
     assert window.player.clock.speed == 3.3333
     window.transport.speed_box.setValue(8.0)
-    window.transport.gain_slider.setValue(20)
-    changed = window.document.project.display
-    assert (changed.playback_speed, changed.gain) == (8.0, pytest.approx(10.0))
+    assert window.document.project.display.playback_speed == 8.0
     assert window.player.clock.speed == 8.0
     assert not window.document.has_unsaved_changes
 

@@ -22,7 +22,13 @@ import numpy as np
 
 from wave_dojo.model import Source
 from wave_dojo.raster import RasterizedScene
-from wave_dojo.solver.rendering import RenderGeometry, ViewRectangle, render_geometry
+from wave_dojo.solver.rendering import (
+    RenderedImage,
+    RenderGeometry,
+    ValueRange,
+    ViewRectangle,
+    render_geometry,
+)
 from wave_dojo.solver.scheme import (
     COURANT_SQUARED,
     INTENSITY_UPDATE_INTERVAL,
@@ -344,8 +350,8 @@ class Solver(ABC):
         output_size: tuple[int, int],
         quantity: Quantity,
         colormap: np.ndarray,
-        value_range: tuple[float, float],
-    ) -> np.ndarray:
+        value_range: ValueRange,
+    ) -> RenderedImage:
         """An RGBA image of u or I over a rectangle of the Scene (SPEC §4), computed where the
         field lives so that only the screen-sized image crosses to the host.
 
@@ -354,10 +360,12 @@ class Solver(ABC):
             output_size: (width, height) [px].
             quantity: u [u] or I [u²].
             colormap: (N, 4) uint8 RGBA table, entry 0 for low and entry N − 1 for high.
-            value_range: (low, high) in the quantity's unit; values beyond are clamped.
+            value_range: (low, high) in the quantity's unit; values beyond are clamped. An
+                ``AutomaticRange`` takes it from the largest value in the image instead.
 
-        Returns: (height, width, 4) uint8, row 0 at the bottom of the view. Pixels outside the
-        visible Scene are transparent. The algorithm is in ``rendering.py``.
+        Returns: the (height, width, 4) uint8 pixels, row 0 at the bottom of the view, and the
+        range they were coloured with. Pixels outside the visible Scene are transparent. The
+        algorithm is in ``rendering.py``.
         """
 
     def render_geometry(self, view: ViewRectangle, output_size: tuple[int, int]) -> RenderGeometry:

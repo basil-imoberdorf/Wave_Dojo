@@ -11,6 +11,8 @@ import pytest
 from wave_dojo.solver import Medium, Quantity, SolverState
 from wave_dojo.solver.rendering import (
     MAXIMUM_SAMPLES_PER_PIXEL,
+    AutomaticRange,
+    RenderedImage,
     pack_colormap,
     render_geometry,
     render_reference,
@@ -31,8 +33,9 @@ def index_table(size: int = TABLE_SIZE) -> np.ndarray:
     return table
 
 
-def decode(image: np.ndarray) -> np.ndarray:
+def decode(rendered: RenderedImage) -> np.ndarray:
     """Table index per pixel [-], −1 where transparent."""
+    image = rendered.pixels
     index = image[..., 0].astype(np.int64) + 256 * image[..., 1].astype(np.int64)
     return np.where(image[..., 3] == 0, -1, index)
 
@@ -87,10 +90,13 @@ def test_a_uniform_field_maps_to_the_table_entry_of_its_value(make_solver):
     medium = open_medium((64, 48))
     for value, expected in ((0.0, 128), (-1.0, 0), (1.0, 256), (0.5, 192), (5.0, 256)):
         solver = make_solver(medium, np.full(medium.shape, value, dtype=np.float32))
-        image = solver.render(whole_view(medium), (40, 30), Quantity.FIELD, index_table(), (-1, 1))
-        assert image.shape == (30, 40, 4)
-        assert image.dtype == np.uint8
-        assert np.all(decode(image) == expected), value
+        rendered = solver.render(
+            whole_view(medium), (40, 30), Quantity.FIELD, index_table(), (-1, 1)
+        )
+        assert rendered.pixels.shape == (30, 40, 4)
+        assert rendered.pixels.dtype == np.uint8
+        assert rendered.value_range == (-1.0, 1.0)
+        assert np.all(decode(rendered) == expected), value
 
 
 def test_row_zero_is_the_bottom_and_column_zero_the_left_of_the_view(make_solver):
@@ -161,29 +167,25 @@ def test_the_intensity_view_reads_the_intensity(make_solver):
     assert np.all(index == 64)
 
 
-@pytest.mark.parametrize(
-    ("view_cells", "output_size"),
-    [
-        ((0, 0, 200, 150), (200, 150)),  # one cell per pixel
-        ((0, 0, 200, 150), (77, 61)),  # zoomed out, 2.6 cells per pixel → 3 × 3 samples
-        ((0, 0, 200, 150), (40, 30)),  # 5 cells per pixel → capped at 4 × 4
-        ((31.3, 17.9, 52.1, 33.3), (301, 223)),  # zoomed in on a corner of a cell
-        ((-25, -10, 230, 170), (190, 133)),  # beyond the visible Scene on every side
-    ],
-)
-def test_the_gpu_matches_the_numpy_reference(make_solver, view_cells, output_size):
-    medium = open_medium((220, 170), sponge_cells=10)
+VIEWS_AND_SIZES = [
+    ((0, 0, 200, 150), (200, 150)),  # one cell per pixel
+    ((0, 0, 200, 150), (77, 61)),  # zoomed out, 2.6 cells per pixel → 3 × 3 samples
+    ((0, 0, 200, 150), (40, 30)),  # 5 cells per pixel → capped at 4 × 4
+    ((31.3, 17.9, 52.1, 33.3), (301, 223)),  # zoomed in on a corner of a cell
+    ((-25, -10, 230, 170), (190, 133)),  # beyond the visible Scene on every side
+]
+
+
+def noisy_wave(medium: Medium) -> np.ndarray:
+    """A plane wave with noise, |u| up to about 2, as float32 [ix, iy]."""
     rng = np.random.default_rng(7)
-    ix, iy = np.meshgrid(np.arange(220), np.arange(170), indexing="ij")
-    field = (
+    ix, iy = np.meshgrid(*(np.arange(cells) for cells in medium.shape), indexing="ij")
+    return (
         np.sin(2 * np.pi * (ix / 13.7 + iy / 29.1)) + 0.3 * rng.standard_normal(medium.shape)
     ).astype(np.float32)
-    solver = make_solver(medium, field)
-    view = tuple(value * CELL_SIZE for value in view_cells)
-    image = solver.render(view, output_size, Quantity.FIELD, index_table(), (-1.2, 1.2))
-    reference = render_reference(
-        field, solver.render_geometry(view, output_size), index_table(), (-1.2, 1.2)
-    )
+
+
+def assert_same_image(image: RenderedImage, reference: RenderedImage) -> None:
     gpu_index, reference_index = decode(image), decode(reference)
     assert np.array_equal(gpu_index == -1, reference_index == -1)  # same transparent pixels
     difference = np.abs(gpu_index - reference_index)
@@ -191,6 +193,132 @@ def test_the_gpu_matches_the_numpy_reference(make_solver, view_cells, output_siz
     # between two table entries, never further
     assert difference.max() <= 1
     assert np.count_nonzero(difference) <= 0.001 * difference.size
+
+
+@pytest.mark.parametrize(("view_cells", "output_size"), VIEWS_AND_SIZES)
+def test_the_gpu_matches_the_numpy_reference(make_solver, view_cells, output_size):
+    medium = open_medium((220, 170), sponge_cells=10)
+    field = noisy_wave(medium)
+    solver = make_solver(medium, field)
+    view = tuple(value * CELL_SIZE for value in view_cells)
+    image = solver.render(view, output_size, Quantity.FIELD, index_table(), (-1.2, 1.2))
+    geometry = solver.render_geometry(view, output_size)
+    assert_same_image(image, render_reference(field, geometry, index_table(), (-1.2, 1.2)))
+
+
+# ============================================
+# THE AUTOMATIC RANGE (WP2.3)
+# ============================================
+
+FIELD_FALLBACK = (-2.0, 2.0)  # [u]
+INTENSITY_FALLBACK = (0.0, 4.0)  # [u²]
+
+
+@pytest.fixture(scope="module")
+def wave_and_solver(make_solver):
+    """A noisy wave [u] with a far larger value in the Sponge Layer, loaded with its square as
+    the Intensity."""
+    medium = open_medium((220, 170), sponge_cells=10)
+    field = noisy_wave(medium)
+    field[3, 3] = 50.0  # [u] no view may show it
+    return field, make_solver(medium, field, field**2)
+
+
+@pytest.mark.parametrize("divisor", [1.0, 3.7])
+@pytest.mark.parametrize("quantity", list(Quantity))
+@pytest.mark.parametrize(("view_cells", "output_size"), VIEWS_AND_SIZES)
+def test_the_automatic_range_of_the_gpu_is_that_of_the_reference(
+    wave_and_solver, view_cells, output_size, quantity, divisor
+):
+    field, solver = wave_and_solver
+    view = tuple(value * CELL_SIZE for value in view_cells)
+    values, fallback = (
+        (field, FIELD_FALLBACK) if quantity is Quantity.FIELD else (field**2, INTENSITY_FALLBACK)
+    )
+    automatic = AutomaticRange(fallback=fallback, divisor=divisor)
+    image = solver.render(view, output_size, quantity, index_table(), automatic)
+    geometry = solver.render_geometry(view, output_size)
+    reference = render_reference(values, geometry, index_table(), automatic)
+    # A position near cell 200 is rounded to 1.5e-5 cells in float32, and in this noise the value
+    # changes by its own size from cell to cell.
+    assert image.value_range == pytest.approx(reference.value_range, rel=1.5e-5)
+    assert_same_image(image, reference)
+    low, high = image.value_range
+    assert low == (-high if quantity is Quantity.FIELD else 0.0)
+    assert 0.0 < high < 10.0 / divisor  # not the 50 (or 2,500) of the Sponge Layer
+    # at Gain 1 exactly the brightest pixels reach the end of the colormap
+    index = decode(image)
+    shown = index[index >= 0]
+    extreme = max(shown.max() - 128, 128 - shown.min()) + 128 if low < 0 else shown.max()
+    assert extreme == 256
+    if divisor > 1.0:
+        assert np.count_nonzero(shown == 256) > 1  # the Gain drives more of them there
+
+
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_the_brightest_pixel_maps_to_the_end_of_the_colormap(make_solver, sign):
+    medium = open_medium((64, 64))
+    field = np.zeros(medium.shape, dtype=np.float32)
+    field[10:12, 20:22] = sign * 0.03  # [u]
+    field[40:42, 20:22] = -sign * 0.015  # [u]
+    intensity = field**2  # [u²]
+    solver = make_solver(medium, field, intensity)
+    arguments = (whole_view(medium), (64, 64))
+    image = solver.render(
+        *arguments, Quantity.FIELD, index_table(), AutomaticRange(fallback=FIELD_FALLBACK)
+    )
+    assert image.value_range == pytest.approx((-0.03, 0.03), rel=1e-6)
+    index = decode(image)  # [row, column] = [iy, ix]
+    assert index[20, 10] == (256 if sign > 0 else 0)
+    assert index[20, 40] == (64 if sign > 0 else 192)
+    assert index[50, 50] == 128  # u = 0 stays at the centre
+    image = solver.render(
+        *arguments, Quantity.INTENSITY, index_table(), AutomaticRange(fallback=INTENSITY_FALLBACK)
+    )
+    assert image.value_range == pytest.approx((0.0, 0.0009), rel=1e-6)
+    index = decode(image)
+    assert (index[20, 10], index[20, 40], index[50, 50]) == (256, 64, 0)
+
+
+@pytest.mark.parametrize("value", [0.0, 1e-42])  # [u] at rest, and a denormal number
+def test_an_image_without_waves_falls_back_to_the_fixed_scale(make_solver, value):
+    medium = open_medium((40, 40), sponge_cells=10)
+    field = np.full(medium.shape, value, dtype=np.float32)
+    field[0, 0] = 1.0  # hidden in the Sponge Layer
+    solver = make_solver(medium, field)
+    for quantity, fallback, expected in (
+        (Quantity.FIELD, FIELD_FALLBACK, 128),
+        (Quantity.INTENSITY, INTENSITY_FALLBACK, 0),
+    ):
+        automatic = AutomaticRange(fallback=fallback, divisor=5.0)
+        image = solver.render(whole_view(medium), (20, 20), quantity, index_table(), automatic)
+        assert image.value_range == fallback
+        assert np.all(decode(image) == expected)
+    reference = render_reference(
+        field,
+        solver.render_geometry(whole_view(medium), (20, 20)),
+        index_table(),
+        AutomaticRange(fallback=FIELD_FALLBACK, divisor=5.0),
+    )
+    assert reference.value_range == FIELD_FALLBACK and np.all(decode(reference) == 128)
+
+
+def test_a_view_beside_the_scene_falls_back_to_the_fixed_scale(make_solver):
+    medium = open_medium((16, 16))
+    solver = make_solver(medium, np.ones(medium.shape, dtype=np.float32))
+    beside = (20e-6, 0.0, 30e-6, 10e-6)  # [m]
+    automatic = AutomaticRange(fallback=FIELD_FALLBACK)
+    image = solver.render(beside, (8, 8), Quantity.FIELD, index_table(), automatic)
+    assert image.value_range == FIELD_FALLBACK and np.all(decode(image) == -1)
+
+
+@pytest.mark.parametrize(
+    ("fallback", "divisor"),
+    [((-1.0, 2.0), 1.0), ((0.5, 1.0), 1.0), ((0.0, 0.0), 1.0), ((-1.0, 1.0), 0.0)],
+)
+def test_an_impossible_automatic_range_is_rejected(fallback, divisor):
+    with pytest.raises(ValueError):
+        AutomaticRange(fallback=fallback, divisor=divisor)
 
 
 def test_colormap_packing_reads_rgba_byte_by_byte():

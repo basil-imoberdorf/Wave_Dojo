@@ -101,7 +101,7 @@
   "display": {
     "field_colormap": "wildfire",
     "intensity_colormap": "magma",
-    "gain": 4.0,
+    "gain": 3.0,
     "scale_mode": "fixed",
     "playback_speed": 5.0,
     "field_view_visible": true,

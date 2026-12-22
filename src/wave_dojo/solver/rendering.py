@@ -1,9 +1,9 @@
 """Rendering a Frame: crop, resample, scale and colormap one grid field (SPEC §4, WP1.10).
 
-``Solver.render`` turns u or I into an RGBA image of the screen view's size. This module holds
-what every implementation shares, in NumPy only: the checks of its arguments, the mapping from
-image pixels to grid coordinates (``RenderGeometry``), and ``render_reference``, the NumPy
-reference that the tests compare the GPU kernel with.
+``Solver.render`` turns u or I into an RGBA image of the screen view's size, a ``RenderedImage``.
+This module holds what every implementation shares, in NumPy only: the checks of its arguments,
+the mapping from image pixels to grid coordinates (``RenderGeometry``), the ``AutomaticRange``,
+and ``render_reference``, the NumPy reference that the tests compare the GPU kernel with.
 
 The algorithm, per pixel:
 
@@ -18,6 +18,10 @@ The algorithm, per pixel:
 4. The value is scaled linearly from value_range = (low, high) to [0, 1], clamped, and rounded
    to the nearest entry of the colormap table.
 
+With an ``AutomaticRange`` the range follows from the pixel values of step 3 (WP2.3), and is
+returned with the image. The maximum is taken over the image's own pixels, not over the cells: it
+is what the view shows, after averaging, so the brightest pixel gets the end of the colormap.
+
 Image layout: ``(height, width, 4)`` uint8 RGBA, **row 0 at the bottom of the view** (the
 smallest y), like the Scene's y axis and pyqtgraph's view boxes. Flip it (``np.flipud``) for a
 conventional top-down image file.
@@ -30,6 +34,7 @@ import numpy as np
 
 MAXIMUM_SAMPLES_PER_PIXEL = 4  # [-] per axis, so at most 16 samples per pixel
 MAXIMUM_OUTPUT_SIZE = 16_384  # [px] per axis
+SMALLEST_AUTOMATIC_RANGE = float(np.finfo(np.float32).tiny)  # [u] or [u²] 1.2e-38
 _CELLS_PER_PIXEL_TOLERANCE = 1e-6  # [-] 2.0000001 cells per pixel still counts as 2
 
 type ViewRectangle = tuple[float, float, float, float]  # [m] (x_min, y_min, x_max, y_max)
@@ -134,6 +139,49 @@ def check_value_range(value_range: tuple[float, float]) -> tuple[float, float]:
     return low, high
 
 
+@dataclass(frozen=True, kw_only=True)
+class AutomaticRange:
+    """A value range taken from the image itself, for the auto scale (SPEC §6).
+
+    With m the largest |value| [u] or [u²] among the image's pixels, the range is
+    (−m / divisor, m / divisor) or (0, m / divisor). It has the form of the ``fallback``, which
+    is also the range used where the image is 0 everywhere, or so close to it that m / divisor
+    is below the smallest normal float32 number.
+    """
+
+    fallback: tuple[float, float]  # [u] or [u²] (−high, high) or (0, high)
+    divisor: float = 1.0  # [-]
+
+    def __post_init__(self) -> None:
+        low, high = check_value_range(self.fallback)
+        if low not in (0.0, -high):
+            raise ValueError(f"fallback must be (0, high) or (-high, high), got {self.fallback}")
+        if not (math.isfinite(self.divisor) and self.divisor > 0):
+            raise ValueError(f"divisor must be a positive number, got {self.divisor!r}")
+
+    @property
+    def symmetric(self) -> bool:
+        """Whether the range spans both signs."""
+        return self.fallback[0] < 0.0
+
+    def range_up_to(self, high: float) -> tuple[float, float]:
+        """The range whose high end is m / divisor. 0 stands for an image without any value."""
+        if high == 0.0:
+            return self.fallback
+        return (-high if self.symmetric else 0.0, high)
+
+
+type ValueRange = tuple[float, float] | AutomaticRange  # [u] or [u²]
+
+
+@dataclass(frozen=True, eq=False)
+class RenderedImage:
+    """What ``Solver.render`` returns."""
+
+    pixels: np.ndarray  # (height, width, 4) uint8 RGBA, row 0 at the bottom of the view
+    value_range: tuple[float, float]  # [u] or [u²] the values at the two ends of the colormap
+
+
 def check_colormap(colormap: np.ndarray) -> np.ndarray:
     """The colormap as a (N, 4) uint8 RGBA table with N ≥ 2."""
     table = np.asarray(colormap)
@@ -155,20 +203,18 @@ def render_reference(
     values: np.ndarray,
     geometry: RenderGeometry,
     colormap: np.ndarray,
-    value_range: tuple[float, float],
-) -> np.ndarray:
+    value_range: ValueRange,
+) -> RenderedImage:
     """The NumPy reference of ``Solver.render``, in float32 like the GPU (see module docstring).
 
     Args:
         values: the grid field [u] or [u²], indexed [ix, iy].
         geometry: from ``render_geometry`` for this grid.
         colormap: (N, 4) uint8 RGBA table.
-        value_range: (low, high), mapped to the first and last table entry.
-
-    Returns: (height, width, 4) uint8, row 0 at the bottom.
+        value_range: (low, high), mapped to the first and last table entry, or an
+            AutomaticRange.
     """
     table = check_colormap(colormap)
-    low, high = check_value_range(value_range)
     values = np.asarray(values, dtype=np.float32)
     g = geometry
     samples = g.samples_per_pixel
@@ -206,10 +252,17 @@ def render_reference(
         (f32(1.0) - wy) * values[ix_, iy_] + wy * values[ix_, next_iy_]
     ) + wx * ((f32(1.0) - wy) * values[next_ix_, iy_] + wy * values[next_ix_, next_iy_])
     mean = interpolated.sum(axis=(1, 3), dtype=f32) / f32(samples * samples)  # [height, width]
+    if isinstance(value_range, AutomaticRange):
+        largest = np.max(np.abs(mean), where=inside, initial=f32(0.0))
+        automatic_high = largest / f32(value_range.divisor)
+        if automatic_high < SMALLEST_AUTOMATIC_RANGE:
+            automatic_high = f32(0.0)
+        value_range = value_range.range_up_to(float(automatic_high))
+    low, high = check_value_range(value_range)
     scaled = np.clip((mean - f32(low)) * f32(1.0 / (high - low)), f32(0.0), f32(1.0))
     index = np.clip(
         (scaled * f32(table.shape[0] - 1) + f32(0.5)).astype(np.int64), 0, table.shape[0] - 1
     )
     image = table[index]
     image[~inside] = 0
-    return image
+    return RenderedImage(image, (low, high))

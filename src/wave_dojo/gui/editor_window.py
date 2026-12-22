@@ -4,7 +4,8 @@
 
 - ``Document`` and ``ProjectFiles`` (``wave_dojo.app``): the open Project, its history and files,
 - ``FileMenu`` with its ``Dialogs``,
-- ``LinkedViews``: the Field view and Intensity view, showing the Project,
+- ``LinkedViews``: the Field view and Intensity view, showing the Project, each below a
+  ``ViewHeader`` with its display controls,
 - ``PrecomputeRunner``: Precomputes on the worker thread,
 - ``Player``: playback and the Frame loop,
 - ``TransportBar``: the row of controls below the views.
@@ -20,11 +21,12 @@ on the ``SimulationWorker`` thread.
 settings. Which views are visible belongs to the Project's Display settings.
 """
 
+from collections.abc import Callable
 from concurrent.futures import Future
 from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, Qt
+from PySide6.QtCore import QByteArray, Qt, SignalInstance
 from PySide6.QtGui import QAction, QCloseEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QDockWidget,
@@ -48,14 +50,19 @@ from wave_dojo.app import (
     new_project,
     render_frame,
     steps_per_period,
+    with_colormap,
+    with_gain,
+    with_linked_views,
+    with_scale_mode,
 )
 from wave_dojo.gui.dialogs import Dialogs
 from wave_dojo.gui.file_menu import FileMenu
 from wave_dojo.gui.player import Player
 from wave_dojo.gui.precompute_runner import PrecomputeRunner
 from wave_dojo.gui.transport import TransportBar
+from wave_dojo.gui.view_header import ViewHeader
 from wave_dojo.gui.views import LinkedViews
-from wave_dojo.model import Project
+from wave_dojo.model import DisplaySettings, Project
 from wave_dojo.solver import Quantity
 
 LEFT_PANEL_WIDTH = 400  # [px] default width of the Project tree and the Properties panel
@@ -224,9 +231,31 @@ class EditorWindow(QMainWindow):
         self.transport.speed_changed.connect(
             lambda speed: self.change_display(playback_speed=speed)
         )
-        self.transport.gain_changed.connect(lambda gain: self.change_display(gain=gain))
+        for view in self.views.views:
+            self._connect_header(view.header)
         # A text field with the focus takes the Space key for itself: Qt asks it first.
         QShortcut(QKeySequence(Qt.Key.Key_Space), self, activated=self.player.toggle_play)
+
+    def _connect_header(self, header: ViewHeader) -> None:
+        """Let the display controls of one view change the document."""
+        quantity = header.quantity
+
+        def connect(signal: SignalInstance, change: Callable[..., DisplaySettings]) -> None:
+            """change(display, value) returns the settings changed to the signal's value."""
+            signal.connect(
+                lambda value: self.document.set_display(
+                    change(self.document.project.display, value)
+                )
+            )
+
+        connect(header.colormap_chosen, with_colormap)
+        connect(header.gain_changed, lambda display, gain: with_gain(display, quantity, gain))
+        connect(
+            header.scale_mode_chosen,
+            lambda display, scale_mode: with_scale_mode(display, quantity, scale_mode),
+        )
+        connect(header.link_toggled, with_linked_views)
+        header.close_clicked.connect(lambda: self.set_view_visible(quantity, False))
 
     # ============================================
     # The document
@@ -359,7 +388,7 @@ class EditorWindow(QMainWindow):
     def _show_status(self, *texts: str) -> None:
         """Show a message, with everything that stays true until it is dealt with."""
         self._status = "   ·   ".join(text for text in texts if text)
-        notes = [self._status, *self.views.notes]
+        notes = [self._status]
         if self.files.recovery_error is not None:
             notes.append(f"no recovery copy: {self.files.recovery_error}")
         text = "   ·   ".join(note for note in notes if note)

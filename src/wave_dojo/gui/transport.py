@@ -1,11 +1,9 @@
 """The transport row below the views (SPEC §6): play and pause, restart, the time slider with the
-moment shown, the playback speed, and until WP2.3 the Gain.
+moment shown, and the playback speed.
 
 ``TransportBar`` only shows values and reports what the user does. The window connects it to the
 ``Player`` and the document.
 """
-
-import math
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QMouseEvent
@@ -25,8 +23,6 @@ from wave_dojo.model.project import MAXIMUM_PLAYBACK_SPEED, MINIMUM_PLAYBACK_SPE
 from wave_dojo.model.sources import period
 from wave_dojo.solver.scheme import stable_time_step
 
-GAIN_SLIDER_STEPS_PER_DECADE = 20  # [-] each step multiplies the Gain by 10^(1/20) ≈ 1.12
-GAIN_SLIDER_DECADES = 2  # [-] the slider spans Gain 10^-2 to 10^2
 SPEED_STEP = 0.25  # [Periods/s] spin box increment
 FEMTOSECOND = 1e-15  # [s]
 MINIMUM_SLIDER_WIDTH = 120  # [px]
@@ -92,7 +88,6 @@ class TransportBar(QWidget):
     moment_chosen = Signal(int)  # a step [-]
     scrub_ended = Signal()
     speed_changed = Signal(float)  # [Periods/s]
-    gain_changed = Signal(float)  # [-]
 
     def __init__(self) -> None:
         super().__init__()
@@ -129,15 +124,6 @@ class TransportBar(QWidget):
         # after Enter, Space plays again instead of going to the text field
         self.speed_box.lineEdit().returnPressed.connect(self.speed_box.clearFocus)
 
-        self.gain_slider = QSlider(Qt.Orientation.Horizontal)
-        gain_steps = GAIN_SLIDER_STEPS_PER_DECADE * GAIN_SLIDER_DECADES
-        self.gain_slider.setRange(-gain_steps, gain_steps)
-        self.gain_slider.setFixedWidth(160)
-        self.gain_slider.setToolTip("Gain: multiplies the fixed colour scale of both views")
-        self.gain_slider.valueChanged.connect(self._on_gain_moved)
-        self.gain_label = QLabel()
-        self.gain_label.setMinimumWidth(50)
-
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.restart_button)
@@ -146,10 +132,6 @@ class TransportBar(QWidget):
         layout.addWidget(self.time_label)
         layout.addWidget(QLabel("Speed"))
         layout.addWidget(self.speed_box)
-        layout.addSpacing(12)
-        layout.addWidget(QLabel("Gain"))
-        layout.addWidget(self.gain_slider)
-        layout.addWidget(self.gain_label)
 
         self.close_run()
 
@@ -188,16 +170,9 @@ class TransportBar(QWidget):
             self.play_button.setIcon(self._pause_icon if playing else self._play_icon)
 
     def show_display(self, display: DisplaySettings) -> None:
-        """Show the Display settings, without reporting them as changes. The controls round, the
+        """Show the playback speed, without reporting it as a change. The spin box rounds, the
         settings don't."""
         if round(display.playback_speed, self.speed_box.decimals()) != self.speed_box.value():
             self.speed_box.blockSignals(True)
             self.speed_box.setValue(display.playback_speed)
             self.speed_box.blockSignals(False)
-        self.gain_slider.blockSignals(True)
-        self.gain_slider.setValue(round(GAIN_SLIDER_STEPS_PER_DECADE * math.log10(display.gain)))
-        self.gain_slider.blockSignals(False)
-        self.gain_label.setText(f"{display.gain:.3g}")
-
-    def _on_gain_moved(self, value: int) -> None:
-        self.gain_changed.emit(10.0 ** (value / GAIN_SLIDER_STEPS_PER_DECADE))

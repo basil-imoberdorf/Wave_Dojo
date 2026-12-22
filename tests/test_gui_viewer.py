@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -19,10 +20,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QPointF, QRectF  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from wave_dojo.app import fixed_value_range  # noqa: E402
+from wave_dojo.app import value_range_of  # noqa: E402
 from wave_dojo.gui.main import main  # noqa: E402
 from wave_dojo.gui.views import MICROMETRE, LinkedViews, WaveView  # noqa: E402
-from wave_dojo.model import FieldColormap  # noqa: E402
+from wave_dojo.model import FieldColormap, ScaleMode  # noqa: E402
 from wave_dojo.model.project_json import load_project  # noqa: E402
 from wave_dojo.solver import Quantity  # noqa: E402
 
@@ -38,7 +39,7 @@ def application():
 
 @pytest.fixture
 def view(application):
-    view = WaveView("Field view", Quantity.FIELD, FieldColormap.WILDFIRE, SCENE_SIZE, 50e-9)
+    view = WaveView(Quantity.FIELD, SCENE_SIZE, 50e-9)
     view.resize(600, 400)
     view.show()
     application.processEvents()
@@ -54,7 +55,7 @@ def test_a_frame_is_drawn_with_row_zero_at_the_bottom(view, application):
     image[10:] = (0, 0, 255, 255)  # upper half, blue
     view.frame_item.set_frame(image, QRectF(0.0, 0.0, 40.0, 20.0))  # [µm] the whole Scene
     application.processEvents()
-    picture = view.grab().toImage()
+    picture = view.plot_widget.grab().toImage()
     lower = view.view_box.mapViewToScene(QPointF(20.0, 5.0))
     upper = view.view_box.mapViewToScene(QPointF(20.0, 15.0))
     ratio = picture.devicePixelRatio()
@@ -68,7 +69,8 @@ def test_a_frame_is_drawn_with_row_zero_at_the_bottom(view, application):
 
 
 def test_the_view_request_covers_the_view_on_screen_in_device_pixels(view):
-    request = view.view_request((-1.0, 1.0))
+    project = load_project(ROOT / "examples/prism.json")
+    request = view.view_request(project)
     (x_min, x_max), (y_min, y_max) = view.view_box.viewRange()  # [µm]
     assert request.view == pytest.approx(
         (x_min * MICROMETRE, y_min * MICROMETRE, x_max * MICROMETRE, y_max * MICROMETRE)
@@ -103,12 +105,27 @@ def linked_views(application):
         views.close()
 
 
-def test_the_views_honour_the_gain_of_the_project_file(linked_views):
+def test_the_views_honour_the_display_settings_of_the_project_file(linked_views):
     project = load_project(ROOT / "examples/double_slit.json")
-    assert project.display.gain == 4.0
-    field, intensity = linked_views("double_slit.json").frame_request(0).views
-    assert field.value_range == fixed_value_range(project, Quantity.FIELD, 4.0)
-    assert intensity.value_range == fixed_value_range(project, Quantity.INTENSITY, 4.0)
+    assert project.display.gain == 3.0
+    linked = linked_views("double_slit.json")
+    field, intensity = linked.frame_request(0).views
+    assert field.value_range == pytest.approx((-1 / 3, 1 / 3))
+    assert intensity.value_range == pytest.approx((0.0, 1 / 9))
+
+    display = replace(
+        project.display,
+        field_colormap=FieldColormap.RED_WHITE_BLUE,
+        intensity_gain=2.0,
+        intensity_scale_mode=ScaleMode.AUTO,
+    )
+    project = replace(project, display=display)
+    linked.show_project(project)
+    field, intensity = linked.frame_request(0).views
+    assert field.value_range == pytest.approx((-1 / 3, 1 / 3))
+    assert field.colormap is FieldColormap.RED_WHITE_BLUE
+    assert intensity.value_range == value_range_of(project, Quantity.INTENSITY)
+    assert intensity.value_range.divisor == 4.0
 
 
 def test_zooming_one_view_gives_the_other_the_same_centre_and_scale(linked_views, application):
@@ -169,11 +186,22 @@ def test_the_application_starts_without_a_file_and_opens_and_plays_every_example
 
 
 @pytest.mark.performance
-@pytest.mark.parametrize("example", ["plano_convex_lens.json", "plano_convex_lens_2048.json"])
-def test_playback_at_60_frames_per_second_scrubs_within_half_a_second_and_no_freezes(example):
-    """WP1.10 acceptance on the plano-convex Lens, 1024² and 2048² visible cells, offscreen."""
+@pytest.mark.parametrize(
+    ("example", "scale_mode"),
+    [
+        ("plano_convex_lens.json", "fixed"),
+        ("plano_convex_lens_2048.json", "fixed"),
+        ("plano_convex_lens_2048.json", "auto"),
+    ],
+)
+def test_playback_at_60_frames_per_second_scrubs_within_half_a_second_and_no_freezes(
+    example, scale_mode
+):
+    """WP1.10 acceptance on the plano-convex Lens, 1024² and 2048² visible cells, offscreen, and
+    WP2.3's with the auto scale in both views."""
     project = str(ROOT / "examples" / example)
-    report = run_scenario("--project", project, "--play-seconds", "3")
+    report = run_scenario("--project", project, "--play-seconds", "3", "--scale-mode", scale_mode)
+    assert report["colour_bars_match_their_frames"]
     # 60 Frames per second; the timer ticks at 62.5 Hz
     assert report["frame_rate"] >= 57.0
     assert report["playback_speed"] == pytest.approx(report["set_speed"], rel=0.03)

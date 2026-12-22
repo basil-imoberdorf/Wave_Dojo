@@ -7,7 +7,7 @@ folder.
 
 Usage:
     python tests/gui_scenarios.py [--project PATH] [--play-seconds SECONDS] [--screenshot PNG]
-                                  [--size WIDTH HEIGHT] [--offscreen]
+                                  [--size WIDTH HEIGHT] [--scale-mode MODE] [--offscreen]
     python tests/gui_scenarios.py --application [--offscreen]
 
 Arguments:
@@ -15,12 +15,14 @@ Arguments:
     --play-seconds  wall-clock time [s] of playback to measure (float), default 3
     --screenshot    save a picture of the window after playback (str, PNG path)
     --size          window size [px] (two int), default 1800 1000
+    --scale-mode    fixed or auto (str), for both views, default: what the Project file says
     --offscreen     use Qt's offscreen platform: no window appears
     --application   run the application itself instead of measuring (see below)
 
 Measures the acceptance criteria of WP1.10, which WP2.2 keeps:
     - the longest stall of the GUI event loop during the Precompute (a 5 ms timer's late ticks),
     - Frames shown per second during playback at the Project's speed,
+    - whether the colour bars always show the value range of the Frame on screen (WP2.3),
     - for random scrubs of the time slider: the time until the Frame of the new step is shown,
       and whether it is identical, bit for bit, to that step rendered directly by the worker.
 
@@ -35,6 +37,7 @@ import os
 import sys
 import tempfile
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -51,6 +54,7 @@ def main() -> None:
     parser.add_argument("--play-seconds", type=float, default=3.0)
     parser.add_argument("--screenshot", type=Path, default=None)
     parser.add_argument("--size", type=int, nargs=2, default=(1800, 1000))
+    parser.add_argument("--scale-mode", choices=("fixed", "auto"), default=None)
     parser.add_argument("--offscreen", action="store_true")
     parser.add_argument("--application", action="store_true")
     arguments = parser.parse_args()
@@ -74,6 +78,8 @@ def measure(arguments: argparse.Namespace, user_folder: Path) -> dict:
     from wave_dojo.app import SimulationWorker, render_frame, steps_per_period
     from wave_dojo.gui.editor_window import EditorWindow
     from wave_dojo.gui.theme import apply_dark_theme
+    from wave_dojo.gui.view_header import format_number
+    from wave_dojo.model import ScaleMode
     from wave_dojo.model.project_json import load_project
 
     application = QApplication(sys.argv[:1])
@@ -104,6 +110,9 @@ def measure(arguments: argparse.Namespace, user_folder: Path) -> dict:
     try:
         worker.ready.result(timeout=60)  # Taichi up before the window shows (WP1.8 notes)
         project = load_project(arguments.project)
+        if arguments.scale_mode is not None:
+            display = replace(project.display, scale_mode=ScaleMode(arguments.scale_mode))
+            project = replace(project, display=display)
         window = EditorWindow(worker, user_folder, project, arguments.project)
         player = window.player
         window.resize(*arguments.size)
@@ -137,17 +146,33 @@ def measure(arguments: argparse.Namespace, user_folder: Path) -> dict:
         step_before = player.clock.step_number
         play_start = time.perf_counter()
         counted = player.frames_shown
+        ranges_shown: set[tuple] = set()
+        colour_bars_match = True
+
+        def bars_match(frame) -> bool:
+            """Whether each colour bar shows the range of this Frame's image."""
+            return all(
+                view.header.colour_bar.texts
+                == tuple(format_number(value / request.scale_unit) for value in image.value_range)
+                for view, image, request in zip(
+                    window.views.views, frame.images, frame.request.views, strict=True
+                )
+            )
 
         def record() -> bool:
-            nonlocal counted
+            nonlocal counted, colour_bars_match
             if player.frames_shown != counted:
                 counted = player.frames_shown
+                colour_bars_match &= bars_match(player.last_frame)
+                ranges_shown.add(tuple(image.value_range for image in player.last_frame.images))
                 shown_times.append(time.perf_counter())
             return time.perf_counter() - play_start >= arguments.play_seconds
 
         wait_until(record, arguments.play_seconds + 5)
         play_elapsed = time.perf_counter() - play_start  # [s]
         steps_played = player.clock.step_number - step_before
+        report["colour_bars_match_their_frames"] = colour_bars_match
+        report["different_value_ranges"] = len(ranges_shown)
         report["playing"] = player.clock.playing
         report["frame_rate"] = (player.frames_shown - frames_before) / play_elapsed
         report["paint_rate"] = (
@@ -192,7 +217,8 @@ def measure(arguments: argparse.Namespace, user_folder: Path) -> dict:
             reference = worker.submit(render_frame, frame.request).result(timeout=10)
             identical.append(
                 all(
-                    np.array_equal(shown_image, reference_image)
+                    np.array_equal(shown_image.pixels, reference_image.pixels)
+                    and shown_image.value_range == reference_image.value_range
                     for shown_image, reference_image in zip(
                         frame.images, reference.images, strict=True
                     )

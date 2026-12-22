@@ -1,0 +1,344 @@
+"""The header strips of the two views (SPEC §6, WP2.3): the controls change the Display settings
+and follow them, linked and unlinked, and the colour bar belongs to the Frame on screen.
+
+Offscreen, with a fake worker, so no GPU is needed. Only the layout at 600 px is measured with the
+real platform's fonts, as the offscreen ones are wider.
+"""
+
+import json
+import os
+import subprocess
+import sys
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from gui_fakes import FakeDialogs, FakeWorker  # noqa: E402
+from PySide6.QtCore import QPoint, Qt  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from wave_dojo.app import colormap_table  # noqa: E402
+from wave_dojo.gui.editor_window import EditorWindow  # noqa: E402
+from wave_dojo.gui.view_header import (  # noqa: E402
+    COLOUR_BAR_HEIGHT,
+    ColourBar,
+    format_number,
+)
+from wave_dojo.model import (  # noqa: E402
+    DisplaySettings,
+    FieldColormap,
+    IntensityColormap,
+    ScaleMode,
+)
+from wave_dojo.model.project_json import load_project  # noqa: E402
+from wave_dojo.solver import Quantity  # noqa: E402
+
+EXAMPLE = Path(__file__).parents[1] / "examples/plano_convex_lens.json"
+
+NARROW_SCENARIO = """
+import json
+from PySide6.QtWidgets import QApplication, QWidget
+from wave_dojo.gui.theme import apply_dark_theme
+from wave_dojo.gui.view_header import ViewHeader
+from wave_dojo.model import DisplaySettings, FieldColormap
+from wave_dojo.solver import Quantity
+
+application = QApplication([])
+apply_dark_theme(application)
+report = {}
+for quantity in Quantity:
+    header = ViewHeader(quantity)
+    header.show_display(DisplaySettings(field_colormap=FieldColormap.RED_WHITE_BLUE, gain=0.0112))
+    header.resize(600, header.sizeHint().height())
+    header.layout().activate()
+    items = [header.layout().itemAt(index) for index in range(header.layout().count())]
+    children = [item.widget() for item in items if item.widget()]
+    report[quantity] = {
+        "minimum_width": header.minimumSizeHint().width(),
+        "height": header.sizeHint().height(),
+        "children": [
+            [type(child).__name__, *child.geometry().getRect(), child.minimumSizeHint().width()]
+            for child in children
+        ],
+    }
+print(json.dumps(report))
+"""
+
+
+@pytest.fixture(scope="module")
+def application():
+    return QApplication.instance() or QApplication([])
+
+
+def settle(application):
+    for _ in range(5):
+        application.processEvents()
+
+
+@pytest.fixture
+def window(application, tmp_path):
+    """A window with a finished Precompute, paused at step 0."""
+    worker = FakeWorker()
+    window = EditorWindow(worker, tmp_path, load_project(EXAMPLE), EXAMPLE, FakeDialogs())
+    window.resize(1600, 1000)
+    window.show()
+    window.start()
+    worker.finish()
+    settle(application)
+    window.player.pause()
+    window.player.seek(0)
+    settle(application)
+    yield window
+    window.close()
+
+
+def headers(window):
+    return window.views.field_view.header, window.views.intensity_view.header
+
+
+def display_of(window) -> DisplaySettings:
+    return window.document.project.display
+
+
+def choose_colormap(box, index: int) -> None:
+    """Pick an entry of the dropdown with the keyboard, as a user would."""
+    box.showPopup()
+    box.view().setCurrentIndex(box.model().index(index, 0))
+    QTest.keyClick(box.view(), Qt.Key.Key_Return)
+
+
+# ============================================
+# The controls
+# ============================================
+
+
+def test_the_colormap_dropdowns(window, application):
+    field, intensity = headers(window)
+    names = [
+        [header.colormap_box.itemText(index) for index in range(header.colormap_box.count())]
+        for header in (field, intensity)
+    ]
+    assert names == [
+        ["Wildfire", "Red-Black-Blue", "Red-White-Blue"],
+        ["Magma", "Jet", "Viridis", "Inferno", "Plasma"],
+    ]
+    choose_colormap(field.colormap_box, 2)
+    choose_colormap(intensity.colormap_box, 1)
+    window.player.tick()  # as the timer does
+    settle(application)
+    assert display_of(window).field_colormap is FieldColormap.RED_WHITE_BLUE
+    assert display_of(window).intensity_colormap is IntensityColormap.JET
+    requests = window.player.last_frame.request.views
+    assert [request.colormap for request in requests] == [
+        FieldColormap.RED_WHITE_BLUE,
+        IntensityColormap.JET,
+    ]
+    assert not window.document.has_unsaved_changes  # Display settings don't ask to be saved
+
+
+def test_linked_controls_move_together_and_unlinked_ones_do_not(window):
+    field, intensity = headers(window)
+    assert field.link_button.isChecked() and intensity.link_button.isChecked()
+    intensity.gain_slider.setValue(20)  # one decade up
+    assert display_of(window).gain == pytest.approx(10.0)
+    assert field.gain_slider.value() == 20 and field.gain_label.text() == "10"
+    field.auto_button.click()
+    assert display_of(window).scale_mode is ScaleMode.AUTO
+    assert field.auto_button.isChecked() and intensity.auto_button.isChecked()
+
+    intensity.link_button.click()
+    assert not field.link_button.isChecked() and not intensity.link_button.isChecked()
+    display = display_of(window)
+    assert display.intensity_gain == display.gain == pytest.approx(10.0)
+    assert display.intensity_scale_mode is display.scale_mode is ScaleMode.AUTO
+
+    field.gain_slider.setValue(0)
+    intensity.auto_button.click()
+    display = display_of(window)
+    assert (display.gain, display.scale_mode) == (1.0, ScaleMode.AUTO)
+    assert display.intensity_gain == pytest.approx(10.0)
+    assert display.intensity_scale_mode is ScaleMode.FIXED
+    assert (field.gain_label.text(), intensity.gain_label.text()) == ("1", "10")
+    assert field.auto_button.isChecked() and not intensity.auto_button.isChecked()
+
+    field.link_button.click()  # linking again takes the Field view's
+    display = display_of(window)
+    assert display.intensity_gain is None and display.intensity_scale_mode is None
+    assert (display.gain, display.scale_mode) == (1.0, ScaleMode.AUTO)
+    assert intensity.gain_slider.value() == 0 and intensity.auto_button.isChecked()
+
+
+def test_showing_the_settings_does_not_round_them(window):
+    display = replace(
+        display_of(window), gain=1.05, intensity_gain=333.3, intensity_scale_mode=ScaleMode.FIXED
+    )
+    window.document.set_display(display)
+    assert display_of(window) == display
+    field, intensity = headers(window)
+    assert (field.gain_label.text(), intensity.gain_label.text()) == ("1.05", "333")
+    assert intensity.gain_slider.value() == intensity.gain_slider.maximum()  # beyond its end
+
+
+def test_the_close_button_hides_its_view_and_the_last_view_has_none_to_press(window, application):
+    field, intensity = headers(window)
+    assert field.close_button.isEnabled() and intensity.close_button.isEnabled()
+    field.close_button.click()
+    settle(application)
+    assert window.views.visible_views == (window.views.intensity_view,)
+    assert not display_of(window).field_view_visible
+    assert not intensity.close_button.isEnabled()
+    window.view_actions[Quantity.FIELD].trigger()
+    settle(application)
+    assert len(window.views.visible_views) == 2 and intensity.close_button.isEnabled()
+
+
+def test_a_click_on_a_control_leaves_the_keyboard_with_the_view(window, application):
+    window.activateWindow()
+    window.views.field_view.setFocus()
+    settle(application)
+    focused = QApplication.focusWidget()
+    assert focused is window.views.field_view.plot_widget
+    field, _ = headers(window)
+    for control in (field.auto_button, field.link_button, field.gain_slider):
+        QTest.mouseClick(control, Qt.MouseButton.LeftButton)
+        assert QApplication.focusWidget() is focused
+    QTest.keyClick(focused, Qt.Key.Key_Space)
+    assert window.player.playing
+
+
+# ============================================
+# The colour bar
+# ============================================
+
+
+def test_the_colour_bar_shows_the_range_of_the_frame_on_screen_not_of_the_next(window, application):
+    bars = [header.colour_bar for header in headers(window)]
+    assert [bar.texts for bar in bars] == [("−1", "1"), ("0", "1")]
+    shown = window.player.last_frame
+    window.change_display(gain=4.0, field_colormap=FieldColormap.RED_BLACK_BLUE)
+    window.player.tick()  # the next Frame is computed, but has not arrived yet
+    assert window.player.last_frame is shown
+    assert [bar.texts for bar in bars] == [("−1", "1"), ("0", "1")]
+    assert bars[0].colormap is FieldColormap.WILDFIRE
+    settle(application)
+    assert window.player.last_frame is not shown
+    assert [bar.texts for bar in bars] == [("−0.25", "0.25"), ("0", "0.0625")]
+    assert bars[0].colormap is FieldColormap.RED_BLACK_BLUE
+
+
+def test_with_the_auto_scale_the_colour_bar_follows_every_frame(window, application):
+    bars = [header.colour_bar for header in headers(window)]
+    window.change_display(scale_mode=ScaleMode.AUTO, gain=2.0)
+    for step, expected in (
+        (50, [("−0.25", "0.25"), ("0", "0.125")]),  # largest value 0.5, over 2 and over 4
+        (200, [("−1", "1"), ("0", "0.5")]),
+        (0, [("−0.5", "0.5"), ("0", "0.25")]),  # nothing there: the fixed scale at Gain 2
+    ):
+        window.player.seek(step)
+        settle(application)
+        assert window.player.last_frame.request.step_number == step
+        assert [bar.texts for bar in bars] == expected
+
+
+def test_the_colour_bar_counts_in_the_largest_source_amplitude(application, tmp_path):
+    project = load_project(EXAMPLE)
+    (source,) = project.scene.sources
+    scene = replace(project.scene, sources=(replace(source, amplitude=-2.0),))
+    worker = FakeWorker()
+    window = EditorWindow(worker, tmp_path, replace(project, scene=scene), None, FakeDialogs())
+    try:
+        window.show()
+        window.start()
+        worker.finish()
+        settle(application)
+        requests = window.player.last_frame.request.views
+        assert [request.value_range for request in requests] == [(-2.0, 2.0), (0.0, 4.0)]
+        assert [header.colour_bar.texts for header in headers(window)] == [("−1", "1"), ("0", "1")]
+    finally:
+        window.close()
+
+
+def test_without_a_frame_the_colour_bar_shows_the_colormap_without_numbers(window, application):
+    window.file_menu.new()
+    settle(application)
+    bar = headers(window)[0].colour_bar
+    assert bar.texts is None and bar.colormap is FieldColormap.WILDFIRE
+    window.change_display(field_colormap=FieldColormap.RED_WHITE_BLUE)
+    assert bar.texts is None and bar.colormap is FieldColormap.RED_WHITE_BLUE
+
+
+def test_the_colour_bar_is_painted_from_low_to_high(application):
+    bar = ColourBar(Quantity.FIELD)
+    bar.resize(bar.sizeHint())
+    bar.show_range(FieldColormap.RED_WHITE_BLUE, (-1.0, 1.0))
+    picture = bar.grab().toImage()
+    table = colormap_table(FieldColormap.RED_WHITE_BLUE)
+    gradient_width = bar.width() - bar._width_beside_gradient  # [px]
+    start = bar._low_width + 5
+    middle_y = bar.height() // 2
+    for fraction, entry in ((0.03, 8), (0.5, 128), (0.97, 248)):
+        pixel = picture.pixelColor(QPoint(round(start + fraction * gradient_width), middle_y))
+        assert (pixel.red(), pixel.green(), pixel.blue()) == pytest.approx(
+            tuple(int(value) for value in table[entry, :3]), abs=12
+        )
+    assert bar.height() >= COLOUR_BAR_HEIGHT
+
+
+@pytest.mark.parametrize(
+    ("value", "text"),
+    [
+        (0.0, "0"),
+        (1.0, "1"),
+        (-1.0, "−1"),
+        (1 / 16, "0.0625"),
+        (1 / 3, "0.333"),
+        (12.589, "12.6"),
+        (999.7, "1e3"),
+        (1e4, "1e4"),
+        (1 / 900, "1.1e-3"),
+        (-3.21e-10, "−3.2e-10"),
+        (float("inf"), "inf"),
+    ],
+)
+def test_numbers_are_short(value, text):
+    assert format_number(value) == text
+
+
+# ============================================
+# Layout
+# ============================================
+
+
+def test_the_headers_fit_into_a_view_600_pixels_wide():
+    """On the real platform, for its fonts. No window appears."""
+    completed = subprocess.run(
+        [sys.executable, "-c", NARROW_SCENARIO],
+        env={name: value for name, value in os.environ.items() if name != "QT_QPA_PLATFORM"},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert completed.returncode == 0, completed.stderr
+    report = json.loads(completed.stdout.strip().splitlines()[-1])
+    print(report)
+    for header in report.values():
+        assert header["minimum_width"] <= 600
+        assert header["height"] <= 30  # the row that pyqtgraph's title took
+        children = sorted(header["children"], key=lambda child: child[1])
+        assert len(children) == 9
+        for (_, x, _, width, *_), (_, next_x, *_) in zip(children, children[1:], strict=False):
+            assert x + width <= next_x  # no two overlap
+        for name, x, y, width, height, minimum_width in children:
+            assert x >= 0 and x + width <= 600 and y >= 0 and y + height <= header["height"], name
+            assert width >= minimum_width, name  # nothing is cut off
+
+
+def test_both_headers_line_up(window):
+    field, intensity = headers(window)
+    for name in ("colormap_box", "gain_slider", "auto_button", "link_button", "close_button"):
+        ours, theirs = getattr(field, name).geometry(), getattr(intensity, name).geometry()
+        assert (ours.x(), ours.width()) == (theirs.x(), theirs.width()), name

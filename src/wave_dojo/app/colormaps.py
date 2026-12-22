@@ -1,19 +1,23 @@
 """Colormaps for the Field view and Intensity view, as RGBA lookup tables (SPEC §6).
 
-A colormap is stored as 65 evenly spaced RGB anchors and expanded by linear interpolation into a
+A colormap is stored as evenly spaced RGB anchors and expanded by linear interpolation into a
 table of ``TABLE_SIZE`` RGBA uint8 entries, which ``Solver.render`` indexes. The table size is
 odd so that its centre entry sits exactly at the middle of the range: in the Field view, u = 0
-then maps to the wildfire anchor at the centre, which is exactly black.
+then maps to the centre anchor, which is exactly black or white. Troughs are at the low end of
+the table, crests at the high end.
 
-Available in WP1.10: wildfire (Field view) and magma (Intensity view). The other colormaps in
-``FieldColormap`` and ``IntensityColormap`` follow in M2.
-
-Sources:
+Sources and licences:
 - wildfire: slanCM (MATLAB File Exchange), anchors sampled from its reference bar, taken over
   from ``reference/wave_taichi.py``. Its licence is still to be checked (SPEC §9).
-- magma: Nathaniel J. Smith and Stéfan van der Walt, the matplotlib colormaps, released under
-  CC0 (public domain). Anchors sampled from the 256-entry table pyqtgraph ships; expanding them
-  again reproduces that table within 1/255.
+- Red-Black-Blue and Red-White-Blue: defined here, taken from nowhere, so no licence applies. Red
+  and blue anchors at the same distance from the centre have the same CIELAB lightness, so a
+  crest and a trough of the same height look equally strong.
+- jet: the piecewise linear colormap known from MATLAB, computed from its corner points (each
+  channel rises, stays at 1 and falls between multiples of 1/8). No data file was copied.
+- magma, inferno, plasma, viridis: Nathaniel J. Smith, Stéfan van der Walt and (viridis) Eric
+  Firing, the matplotlib colormaps, released under CC0 (public domain). Anchors sampled from the
+  256-entry tables that pyqtgraph ships, whose file headers state the licence; expanding them
+  again reproduces those tables within 1.5/255.
 """
 
 from functools import cache
@@ -52,6 +56,28 @@ WILDFIRE_ANCHORS = np.array(
     ]
 )  # fmt: skip
 
+# Diverging, black at the centre: troughs blue, crests red.
+RED_BLACK_BLUE_ANCHORS = np.array(
+    [[0.200, 0.550, 1.000], [0.000, 0.000, 0.000], [1.000, 0.300, 0.200]]
+)
+
+# Diverging, white at the centre: troughs blue, crests red, both darker toward the ends.
+RED_WHITE_BLUE_ANCHORS = np.array(
+    [
+        [0.020, 0.186, 0.420], [0.160, 0.449, 0.860], [1.000, 1.000, 1.000],
+        [0.850, 0.220, 0.180], [0.420, 0.000, 0.050],
+    ]
+)  # fmt: skip
+
+# Dark blue, blue, cyan, green, yellow, red, dark red, with uneven brightness.
+JET_ANCHORS = np.array(
+    [
+        [0.0, 0.0, 0.5], [0.0, 0.0, 1.0], [0.0, 0.5, 1.0],
+        [0.0, 1.0, 1.0], [0.5, 1.0, 0.5], [1.0, 1.0, 0.0],
+        [1.0, 0.5, 0.0], [1.0, 0.0, 0.0], [0.5, 0.0, 0.0],
+    ]
+)  # fmt: skip
+
 # Sequential, brightness rising evenly from black to pale yellow.
 MAGMA_ANCHORS = np.array(
     [
@@ -80,17 +106,114 @@ MAGMA_ANCHORS = np.array(
     ]
 )  # fmt: skip
 
-_ANCHORS = {
-    FieldColormap.WILDFIRE: WILDFIRE_ANCHORS,
-    IntensityColormap.MAGMA: MAGMA_ANCHORS,
-}
+# Sequential, from black over red and orange to pale yellow.
+INFERNO_ANCHORS = np.array(
+    [
+        [0.001, 0.000, 0.014], [0.006, 0.005, 0.038], [0.014, 0.011, 0.072],
+        [0.026, 0.019, 0.106], [0.042, 0.028, 0.141], [0.061, 0.036, 0.177],
+        [0.081, 0.043, 0.214], [0.104, 0.047, 0.252], [0.128, 0.047, 0.290],
+        [0.155, 0.045, 0.324], [0.182, 0.040, 0.354], [0.210, 0.037, 0.378],
+        [0.237, 0.037, 0.396], [0.263, 0.039, 0.409], [0.289, 0.045, 0.418],
+        [0.315, 0.053, 0.425], [0.340, 0.062, 0.429], [0.365, 0.071, 0.432],
+        [0.390, 0.080, 0.433], [0.414, 0.090, 0.433], [0.439, 0.099, 0.432],
+        [0.464, 0.108, 0.429], [0.489, 0.116, 0.426], [0.514, 0.125, 0.421],
+        [0.539, 0.134, 0.416], [0.563, 0.143, 0.409], [0.588, 0.152, 0.401],
+        [0.613, 0.161, 0.392], [0.637, 0.170, 0.382], [0.662, 0.180, 0.371],
+        [0.686, 0.191, 0.359], [0.710, 0.202, 0.346], [0.733, 0.214, 0.332],
+        [0.756, 0.227, 0.317], [0.778, 0.241, 0.302], [0.799, 0.257, 0.285],
+        [0.820, 0.273, 0.269], [0.839, 0.290, 0.251], [0.858, 0.309, 0.233],
+        [0.875, 0.329, 0.215], [0.892, 0.350, 0.197], [0.907, 0.372, 0.178],
+        [0.921, 0.395, 0.158], [0.934, 0.420, 0.139], [0.945, 0.445, 0.119],
+        [0.955, 0.471, 0.098], [0.964, 0.497, 0.078], [0.971, 0.525, 0.057],
+        [0.977, 0.553, 0.038], [0.982, 0.581, 0.026], [0.985, 0.610, 0.025],
+        [0.987, 0.639, 0.036], [0.988, 0.669, 0.060], [0.987, 0.699, 0.089],
+        [0.985, 0.730, 0.122], [0.981, 0.760, 0.158], [0.976, 0.791, 0.197],
+        [0.970, 0.822, 0.240], [0.962, 0.852, 0.287], [0.955, 0.882, 0.339],
+        [0.949, 0.911, 0.396], [0.946, 0.937, 0.459], [0.952, 0.961, 0.525],
+        [0.966, 0.981, 0.587], [0.988, 0.998, 0.645],
+    ]
+)  # fmt: skip
+
+# Sequential, from dark blue over purple and orange to yellow.
+PLASMA_ANCHORS = np.array(
+    [
+        [0.050, 0.030, 0.528], [0.096, 0.025, 0.547], [0.132, 0.022, 0.563],
+        [0.164, 0.020, 0.577], [0.193, 0.018, 0.590], [0.221, 0.017, 0.602],
+        [0.247, 0.014, 0.613], [0.273, 0.012, 0.622], [0.299, 0.010, 0.631],
+        [0.324, 0.007, 0.639], [0.349, 0.004, 0.646], [0.374, 0.002, 0.652],
+        [0.398, 0.001, 0.656], [0.422, 0.001, 0.659], [0.446, 0.002, 0.660],
+        [0.470, 0.005, 0.660], [0.493, 0.012, 0.658], [0.516, 0.021, 0.654],
+        [0.539, 0.034, 0.649], [0.561, 0.050, 0.642], [0.583, 0.067, 0.634],
+        [0.604, 0.084, 0.624], [0.624, 0.102, 0.612], [0.644, 0.119, 0.600],
+        [0.663, 0.137, 0.587], [0.682, 0.155, 0.573], [0.700, 0.172, 0.559],
+        [0.717, 0.190, 0.544], [0.734, 0.208, 0.530], [0.750, 0.225, 0.515],
+        [0.766, 0.243, 0.500], [0.782, 0.260, 0.486], [0.796, 0.278, 0.471],
+        [0.811, 0.296, 0.457], [0.825, 0.313, 0.443], [0.838, 0.331, 0.429],
+        [0.851, 0.349, 0.416], [0.864, 0.367, 0.402], [0.877, 0.385, 0.389],
+        [0.889, 0.404, 0.375], [0.900, 0.422, 0.362], [0.911, 0.441, 0.348],
+        [0.922, 0.460, 0.335], [0.932, 0.479, 0.322], [0.941, 0.499, 0.308],
+        [0.950, 0.519, 0.295], [0.958, 0.540, 0.281], [0.965, 0.561, 0.268],
+        [0.972, 0.582, 0.254], [0.978, 0.603, 0.241], [0.983, 0.625, 0.227],
+        [0.988, 0.648, 0.214], [0.991, 0.671, 0.201], [0.993, 0.694, 0.189],
+        [0.994, 0.718, 0.177], [0.994, 0.742, 0.166], [0.993, 0.766, 0.157],
+        [0.991, 0.791, 0.149], [0.988, 0.817, 0.144], [0.983, 0.842, 0.142],
+        [0.976, 0.868, 0.143], [0.968, 0.895, 0.147], [0.959, 0.922, 0.152],
+        [0.949, 0.949, 0.152], [0.940, 0.975, 0.131],
+    ]
+)  # fmt: skip
+
+# Sequential, from dark purple over blue-green to yellow.
+VIRIDIS_ANCHORS = np.array(
+    [
+        [0.267, 0.005, 0.329], [0.273, 0.025, 0.353], [0.277, 0.050, 0.376],
+        [0.280, 0.073, 0.397], [0.282, 0.095, 0.417], [0.283, 0.115, 0.436],
+        [0.283, 0.135, 0.453], [0.281, 0.155, 0.469], [0.279, 0.175, 0.483],
+        [0.275, 0.194, 0.496], [0.271, 0.213, 0.507], [0.265, 0.232, 0.516],
+        [0.259, 0.251, 0.524], [0.253, 0.269, 0.531], [0.245, 0.287, 0.537],
+        [0.238, 0.304, 0.542], [0.230, 0.321, 0.545], [0.223, 0.338, 0.549],
+        [0.215, 0.354, 0.551], [0.207, 0.371, 0.553], [0.200, 0.386, 0.555],
+        [0.193, 0.402, 0.556], [0.186, 0.417, 0.557], [0.180, 0.432, 0.557],
+        [0.173, 0.447, 0.558], [0.167, 0.462, 0.558], [0.161, 0.477, 0.558],
+        [0.155, 0.492, 0.558], [0.150, 0.506, 0.557], [0.144, 0.521, 0.556],
+        [0.138, 0.536, 0.555], [0.133, 0.550, 0.553], [0.128, 0.565, 0.551],
+        [0.124, 0.580, 0.548], [0.121, 0.594, 0.544], [0.119, 0.609, 0.540],
+        [0.120, 0.624, 0.534], [0.124, 0.638, 0.528], [0.131, 0.653, 0.521],
+        [0.141, 0.667, 0.513], [0.155, 0.682, 0.503], [0.173, 0.696, 0.493],
+        [0.193, 0.710, 0.481], [0.216, 0.723, 0.468], [0.241, 0.737, 0.455],
+        [0.269, 0.750, 0.439], [0.299, 0.762, 0.423], [0.330, 0.775, 0.405],
+        [0.363, 0.787, 0.387], [0.397, 0.798, 0.367], [0.433, 0.809, 0.345],
+        [0.470, 0.819, 0.323], [0.508, 0.829, 0.299], [0.547, 0.838, 0.275],
+        [0.587, 0.847, 0.249], [0.628, 0.855, 0.222], [0.669, 0.862, 0.195],
+        [0.711, 0.869, 0.169], [0.753, 0.875, 0.143], [0.795, 0.881, 0.120],
+        [0.836, 0.886, 0.102], [0.877, 0.891, 0.095], [0.917, 0.896, 0.101],
+        [0.955, 0.901, 0.118], [0.993, 0.906, 0.144],
+    ]
+)  # fmt: skip
 
 type Colormap = FieldColormap | IntensityColormap
 
+_ANCHORS: dict[Colormap, np.ndarray] = {
+    FieldColormap.WILDFIRE: WILDFIRE_ANCHORS,
+    FieldColormap.RED_BLACK_BLUE: RED_BLACK_BLUE_ANCHORS,
+    FieldColormap.RED_WHITE_BLUE: RED_WHITE_BLUE_ANCHORS,
+    IntensityColormap.MAGMA: MAGMA_ANCHORS,
+    IntensityColormap.JET: JET_ANCHORS,
+    IntensityColormap.VIRIDIS: VIRIDIS_ANCHORS,
+    IntensityColormap.INFERNO: INFERNO_ANCHORS,
+    IntensityColormap.PLASMA: PLASMA_ANCHORS,
+}
 
-def available_colormaps() -> tuple[Colormap, ...]:
-    """The colormaps ``colormap_table`` can build."""
-    return tuple(_ANCHORS)
+# How the interface writes them, in the order in which it offers them
+COLORMAP_NAMES: dict[Colormap, str] = {
+    FieldColormap.WILDFIRE: "Wildfire",
+    FieldColormap.RED_BLACK_BLUE: "Red-Black-Blue",
+    FieldColormap.RED_WHITE_BLUE: "Red-White-Blue",
+    IntensityColormap.MAGMA: "Magma",
+    IntensityColormap.JET: "Jet",
+    IntensityColormap.VIRIDIS: "Viridis",
+    IntensityColormap.INFERNO: "Inferno",
+    IntensityColormap.PLASMA: "Plasma",
+}
 
 
 def expand_anchors(anchors: np.ndarray, size: int = TABLE_SIZE) -> np.ndarray:
@@ -108,15 +231,7 @@ def expand_anchors(anchors: np.ndarray, size: int = TABLE_SIZE) -> np.ndarray:
 @cache
 def colormap_table(colormap: Colormap) -> np.ndarray:
     """The read-only (TABLE_SIZE, 4) RGBA uint8 lookup table of a colormap. Entry 0 is the low
-    end of the display range, the last entry the high end.
-
-    Raises NotImplementedError for colormaps that come with M2.
-    """
-    if colormap not in _ANCHORS:
-        raise NotImplementedError(
-            f"colormap {str(colormap)!r} is not available yet (M2); available: "
-            f"{', '.join(str(name) for name in _ANCHORS)}"
-        )
+    end of the display range, the last entry the high end."""
     table = expand_anchors(_ANCHORS[colormap])
     table.setflags(write=False)
     return table

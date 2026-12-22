@@ -1,0 +1,124 @@
+"""What the display controls mean: which Gain, scale mode and colormap each view uses, and the
+value range that follows from them (SPEC §6).
+
+``DisplaySettings`` keeps one Gain and one scale mode for both views, and a second pair for the
+Intensity view while the views are not linked. The functions here hide that: they take the
+``Quantity`` a view shows. The ``with_…`` functions return changed settings, so a control only
+has to put them into the document (``Document.set_display``). Colormaps are never linked.
+
+**Gain** multiplies the wave's amplitude, so the Intensity view, which shows u², multiplies by its
+square. With A_max the largest Source amplitude:
+
+- fixed scale: ±A_max / Gain [u] and [0, (A_max / Gain)²] [u²],
+- auto scale: ±max|u| / Gain and [0, max I / Gain²], with the maxima of the image itself. Only the
+  solver knows them, so ``value_range_of`` returns an ``AutomaticRange`` for it to fill in.
+"""
+
+import math
+from dataclasses import replace
+
+from wave_dojo.app.colormaps import Colormap
+from wave_dojo.model import DisplaySettings, FieldColormap, Project, ScaleMode
+from wave_dojo.solver import Quantity
+from wave_dojo.solver.rendering import AutomaticRange, ValueRange
+
+# ============================================
+# THE SETTINGS OF ONE VIEW
+# ============================================
+
+
+def views_are_linked(display: DisplaySettings) -> bool:
+    """Whether both views share one Gain and one scale mode."""
+    return display.intensity_gain is None
+
+
+def _has_its_own(display: DisplaySettings, quantity: Quantity) -> bool:
+    """Whether a view uses the ``intensity_…`` settings."""
+    return quantity is Quantity.INTENSITY and not views_are_linked(display)
+
+
+def gain_of(display: DisplaySettings, quantity: Quantity) -> float:
+    """The Gain [-] of a view."""
+    return display.intensity_gain if _has_its_own(display, quantity) else display.gain
+
+
+def scale_mode_of(display: DisplaySettings, quantity: Quantity) -> ScaleMode:
+    return display.intensity_scale_mode if _has_its_own(display, quantity) else display.scale_mode
+
+
+def colormap_of(display: DisplaySettings, quantity: Quantity) -> Colormap:
+    if quantity is Quantity.FIELD:
+        return display.field_colormap
+    return display.intensity_colormap
+
+
+def with_gain(display: DisplaySettings, quantity: Quantity, gain: float) -> DisplaySettings:
+    """Set the Gain [-] of a view, and so of both while they are linked."""
+    if _has_its_own(display, quantity):
+        return replace(display, intensity_gain=gain)
+    return replace(display, gain=gain)
+
+
+def with_scale_mode(
+    display: DisplaySettings, quantity: Quantity, scale_mode: ScaleMode
+) -> DisplaySettings:
+    """Set the scale mode of a view, and so of both while they are linked."""
+    if _has_its_own(display, quantity):
+        return replace(display, intensity_scale_mode=scale_mode)
+    return replace(display, scale_mode=scale_mode)
+
+
+def with_colormap(display: DisplaySettings, colormap: Colormap) -> DisplaySettings:
+    """Set the colormap of the view it is made for."""
+    if isinstance(colormap, FieldColormap):
+        return replace(display, field_colormap=colormap)
+    return replace(display, intensity_colormap=colormap)
+
+
+def with_linked_views(display: DisplaySettings, linked: bool) -> DisplaySettings:
+    """Link the views, which gives both the Field view's Gain and scale mode, or unlink them,
+    which starts both from the shared ones."""
+    if linked == views_are_linked(display):
+        return display
+    if linked:
+        return replace(display, intensity_gain=None, intensity_scale_mode=None)
+    return replace(display, intensity_gain=display.gain, intensity_scale_mode=display.scale_mode)
+
+
+# ============================================
+# THE VALUE RANGE
+# ============================================
+
+
+def maximum_source_amplitude(project: Project) -> float:
+    """A_max [u], the largest |amplitude| of the Scene's Sources; 1 without Sources."""
+    amplitudes = [abs(source.amplitude) for source in project.scene.sources]
+    return max(amplitudes, default=1.0)
+
+
+def scale_unit(project: Project, quantity: Quantity) -> float:
+    """The unit in which the colour bar gives its range: A_max [u] for the Field view, A_max²
+    [u²] for the Intensity view."""
+    amplitude = maximum_source_amplitude(project)  # [u]
+    return amplitude if quantity is Quantity.FIELD else amplitude * amplitude
+
+
+def fixed_value_range(project: Project, quantity: Quantity, gain: float) -> tuple[float, float]:
+    """The fixed scale: ±A_max / Gain [u] for the Field view and [0, (A_max / Gain)²] [u²] for the
+    Intensity view."""
+    if not (math.isfinite(gain) and gain > 0):
+        raise ValueError(f"gain must be a positive number, got {gain!r}")
+    amplitude = maximum_source_amplitude(project) / gain  # [u] the one that fills the range
+    if quantity is Quantity.FIELD:
+        return (-amplitude, amplitude)
+    return (0.0, amplitude * amplitude)
+
+
+def value_range_of(project: Project, quantity: Quantity) -> ValueRange:
+    """The range of a view, from the Project's Display settings."""
+    gain = gain_of(project.display, quantity)  # [-]
+    fixed = fixed_value_range(project, quantity, gain)
+    if scale_mode_of(project.display, quantity) is ScaleMode.FIXED:
+        return fixed
+    divisor = gain if quantity is Quantity.FIELD else gain * gain  # [-]
+    return AutomaticRange(fallback=fixed, divisor=divisor)

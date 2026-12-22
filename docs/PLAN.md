@@ -78,7 +78,7 @@ The packages build on each other: do them in order, one at a time.
 |---|---|---|
 | WP2.1 Editor core | done | M1 |
 | WP2.2 Window and files | done | WP2.1 |
-| WP2.3 Display controls | open | WP2.2 |
+| WP2.3 Display controls | done | WP2.2 |
 | WP2.4 Automatic Precompute | open | WP2.2 |
 | WP2.5 Project tree and Properties panel | open | WP2.4 |
 | WP2.6 Scene overlays and selection | open | WP2.5 |
@@ -157,7 +157,7 @@ The packages build on each other: do them in order, one at a time.
   - **Tests:** 739, all passed: 721 in four parallel groups, then the 18 marked `performance` alone. `gui_scenarios.py --application` runs the real command line without a file, opens and plays all five examples, and quits.
 
 ### WP2.3: Display controls
-- [ ] **Status**
+- [x] **Status**: done 2026-12-22
 - **Depends on:** WP2.2
 - **Deliverables:**
   1. **Header strip** for each view (SPEC §6): title, colormap, Gain, scale mode, link toggle, colour bar, ×. The Gain slider leaves the transport row. The header must still work in a view 600 px wide.
@@ -174,6 +174,18 @@ The packages build on each other: do them in order, one at a time.
   - The colour bar shows the range of the Frame on screen, not of the next one.
   - Display settings, linked and unlinked, survive saving and loading.
   - 60 Frames per second at 2048² with auto scale in both views.
+- **Notes:**
+  - **Built.** Without Qt: `app/display_scale.py` (every rule on Gain, scale mode, colormap and linking, as functions of the Display settings) and all colormaps in `app/colormaps.py`. In `gui/`: `view_header.py` (`ViewHeader`, `ColourBar`), connected in `EditorWindow._connect_header`. `Solver.render` now returns a `RenderedImage` (pixels and the range they were coloured with) and also takes an `AutomaticRange`. `Frame.images` are `RenderedImage`s, so a colour bar always gets the range of its own Frame.
+  - **`WaveView` is now a plain widget** with `header` and `plot_widget` (the pyqtgraph part). The header replaces the plot title and is 28 px high; the fullscreen plots stay 1806 × 604 px.
+  - **Decided here, not in the spec before** (now in SPEC §6): the scale mode is an Auto button instead of a dropdown. The Gain slider is logarithmic, 0.01 to 100. A click on a header control leaves the keyboard with the view, so Space keeps working. Without a Frame the colour bar has no numbers. Both red-and-blue maps are defined here, with red and blue equally light.
+  - **Double slit:** at Gain 4 its central fringes were clipped in the Intensity view, so it now has Gain 3 (one line in the JSON file, through `make_examples.py`).
+  - **Licences:** viridis, inferno and plasma are sampled from pyqtgraph's CC0 files, jet is computed. That of wildfire (slanCM) is still unchecked (SPEC §9).
+  - **Dimensional check of the display ranges:** fixed, Field view ±A_max/Gain: [u]/[–] = [u]. Intensity view (A_max/Gain)²: [u²], the unit of I = mean of u². Auto: max|u|/Gain [u] and max I/Gain² [u²]. The colour bar divides by A_max [u] or A_max² [u²], so its numbers are [–].
+  - **Auto scale shows whatever is there:** just ahead of a wavefront (about 1e-12) and after a Pulse has gone, it draws a meaningless pattern in full colour. That is as specified, and only the numbers at the colour bar tell.
+  - **For WP2.4:** grey out in `FrameItem`, which knows nothing of headers. `LinkedViews.frame_request` takes the range from the document's **current** Project: after an edit of a Source's amplitude, A_max and the old Checkpoints no longer belong together, so request Outdated Frames with the Project they were Precomputed from (its Scene, with the current Display settings).
+  - **For WP2.6:** overlays go into `view.view_box`, mouse and key events to `view.plot_widget`. The header must stay under 600 px wide (596 now), so there is no room for another control.
+  - **Measured:** plane wave A/10 at Gain 10: the Field view reaches 97.7% of its range, the Intensity view's mean 0.499 to 0.500. Rendering a 1806 × 603 px view at 2048² takes 3.3 ms instead of 2.9, fixed or auto. Offscreen scenario at 2048² with auto scale in both views: 62.3 Frames/s, scrubs up to 0.31 s, longest stall 0.15 s (one earlier run had 0.30 s, which did not come back). Real fullscreen window, 7 runs of 3 s each: median 60.5 Frames/s with auto scale (55.8 to 61.4), 61.4 with the fixed scale (57.9 to 61.7). With all panels closed (plots 2003 px wide) it was 58 with either scale, in one run of 5 s each. **That is at the limit:** repainting the colour bar costs about 1 Frame/s, so anything more per Frame will show. 8 random seeks took at most 0.16 s.
+  - **Tests:** 819, all passed: 800 in four parallel groups (under 2 minutes), then the 19 marked `performance` alone (78 s). `gui_scenarios.py --application` also in a real window, without a Traceback.
 
 ### WP2.4: Automatic Precompute
 - [ ] **Status**

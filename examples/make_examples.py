@@ -167,9 +167,9 @@ def double_slit() -> Project:
         time_signal=ContinuousWave.with_default_ramp(DESIGN_WAVELENGTH),
     )
     observation_line = Probe(pose=Pose(x=wavelengths(90), y=centre_y), length=wavelengths(80))
-    # little light gets through the slits: Gain 4 shows the fringes (and saturates the
-    # standing wave in front of the screen)
-    return project(scene(screen, [plane_wave], [observation_line]), duration_periods=140, gain=4.0)
+    # little light gets through the slits: Gain 3 shows the fringes in both views (and saturates
+    # the standing wave in front of the screen)
+    return project(scene(screen, [plane_wave], [observation_line]), duration_periods=140, gain=3.0)
 
 
 # ============================================

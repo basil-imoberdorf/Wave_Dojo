@@ -16,6 +16,8 @@ when they start.
 - ``PlaybackClock``, ``FramePipeline``, ``FrameRequest`` and ``render_frame``: which step to show,
   and the Frames the worker computes for the views (``playback``).
 - ``colormap_table``: the RGBA lookup tables of the colormaps (``colormaps``).
+- ``value_range_of``, ``with_gain`` and others: the Gain, scale mode and colormap of each view, and
+  the value range that follows from them (``display_scale``).
 - ``Document``: the open Project with its undo history, selection and saved state (``document``).
 - ``ProjectFiles``: the file the open Project belongs to, the recent files and the recovery copy
   (``project_files``, ``user_settings``, ``recovery``).
@@ -39,7 +41,7 @@ from wave_dojo.app.checkpoints import (
     CheckpointStore,
     plan_checkpoints,
 )
-from wave_dojo.app.colormaps import TABLE_SIZE, available_colormaps, colormap_table
+from wave_dojo.app.colormaps import COLORMAP_NAMES, TABLE_SIZE, Colormap, colormap_table
 from wave_dojo.app.conversions import (
     absorption_length_from_damping,
     cells_per_vacuum_wavelength,
@@ -55,6 +57,20 @@ from wave_dojo.app.defaults import (
     default_absorber,
     default_glass,
     new_project,
+)
+from wave_dojo.app.display_scale import (
+    colormap_of,
+    fixed_value_range,
+    gain_of,
+    maximum_source_amplitude,
+    scale_mode_of,
+    scale_unit,
+    value_range_of,
+    views_are_linked,
+    with_colormap,
+    with_gain,
+    with_linked_views,
+    with_scale_mode,
 )
 from wave_dojo.app.document import (
     Change,
@@ -99,8 +115,6 @@ from wave_dojo.app.playback import (
     FrameRequest,
     PlaybackClock,
     ViewRequest,
-    fixed_value_range,
-    maximum_source_amplitude,
     render_frame,
     steps_per_period,
 )
@@ -118,6 +132,7 @@ from wave_dojo.app.worker import PrecomputeJob, SimulationWorker
 __all__ = [
     "BUILDER_GROUPS",
     "CHECKPOINT_BYTES_PER_CELL",
+    "COLORMAP_NAMES",
     "DISPLAY_PATH",
     "MINIMUM_CELLS_PER_WAVELENGTH",
     "SCENE_PATH",
@@ -129,6 +144,7 @@ __all__ = [
     "Change",
     "CheckpointPlan",
     "CheckpointStore",
+    "Colormap",
     "Document",
     "Edit",
     "Frame",
@@ -151,12 +167,12 @@ __all__ = [
     "ViewRequest",
     "absorption_length_from_damping",
     "add_node",
-    "available_colormaps",
     "axis_entry_at",
     "builder_node",
     "cells_per_vacuum_wavelength",
     "cells_per_wavelength",
     "checkpoint_budget",
+    "colormap_of",
     "colormap_table",
     "damping_from_absorption_length",
     "default_absorber",
@@ -168,6 +184,7 @@ __all__ = [
     "duplicate_node",
     "estimate_precompute",
     "fixed_value_range",
+    "gain_of",
     "gpu_memory_estimate",
     "load_calibration",
     "maximum_refractive_index",
@@ -184,11 +201,19 @@ __all__ = [
     "replace_node",
     "round_to_step",
     "save_calibration",
+    "scale_mode_of",
+    "scale_unit",
     "simulation_inputs",
     "steps_per_period",
     "system_memory",
     "tidy_step",
     "total_steps",
     "type_name",
+    "value_range_of",
+    "views_are_linked",
+    "with_colormap",
     "with_design_wavelength",
+    "with_gain",
+    "with_linked_views",
+    "with_scale_mode",
 ]

@@ -68,7 +68,10 @@ float64 on the host (``GridSource.phase_fixed_point``), and the envelopes use th
 Source started, which is small wherever an envelope is not flat.
 
 ``render`` (WP1.10) draws a Frame with one more kernel: crop, resample, scale and colormap on
-the GPU, so only the screen-sized image crosses to the host (``rendering.py``).
+the GPU, so only the screen-sized image crosses to the host (``rendering.py``). Its first loop
+leaves each pixel's value in the output array, as the bits of a float32, and finds the largest one
+for the automatic range. The second replaces the values by colours, so no further memory is
+needed. The maximum is a reduction, but only the display reads it (ADR 0002).
 
 Taichi must be initialized once per process before a solver is created: ``initialize_taichi()``.
 **Taichi is bound to the thread that initialized it.** It compiles only there (an assertion in
@@ -94,6 +97,10 @@ from wave_dojo.solver.active_region import (
 )
 from wave_dojo.solver.interface import Medium, Quantity, Solver, SolverState
 from wave_dojo.solver.rendering import (
+    SMALLEST_AUTOMATIC_RANGE,
+    AutomaticRange,
+    RenderedImage,
+    ValueRange,
     ViewRectangle,
     check_value_range,
     pack_colormap,
@@ -163,6 +170,7 @@ _TWO_PI = 2.0 * math.pi  # [rad]
 _BOX_BITS = 15  # [-] bits per bound of a packed box
 _BOX_MASK = (1 << _BOX_BITS) - 1
 MAXIMUM_GRID_CELLS = _BOX_MASK  # [-] per axis
+_OUTSIDE_THE_SCENE = 0xFFFFFFFF  # marks a pixel in ``_render``; no computed float32 has these bits
 
 
 def _pack_box(box: CellBox) -> int:
@@ -405,17 +413,23 @@ def _render(
     visible_top: ti.f32,
     value_low: ti.f32,
     value_scale: ti.f32,
-):
+    automatic_divisor: ti.f32,
+) -> ti.f32:
     """One Frame: per pixel, s × s bilinear samples averaged, scaled and colormapped
     (``rendering.py``, which has the NumPy reference). output[row, column] receives packed RGBA,
-    row 0 at the bottom; pixels outside the visible Scene get 0 (transparent)."""
+    row 0 at the bottom; pixels outside the visible Scene get 0 (transparent).
+
+    With an automatic_divisor > 0 the range is the automatic one, and value_low and value_scale
+    are those of its fallback. Returns its high end [u] or [u²], or 0 if the given range was used.
+    """
     cells_x, cells_y = source.shape
     table_size = table.shape[0]
     sample_weight = 1.0 / ti.cast(samples * samples, ti.f32)  # [-]
+    largest = 0.0  # [u] or [u²]
     for row, column in ti.ndrange(output.shape[0], output.shape[1]):
         centre_x = grid_left + (ti.cast(column, ti.f32) + 0.5) * cells_per_pixel_x  # [cells]
         centre_y = grid_bottom + (ti.cast(row, ti.f32) + 0.5) * cells_per_pixel_y  # [cells]
-        colour = ti.u32(0)
+        bits = ti.u32(_OUTSIDE_THE_SCENE)
         if (
             centre_x >= visible_left
             and centre_x <= visible_right
@@ -446,10 +460,29 @@ def _render(
                     ) + weight_x * (
                         (1.0 - weight_y) * source[next_ix, iy] + weight_y * source[next_ix, next_iy]
                     )
-            scaled = ti.min(ti.max((total * sample_weight - value_low) * value_scale, 0.0), 1.0)
+            value = total * sample_weight
+            ti.atomic_max(largest, ti.abs(value))  # a parallel reduction
+            bits = ti.bit_cast(value, ti.u32)
+        output[row, column] = bits
+
+    low = value_low
+    scale = value_scale
+    automatic_high = 0.0
+    if automatic_divisor > 0.0 and largest / automatic_divisor >= SMALLEST_AUTOMATIC_RANGE:
+        automatic_high = largest / automatic_divisor
+        if value_low < 0.0:
+            low = -automatic_high
+        scale = 1.0 / (automatic_high - low)
+    for row, column in ti.ndrange(output.shape[0], output.shape[1]):
+        bits = output[row, column]
+        colour = ti.u32(0)
+        if bits != ti.u32(_OUTSIDE_THE_SCENE):
+            value = ti.bit_cast(bits, ti.f32)
+            scaled = ti.min(ti.max((value - low) * scale, 0.0), 1.0)
             index = ti.cast(scaled * ti.cast(table_size - 1, ti.f32) + 0.5, ti.i32)
             colour = table[ti.min(ti.max(index, 0), table_size - 1)]  # a NaN can't index outside
         output[row, column] = colour
+    return automatic_high
 
 
 class _KernelLauncher:
@@ -926,18 +959,19 @@ class TaichiSolver(Solver):
         output_size: tuple[int, int],
         quantity: Quantity,
         colormap: np.ndarray,
-        value_range: tuple[float, float],
-    ) -> np.ndarray:
+        value_range: ValueRange,
+    ) -> RenderedImage:
         """See ``Solver.render``. The kernel writes straight into a new host array: Taichi copies
         it to and from the GPU around the launch, which measured 1.7 ms for 1024² pixels and
         3.0 ms for 1920 × 1080, including the kernel (WP1.10 notes)."""
         self._check_open()
         geometry = self.render_geometry(view, output_size)
-        low, high = check_value_range(value_range)
+        automatic = isinstance(value_range, AutomaticRange)
+        low, high = check_value_range(value_range.fallback if automatic else value_range)
         table = pack_colormap(colormap)
         source = self._field if Quantity(quantity) is Quantity.FIELD else self._intensity
         output = np.empty((geometry.height, geometry.width), dtype=np.uint32)
-        _render(
+        automatic_high = _render(
             source,
             output,
             table,
@@ -952,8 +986,12 @@ class TaichiSolver(Solver):
             geometry.visible_top,
             low,
             1.0 / (high - low),
+            value_range.divisor if automatic else 0.0,
         )
-        return output.view(np.uint8).reshape(geometry.height, geometry.width, 4)
+        return RenderedImage(
+            pixels=output.view(np.uint8).reshape(geometry.height, geometry.width, 4),
+            value_range=value_range.range_up_to(automatic_high) if automatic else (low, high),
+        )
 
     # --------------------------------------------
     # Probes
