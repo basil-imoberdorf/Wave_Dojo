@@ -238,9 +238,11 @@ The packages build on each other: do them in order, one at a time.
   2. **Hit testing** in Qt-free code: the topmost node at a point. Sources, Probes and Optical Axes lie above the Optical Elements and are hit within a few screen pixels of their line. Among Optical Elements, the last in tree order wins. `raster/geometry.py` has `contains`, `local_bounds` and `boundary_points`.
   3. **Click to select**, shared with the Project tree and the Properties panel. A click that turns into a drag pans and selects nothing.
 - **Watch out:** the outline must show the same shape as the grid holds. Test it against the rasterizer, not only by eye. Every Frame repaints the view, so cache the outlines and rebuild them only when the Scene changes.
+- **Watch out:** playback has almost no time to spare (WP2.3: 58–61 Frames per second in a real fullscreen window at 2048²). Profile what a Frame costs on the GUI thread first, and gain some headroom before adding the overlays.
 - **Acceptance:**
   - For every element type, rotated and off centre: points just inside the drawn outline (half a cell) are in the element for the rasterizer, and points just outside are not.
   - Outlines are clearly visible on all colormaps. Screenshots of the double slit and the Lens on Red-White-Blue are checked by eye.
+  - Outlines stay thin and sharp down to the deepest zoom (8 cells across), with no visible corners on curved surfaces, so that the border between two Materials can be seen there. They show the true, smooth shape, not the cells' staircase (user's wish, 2026-12-22).
   - Clicking selects the right node where a Source lies over a Lens and where two elements overlap.
   - An element attached to an Optical Axis is drawn where it is rasterized, and can be selected.
   - 60 Frames per second at 2048² with overlays, in both views.
@@ -293,6 +295,7 @@ The packages build on each other: do them in order, one at a time.
 - Snap to grid and to other elements (the centre line is in M2), and overlap warning icons in the views.
 - Probes: placement from the Builder, the Probe strip with profile plots. On a 1440 px high screen two views already fill the height, so decide what gives way.
 - In-app help with the consequences listed in SPEC §1.
+- Optional *Show grid cells* at deep zoom: the cell grid, with each cell shaded by its Material as the solver holds it (glass cells are area-weighted mixes, reflective and absorbing ones a staircase, SPEC §3.2).
 
 ## M4: Colour and accuracy upgrades (outline)
 
