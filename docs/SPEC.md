@@ -351,7 +351,7 @@ A new item is named after its type with the lowest free number ("Lens 1").
 |---|---|
 | Edges | reflective white, absorbing violet, periodic yellow |
 | Optical Element outlines | reflective white, absorbing violet, transparent light grey |
-| Sources | cyan: a dot (Point Source), a line (Line Source), a line with an arrow in the emitting direction +x (Gaussian Beam) |
+| Sources | cyan: a dot (Point Source), or a line with arrows in the emitting directions (Line Source and Gaussian Beam): one arrow toward local +x if it is one-sided, one each way if it is two-sided |
 | Probes | orange line |
 | Optical Axis | thin dashed grey line |
 | Selected node | thicker outline and its handles |
