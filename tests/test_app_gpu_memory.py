@@ -55,16 +55,16 @@ GB = 10**9  # [byte]
 @pytest.mark.parametrize(
     ("free", "held", "limit"),
     [
-        (7.5, 0.0, 5.0),  # never more than 5 GB
-        (6.0, 0.0, 5.0),
-        (4.0, 0.0, 3.0),  # 1 GB stays free
-        (4.0, 2.5, 5.0),  # what the present solver and Checkpoints hold counts as free
+        (7.5, 0.0, 6.5),  # all but 1 GB, which stays free
+        (23.0, 0.0, 22.0),  # a larger card
+        (4.0, 0.0, 3.0),
+        (4.0, 2.5, 5.5),  # what the present solver and Checkpoints hold counts as free
         (0.5, 2.0, 1.5),
         (0.7, 0.0, 0.0),
         (None, 0.0, 5.0),  # unknown
     ],
 )
-def test_the_limit_is_5_gb_and_1_gb_stays_free(monkeypatch, free, held, limit):
+def test_the_limit_is_what_is_free_except_1_gb(monkeypatch, free, held, limit):
     monkeypatch.setattr(
         gpu_memory, "free_gpu_memory", lambda: None if free is None else round(free * GB)
     )

@@ -26,7 +26,7 @@ import numpy as np
 
 from wave_dojo.app.calibration import MachineCalibration
 from wave_dojo.app.checkpoints import CheckpointPlan, plan_checkpoints
-from wave_dojo.app.gpu_memory import MAXIMUM_GPU_MEMORY
+from wave_dojo.app.gpu_memory import ASSUMED_MEMORY_LIMIT
 from wave_dojo.model import (
     EdgeKind,
     MaterialKind,
@@ -247,7 +247,7 @@ class PrecomputeEstimate:
 def estimate_precompute(
     project: Project,
     calibration: MachineCalibration | None = None,
-    memory_limit: int = MAXIMUM_GPU_MEMORY,
+    memory_limit: int = ASSUMED_MEMORY_LIMIT,
 ) -> PrecomputeEstimate:
     """Estimate a Precompute of the Project.
 
@@ -256,7 +256,7 @@ def estimate_precompute(
         calibration: this machine's measured speeds. Without one, the times are None and the
             Checkpoint interval is set by the memory alone.
         memory_limit: GPU memory [byte] for the solver and the Checkpoints together
-            (``gpu_memory.gpu_memory_limit``). Default: the most there ever is.
+            (``gpu_memory.gpu_memory_limit``). Default: 5 GB, whatever is free now.
 
     Raises MemoryError for a grid or a number of steps far beyond what a computer can take, before
     the estimate itself would take long.

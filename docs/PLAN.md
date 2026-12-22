@@ -122,7 +122,7 @@ The package in brackets has the details in `docs/plan/M2.md`.
 **First part: the waves follow an edit at once.** Goal: from an edit to the new waves in about 0.1 to 0.15 s at 1024² and 0.13 to 0.6 s at 2048², instead of 0.85 and 1.9 s. A native CUDA solver replaces Taichi ([ADR 0007](adr/0007-native-cuda-solver-replaces-taichi.md)). Planned with the user on 2026-12-22. The second part, optical design, is an outline and gets planned when this one is done.
 
 **Decided with the user**
-- **Checkpoints stay in GPU memory, and only there.** Solver and Checkpoints take at most 5 GB (5·10⁹ byte), and 1 GB always stays free. If that isn't enough there are fewer Checkpoints, never some in host RAM.
+- **Checkpoints stay in GPU memory, and only there.** Solver and Checkpoints may take what is free, except 1 GB, which stays free (until WP3.3 also at most 5 GB, see its notes). If that isn't enough there are fewer Checkpoints, never some in host RAM.
 - **Saving Checkpoints costs at most 5% of a Precompute** (10% until now). At 2048² that means about 10 Checkpoints (0.6 GB) and a recompute of at most about 50 ms.
 - **The Checkpoint budget is no longer a setting.** It goes from the Properties panel and the Project file. Old files still open: the key is read and ignored. `format_version` stays 1.
 - **At most 4,096 different material values** (pairs of 1/n² and σ) in a Scene, enough for roughly 250 different glasses. More is a clear error. The prototype's second, slower kernel for that case is dropped.
@@ -286,7 +286,8 @@ The package in brackets has the details in `docs/plan/M2.md`.
   - A Project file with `checkpoint_budget` opens, and saving it drops the key.
 - **Notes:**
   - **Built:** `Solver.save_state` and `SavedState` (interface), `GpuState` (`cuda_solver.py`: one piece of GPU memory, with its active box), `gpu_memory_limit` (`app/gpu_memory.py`), `prepare_cuda_solver` for the start of the worker. `Simulation` frees the old Checkpoints, reads the limit once, and then plans, follows and reports that one plan. How it works is in the docstrings, the rules in SPEC §4, §4.1, §4.2, §5 and §8.
-  - **How the memory rule was read:** limit = min(5 GB, NVML free + held − 1 GB), and a solver above it is refused, so also one of more than 5 GB when more is free (227 million cells, about 15,000²). If NVML can't be asked, only the 5 GB count.
+  - **Changed afterwards with the user (2026-12-22): the limit of 5 GB is gone, the 1 GB that stays free remains.** Limit = NVML free + held − 1 GB, about 6.4 GB on this card with only the desktop running, which is a solver of about 17,000² cells. The reason is in ADR 0007. The 5 GB are only assumed where NVML can't be asked. Checked by NVML on the Lens at 4096² without a calibration, so with as many Checkpoints as fit: alone 24 Checkpoints and 1.38 GB still free, beside 4 GB of another process 7 and 1.14 GB, the same bits. **All measurements below were made with the 5 GB.** No timing has been taken since: `test_the_lens_at_4096_keeps_to_the_memory_limit_beside_another_program` has new conditions and has to run once on an idle GPU.
+  - **How the memory rule was read at first:** limit = min(5 GB, NVML free + held − 1 GB), and a solver above it is refused, so also one of more than 5 GB when more is free (227 million cells, about 15,000²). If NVML can't be asked, only the 5 GB count.
   - **Deviations:**
     - `prepare_rendering` left the interface, since only Taichi needs it. `TaichiSolver` keeps its own until WP3.6.
     - The unused `gpu_memory_estimate` in `raster/layout.py` went, because its numbers were wrong now.

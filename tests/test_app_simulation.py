@@ -480,8 +480,9 @@ def test_the_gpu_memory_estimate_holds_at_2048():
 
 @pytest.mark.performance
 def test_the_lens_at_4096_keeps_to_the_memory_limit_beside_another_program(simulation_2048):
-    """Alone, and with 4 GB taken by another process: fewer Checkpoints, the same waves, and no
-    lower speed. Slower stepping would mean that Windows has moved memory to host RAM."""
+    """Alone, and with 4 GB taken by another process: 1 GB stays free, fewer Checkpoints, the same
+    waves, and no lower speed. Slower stepping would mean that Windows has moved memory to host
+    RAM. The Checkpoints take what they may, with room left for three at most."""
     simulation_2048.close()  # its Checkpoints (1 GB) would leave too little beside the 4 GB
     completed = subprocess.run(
         [sys.executable, str(Path(__file__).with_name("app_scenarios.py")), "memory-limit"],
@@ -494,8 +495,9 @@ def test_the_lens_at_4096_keeps_to_the_memory_limit_beside_another_program(simul
     alone, beside = report["alone"], report["beside_another_program"]
     print(json.dumps(report, indent=1))
     for run in (alone, beside):
-        assert run["used_memory"] <= 5e9 * 1.01  # [byte] by NVML, which others change too
-        assert run["free_memory"] >= 1e9 * 0.99  # [byte]
+        # [byte] by NVML, which others change too. Memory comes in pieces of 2 MiB, and the lists of
+        # the Sources aren't counted, which takes a little of the 1 GB
+        assert 0.95e9 <= run["free_memory"] <= 1e9 + 3 * run["bytes_per_checkpoint"]
     assert 0 < beside["checkpoint_count"] < alone["checkpoint_count"]
     assert report["same_waves"]
     assert beside["precompute_time"] < 1.1 * alone["precompute_time"]

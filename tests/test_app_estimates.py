@@ -71,7 +71,7 @@ def test_total_steps_cover_the_duration():
 
 
 def test_solver_and_checkpoints_share_the_memory_limit():
-    """A Scene of 4096² cells: at most 5·10⁹ byte together (WP3.3)."""
+    """A Scene of 4096² cells, with the default of 5·10⁹ byte for both together (WP3.3)."""
     long_run = project(visible_cells=4096, duration_periods=400)
     estimate = estimate_precompute(long_run)
     cells = estimate.cell_count  # [-]

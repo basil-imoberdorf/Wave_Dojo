@@ -1,10 +1,10 @@
 """How much GPU memory the solver and its Checkpoints may take (SPEC §4.1).
 
-**The rule** (``gpu_memory_limit``): together at most 5 GB, and 1 GB always stays free for the
-other programs. It is checked before anything is allocated, because there is no error to rely on: on
-a GPU with 0.4 GB free, 1 GB more was allocated without one (WP3.3, driver 616.92, Windows 10).
-Windows makes room, presumably by moving memory that isn't in use to host RAM, which makes this
-program or another one slow.
+**The rule** (``gpu_memory_limit``): they may take what is free, except 1 GB, which stays free for
+the other programs. The more those use, the fewer Checkpoints there are. The limit is checked before
+anything is allocated, because there is no error to rely on: on a GPU with 0.4 GB free, 1 GB more
+was allocated without one (WP3.3, driver 616.92, Windows 10). Windows makes room, presumably by
+moving memory that isn't in use to host RAM, which makes this program or another one slow.
 
 **The free memory** is read from NVML, the library that comes with NVIDIA's driver and that
 ``nvidia-smi`` uses. It needs no CUDA context, so it works on any thread. Loading it takes about
@@ -13,15 +13,15 @@ Freed memory shows at once. New memory may show only after its first use, so rea
 and before allocating.
 
 It reads the first GPU, which is also the one the solver takes unless ``CUDA_VISIBLE_DEVICES`` says
-otherwise. If NVML can't be asked, only the 5 GB count.
+otherwise. If NVML can't be asked, 5 GB are assumed.
 """
 
 import ctypes
 import functools
 import sys
 
-MAXIMUM_GPU_MEMORY = 5 * 10**9  # [byte] for the solver and its Checkpoints together
 GPU_MEMORY_KEPT_FREE = 10**9  # [byte] on the whole GPU, for the other programs
+ASSUMED_MEMORY_LIMIT = 5 * 10**9  # [byte] where the free memory is unknown. It suits an 8 GB card
 
 
 class NotEnoughGpuMemoryError(RuntimeError):
@@ -83,5 +83,5 @@ def gpu_memory_limit(held: int) -> int:
     """
     free = free_gpu_memory()  # [byte]
     if free is None:
-        return MAXIMUM_GPU_MEMORY
-    return min(MAXIMUM_GPU_MEMORY, max(free + held - GPU_MEMORY_KEPT_FREE, 0))
+        return ASSUMED_MEMORY_LIMIT
+    return max(free + held - GPU_MEMORY_KEPT_FREE, 0)

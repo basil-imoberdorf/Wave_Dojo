@@ -72,7 +72,7 @@ def memory_limit() -> None:
     from dataclasses import replace
     from pathlib import Path
 
-    from wave_dojo.app import Simulation, free_gpu_memory, measure_machine
+    from wave_dojo.app import Simulation, free_gpu_memory
     from wave_dojo.model.project_json import load_project
     from wave_dojo.solver.cuda_solver import prepare_cuda_solver
 
@@ -80,7 +80,7 @@ def memory_limit() -> None:
     scene = replace(project.scene, cell_size=project.scene.width / 4096)  # [m]
     project = replace(project, scene=scene)
     prepare_cuda_solver()
-    simulation = Simulation(calibration=measure_machine("test"))
+    simulation = Simulation()  # no calibration: as many Checkpoints as the memory allows
     states = []
 
     def run() -> dict:
@@ -103,6 +103,7 @@ def memory_limit() -> None:
             "used_memory": free_before - free,
             "free_memory": free,
             "checkpoint_count": result.checkpoint_count,
+            "bytes_per_checkpoint": result.estimate.checkpoint_plan.bytes_per_checkpoint,
             "interval": result.estimate.checkpoint_plan.interval,
             "steps": result.last_step,
             "precompute_time": sorted(times)[1],
