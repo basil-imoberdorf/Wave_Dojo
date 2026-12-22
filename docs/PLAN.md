@@ -335,10 +335,17 @@ The package in brackets has the details in `docs/plan/M2.md`.
   2. **Time:** a launch advances up to 6 steps and works on whole tiles, so the cost follows the tiles that the active region touches, and a launch of 2 steps costs about as much as one of 6. An absorbing Material no longer makes a difference (48–49 against 46 G/s), so its separate rate can probably go.
   3. **Shorter calibration.** It takes 3 s since WP3.3 (7 s with Taichi). Aim for under 2 s.
   4. Checkpoint memory is GPU memory in the Properties panel, the status bar and the warnings. The advice to raise the Checkpoint budget goes. SPEC §4.2.
+  5. **Use the Checkpoint that fits but is never used** (WP3.3 notes). Added with the user on 2026-12-22.
+  6. **Find out why a first run is sometimes about 0.3 s slower** (WP3.3 notes: 2 of 5 series). Single edits after a pause are the normal use, so this would spoil WP3.5. A guess, not tested: the GPU's clocks are low after idling. Record the cause and what could be done about it. A remedy that keeps the GPU busy or its clocks high is the user's decision. Added with the user on 2026-12-22.
+- **Watch out:**
+  - The formula in the WP3.3 notes, ceil(N / (fitting + 1)), plans one Checkpoint too many when fitting + 1 divides N: N = 12 and room for one gives an interval of 6 and Checkpoints at 6 and 12. The shortest interval that keeps to the memory is floor(N / (fitting + 1)) + 1, then rounded up to whole launches.
+  - The CUDA context exists before the free memory is read, so NVML has already subtracted it. It belongs in the memory that is shown, but must not count a second time against the memory limit.
+  - The estimate runs at every edit, so it must stay quick: WP3.5 has 0.12 s from an edit to the new waves.
 - **Acceptance:**
-  - Estimated and measured Precompute time differ by at most 10%, for all examples at 1024² and 2048² and for the Lens at 4096², on an idle GPU.
+  - Estimated and measured Precompute time differ by at most 10%, for all examples at 1024² and 2048² and for the Lens at 4096², on an idle GPU. The measured time is the median of several runs, because the speed varies by ±5% with where the arrays lie in memory (WP3.2).
   - Estimated GPU memory, Checkpoints included, is within 5% of what NVML shows.
   - Around the 10 s limit, a Scene just below starts by itself and one just above waits for the button.
+  - The Checkpoints never take more than the memory left for them, for any number of steps, and room for one gives one (if the run is long enough to be worth it).
 
 ### WP3.5: The waves follow at once
 - [ ] **Status**: open
@@ -353,6 +360,7 @@ The package in brackets has the details in `docs/plan/M2.md`.
   - 9 of 177 GUI tests failed with the prototype, probably because the test doubles lack its new argument. That was never confirmed.
   - A Preview of a cancelled Precompute may arrive after the next edit. It must never be shown.
   - The prototype draws the views as they were when the Precompute started. A zoom in the meantime needs a new request.
+  - **The first edit after a pause** may be about 0.3 s slower (WP3.4, deliverable 6). Measure it separately from edits in quick succession, and report both.
 - **Acceptance:**
   - From an edit to the new waves at the moment on screen, playhead at 5% / 90%: under 0.12 / 0.2 s at 1024² and under 0.17 / 0.65 s at 2048² (prototype: 0.09 / 0.15 and 0.13 / 0.57 s).
   - No grey at all when the new waves arrive within 0.2 s.
