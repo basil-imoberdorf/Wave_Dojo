@@ -17,7 +17,8 @@ rasterizing or touching the GPU.
   included.
 - **Longest seek:** loading a Checkpoint plus the longest recompute from it. SPEC §4.1 warns
   above 0.5 s.
-- **Cells per wavelength** in the densest Material, λ / (n_max dx). SPEC §3.3 warns below 6.
+- **Cells per wavelength** in the densest Material, λ / (n_max dx), with λ the shortest vacuum
+  wavelength in use. SPEC §3.3 warns below 6.
 """
 
 import ctypes
@@ -30,7 +31,15 @@ import numpy as np
 
 from wave_dojo.app.calibration import MachineCalibration
 from wave_dojo.app.checkpoints import CheckpointPlan, plan_checkpoints
-from wave_dojo.model import MaterialKind, PointSource, Project, Scene, SimulationSettings, Source
+from wave_dojo.model import (
+    EdgeKind,
+    MaterialKind,
+    PointSource,
+    Project,
+    Scene,
+    SimulationSettings,
+    Source,
+)
 from wave_dojo.raster import GridLayout, grid_layout
 from wave_dojo.raster.layout import BYTES_PER_FLOAT32, GPU_FIELDS_PER_CELL
 from wave_dojo.solver import stable_time_step
@@ -40,6 +49,9 @@ from wave_dojo.solver.sources import DIPOLE_REACH
 DEFAULT_CHECKPOINT_BUDGET_SHARE = 0.25  # [-] share of system RAM (SPEC §4.1)
 SEEK_TIME_LIMIT = 0.5  # [s] longest acceptable seek (SPEC §4.1, §8)
 MINIMUM_CELLS_PER_WAVELENGTH = 6.0  # [-] below this the Scene warns (SPEC §3.3, ADR 0005)
+# The longest wave that the Sponge Layer absorbs within the limits of V4 (SPEC §3.4): 0.24% of the
+# amplitude comes back at 0°, and 4.1% at 45°
+LONGEST_ABSORBED_WAVELENGTH = 2.5  # [Design Wavelengths]
 TAICHI_ALLOCATION_BLOCK = 32 * 2**20  # [byte] Taichi 1.7.4 allocates GPU memory in these blocks
 TAICHI_START_MEMORY = 221 * 2**20  # [byte] what ``initialize_taichi`` takes (SPEC §4.2, WP1.16)
 # The shortest worthwhile Checkpoint interval: the recompute between two Checkpoints should take
@@ -114,8 +126,9 @@ def has_absorbing_material(scene: Scene) -> bool:
 
 
 def cells_per_wavelength(scene: Scene) -> float:
-    """Cells per wavelength [-] in the densest Material, λ / (n_max dx) (SPEC §3.3)."""
-    return scene.design_wavelength / (maximum_refractive_index(scene) * scene.cell_size)
+    """Cells per wavelength [-] in the densest Material, λ / (n_max dx), at the shortest vacuum
+    wavelength λ in use (SPEC §3.3)."""
+    return scene.shortest_wavelength / (maximum_refractive_index(scene) * scene.cell_size)
 
 
 def resolution_warning(scene: Scene) -> str | None:
@@ -128,6 +141,23 @@ def resolution_warning(scene: Scene) -> str | None:
         f"{MINIMUM_CELLS_PER_WAVELENGTH:.0f} recommended). Waves will travel at the wrong "
         "speed, Lenses will focus short and Pulses will spread out. Set more cells per "
         "wavelength in the Scene."
+    )
+
+
+def reflection_warning(scene: Scene) -> str | None:
+    """What to say if a wave is too long for the Sponge Layers, which are sized for the Design
+    Wavelength, else None."""
+    longest = max((scene.design_wavelength, *scene.source_wavelengths))  # [m]
+    edges = scene.edges
+    if (
+        longest <= LONGEST_ABSORBED_WAVELENGTH * scene.design_wavelength
+        or EdgeKind.ABSORBING not in (edges.left, edges.right, edges.bottom, edges.top)
+    ):
+        return None
+    return (
+        f"The wavelength of a Source is {longest / scene.design_wavelength:.1f} times the Design "
+        "Wavelength. Absorbing Edges are made for the Design Wavelength and throw back a visible "
+        f"part of waves more than {LONGEST_ABSORBED_WAVELENGTH} times as long."
     )
 
 
@@ -284,8 +314,8 @@ def estimate_precompute(
     time_step = stable_time_step(scene.cell_size)  # [s]
     if cell_count > MAXIMUM_CELLS:
         raise MemoryError(
-            f"a grid of {cell_count:.2g} cells is too large. Use a smaller Scene or fewer cells "
-            "per wavelength"
+            f"a grid of {cell_count:.2g} cells is too large. Use a smaller Scene, fewer cells "
+            "per wavelength or longer wavelengths"
         )
     if project.simulation.duration / time_step > MAXIMUM_STEPS:
         raise MemoryError(
@@ -300,7 +330,11 @@ def estimate_precompute(
         budget,
         minimum_checkpoint_interval(calibration, cell_count, absorbing),
     )
-    warnings = [warning] if (warning := resolution_warning(scene)) is not None else []
+    warnings = [
+        warning
+        for warning in (resolution_warning(scene), reflection_warning(scene))
+        if warning is not None
+    ]
     if plan.memory > RAM_WARNING_SHARE * total_memory:
         warnings.append(
             f"The Checkpoints would take {plan.memory / 2**30:.1f} GiB of "

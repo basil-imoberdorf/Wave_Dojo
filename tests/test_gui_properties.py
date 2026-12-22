@@ -191,16 +191,23 @@ def hands(make_hands):
 # ============================================
 
 
+@pytest.mark.parametrize("as_frequency", [False, True], ids=["wavelength", "frequency"])
 @pytest.mark.parametrize("path", EXAMPLES, ids=lambda path: path.stem)
-def test_tabbing_through_all_fields_of_an_example_changes_nothing(make_hands, path):
-    """The acceptance criterion, with the Tab key."""
-    hands = make_hands(load_project(path))
+def test_tabbing_through_all_fields_of_an_example_changes_nothing(make_hands, path, as_frequency):
+    """The acceptance criterion, with the Tab key, also with a Source of another wavelength."""
+    project = load_project(path)
+    odd = replace(project.scene.sources[0], wavelength=443.123456789012e-9)  # [m]
+    hands = make_hands(add_node(project, odd).project)
     before = hands.project
+    if as_frequency:
+        hands.click_node(SCENE_PATH)
+        hands.click(hands.widget("type_frequency"))
     nodes = (SCENE_PATH, SIMULATION_PATH, DISPLAY_PATH, *listed_paths(before))
     for node in nodes:
         hands.click_node(node)
         assert hands.document.selection == node
         fields = [field for line in hands.panel._lines for field in line.typed_fields()]
+        fields = [field for field in fields if field.isEnabled()]  # Tab skips greyed ones
         fields[0].setFocus()
         seen = []
         for _ in range(100):  # until the keyboard has left the panel
@@ -698,3 +705,34 @@ def test_an_element_on_an_optical_axis(make_hands):
     assert hands.document.selection == second
     hands.press(Qt.Key.Key_Delete)
     assert len(hands.project.scene.optical_elements[0].entries) == 1
+
+
+# ============================================
+# Wavelength or frequency (WP2.5b)
+# ============================================
+
+
+def test_the_other_of_wavelength_and_frequency_is_greyed_out(hands):
+    before = hands.project
+    hands.click_node(SOURCE_PATH)
+    wavelength, frequency = ("wavelength",), ("frequency",)
+    assert hands.widget(*wavelength).text() == "0.55"
+    assert hands.widget(*frequency).text() == "545.0771964"
+    assert hands.widget(*wavelength).isEnabled() and not hands.widget(*frequency).isEnabled()
+    hands.click(hands.widget("type_frequency"))
+    assert hands.widget(*frequency).isEnabled() and not hands.widget(*wavelength).isEnabled()
+    hands.click_node(SCENE_PATH)  # the choice is the same for the Design Wavelength
+    assert not hands.widget("design_wavelength").isEnabled()
+    assert hands.project is before and hands.edits == 0
+    hands.click_node(SOURCE_PATH)
+    hands.type("666.2", *frequency)
+    assert hands.node.wavelength == pytest.approx(450.0037e-9, rel=1e-6) and hands.edits == 1
+    assert "0.55" in " ".join(hands.panel.calculated.notes)
+
+
+def test_switching_while_a_wavelength_is_being_typed(hands):
+    hands.click_node(SOURCE_PATH)
+    hands.begin("0.45", "wavelength")
+    hands.click(hands.widget("type_frequency"))
+    assert hands.node.wavelength == 450e-9 and hands.edits == 1
+    assert hands.widget("frequency").text() == "666.2054622"

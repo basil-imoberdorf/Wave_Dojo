@@ -37,10 +37,12 @@ eigenvalue above the checkerboard's 32/3, and the Courant limit √(3/8) still h
 """
 
 import math
+from collections.abc import Iterable
+from itertools import pairwise
 
 import numpy as np
 
-from wave_dojo.model import SPEED_OF_LIGHT
+from wave_dojo.model import SPEED_OF_LIGHT, ContinuousWave, Source
 
 LAPLACIAN_CENTRE_WEIGHT = -30.0 / 12.0  # [-] per axis, times u at the cell itself
 LAPLACIAN_NEAR_WEIGHT = 16.0 / 12.0  # [-] times u at offset ±1
@@ -50,6 +52,8 @@ COURANT_LIMIT = math.sqrt(3.0 / 8.0)  # [-] c₀Δt/dx ≤ √(4 / (32/3)): chec
 COURANT_NUMBER = STABILITY_FRACTION * COURANT_LIMIT  # [-] c₀Δt/dx = 0.5818
 COURANT_SQUARED = COURANT_NUMBER**2  # [-] (c₀Δt/dx)² = 0.33844, multiplies 1/n² per cell
 INTENSITY_TIME_CONSTANT_IN_PERIODS = 2.0  # [-] τ_I in Periods (SPEC §3.6)
+INTENSITY_TIME_CONSTANT_IN_BEATS = 4.0  # [-] τ_I in beat periods, where wavelengths differ
+LONGEST_INTENSITY_TIME_CONSTANT_IN_PERIODS = 10.0  # [-] upper limit of that
 INTENSITY_UPDATE_INTERVAL = 2  # [-] steps between Intensity updates (SPEC §3.6)
 
 
@@ -69,9 +73,32 @@ def stable_time_step(cell_size: float) -> float:
     return COURANT_NUMBER * cell_size / SPEED_OF_LIGHT
 
 
-def intensity_time_constant(design_wavelength: float) -> float:
-    """τ_I [s] of the Intensity moving average: 2 Periods at a vacuum Design Wavelength [m]."""
-    return INTENSITY_TIME_CONSTANT_IN_PERIODS * design_wavelength / SPEED_OF_LIGHT
+def intensity_time_constant(design_wavelength: float, sources: Iterable[Source] = ()) -> float:
+    """τ_I [s] of the Intensity moving average (SPEC §3.6).
+
+    2 Periods at the vacuum Design Wavelength [m], unless Continuous Waves of different wavelengths
+    beat: u² then swings by up to 100% of its mean with the beat period T_b = 1/|f₁ − f₂|, and the
+    average lets 1/√(1 + (2π τ_I / T_b)²) of that through. So τ_I is 4 T_b, but between 2 and 10
+    Periods. 4 T_b leaves ±4%, as much as 2 Periods leave of a single wave's own ripple, whose
+    period is half a Period. The upper limit keeps the view following changes: slower beats (T_b
+    above 2.5 Periods) are averaged less and less, and stay visible as what they are.
+
+    With three or more wavelengths the slowest beat counts. Pulses and Wave Packets don't, because
+    they meet other waves only for a moment, and a longer average would only dim them.
+    """
+    shortest = INTENSITY_TIME_CONSTANT_IN_PERIODS * design_wavelength / SPEED_OF_LIGHT  # [s]
+    frequencies = sorted(
+        {
+            SPEED_OF_LIGHT / source.emitted_wavelength(design_wavelength)
+            for source in sources
+            if isinstance(source.time_signal, ContinuousWave)
+        }
+    )  # [Hz]
+    if len(frequencies) < 2:
+        return shortest
+    slowest_beat = 1.0 / min(higher - lower for lower, higher in pairwise(frequencies))  # [s] T_b
+    longest = LONGEST_INTENSITY_TIME_CONSTANT_IN_PERIODS * design_wavelength / SPEED_OF_LIGHT  # [s]
+    return max(shortest, min(INTENSITY_TIME_CONSTANT_IN_BEATS * slowest_beat, longest))
 
 
 def updates_intensity(step_number: int) -> bool:

@@ -31,11 +31,11 @@ The distance over which an absorbing Material reduces a wave's amplitude to 1/e 
 _Avoid_: Damping, sigma (in the UI), penetration depth
 
 **Design Wavelength**:
-The single vacuum wavelength shared by every Source in a Scene, at which every Material's refractive index is evaluated.
+The vacuum wavelength of a Scene at which every Material's refractive index is evaluated, and which every Source emits that has no wavelength of its own.
 _Avoid_: Reference wavelength, lambda (in the UI)
 
 **Period**:
-One oscillation period at the Design Wavelength. The interface uses it as the unit for simulated time and playback speed.
+One oscillation period at the Design Wavelength. The interface uses it as the unit for simulated time and playback speed. Only a Source's ramp time and envelope width count in Periods of the Source's own wavelength.
 _Avoid_: Cycle
 
 **Lens**:
@@ -63,7 +63,7 @@ The distance along an Optical Axis between an Optical Element and the one before
 _Avoid_: Spacing, offset
 
 **Source**:
-Anything placed in the Scene that emits waves. Its shape is a Point Source, Line Source or Gaussian Beam, and its time signal is a Continuous Wave, a Pulse or a Wave Packet.
+Anything placed in the Scene that emits waves. Its shape is a Point Source, Line Source or Gaussian Beam, and its time signal is a Continuous Wave, a Pulse or a Wave Packet. It has a wavelength of its own or follows the Design Wavelength.
 _Avoid_: Light source, emitter
 
 **Point Source**:
@@ -160,7 +160,7 @@ The plot showing the instantaneous scalar wave value u over the Scene.
 _Avoid_: Field plot, wave plot
 
 **Intensity view**:
-The plot showing intensity, defined as the exponential moving average of u² with a time constant of two Periods.
+The plot showing intensity, defined as the exponential moving average of u² with a time constant of two Periods, or up to ten where Continuous Waves of different wavelengths beat.
 _Avoid_: Intensity plot, energy plot, amplitude plot
 
 **Gain**:

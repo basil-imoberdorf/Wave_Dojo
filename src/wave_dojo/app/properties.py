@@ -13,6 +13,7 @@ shown              stored      conversion
 =================  ==========  ================================================================
 µm                 m           10⁻⁶, exactly as if the number had been written in m
 Periods (fs)       s           × T = λ / c₀ [s], and 10⁻¹⁵ s for fs
+THz                m           λ = c₀ / f, f in 10¹² Hz
 °                  rad         × π / 180
 absorption length  σ in 1/s    ``conversions.damping_from_absorption_length`` (SPEC §3.2)
 cells per λ        dx in m     dx = λ / cells
@@ -20,8 +21,13 @@ GiB                byte        × 2³⁰, rounded to a whole byte
 × width, × height  m           × the Scene's extent along that axis [m] (relative positions)
 =================  ==========  ================================================================
 
-λ is the Design Wavelength. The user may also type a value in one of the unit's ``others``, such
-as "550 nm".
+λ is the Design Wavelength, except for the times of a Source that count in Periods of its own
+wavelength (``Unit.of_the_source``), and for the cells per λ (``conversions``). The user may also
+type a value in one of the unit's ``others``, such as "550 nm".
+
+**Wavelength and frequency** are two fields for one attribute (``NumberField.stored_as``): the model
+stores λ, and f = c₀/λ. One of them is typed and the other only shown, as a preference of the panel
+says.
 
 **Fields without an attribute of their own:** the Scene's cells per wavelength (its cell size), and
 whether the views are linked. A ``ToggleField`` may change several attributes at once. A
@@ -52,6 +58,7 @@ from wave_dojo.app.estimates import checkpoint_budget
 from wave_dojo.app.number_text import GIBIBYTE, short_text
 from wave_dojo.model import (
     MATERIAL_LIBRARY_NAMES,
+    SPEED_OF_LIGHT,
     AbsorbingMaterial,
     AxisEntry,
     BasicShape,
@@ -86,6 +93,7 @@ from wave_dojo.model import (
     WavePacket,
     period,
 )
+from wave_dojo.model.common import positive
 
 FEMTOSECOND = 1e-15  # [s]
 CELLS_PER_WAVELENGTH = "cells_per_wavelength"  # the attribute that stands for Scene.cell_size
@@ -101,8 +109,8 @@ type Read = Callable[[str], object]  # the present value of a neighbouring attri
 
 @dataclass(frozen=True, kw_only=True)
 class Unit:
-    """How a stored number is shown and typed. The functions take the number and the Design
-    Wavelength [m]."""
+    """How a stored number is shown and typed. The functions take the number and a wavelength [m]:
+    the Design Wavelength, or the one that the Source emits if ``of_the_source``."""
 
     symbol: str
     to_shown: Callable[[float, float], float | Decimal]
@@ -110,6 +118,7 @@ class Unit:
     # other units the user may type, with their conversion to the stored number
     others: Mapping[str, Callable[[Decimal, float], float]] = field(default_factory=dict)
     note: Callable[[float, float], str] | None = None  # the stored number in another unit
+    of_the_source: bool = False
 
 
 def _in_metres(exponent: int) -> Callable[[Decimal, float], float]:
@@ -150,6 +159,46 @@ PERIODS = Unit(
     to_model=lambda number, wavelength: float(number) * period(wavelength),
     others={"fs": lambda number, _wavelength: float(number.scaleb(-15))},
     note=lambda time, _wavelength: f"({short_text(time / FEMTOSECOND)} fs)",
+)
+PERIODS_OF_THE_SOURCE = replace(PERIODS, of_the_source=True)
+
+
+def _checked(value: float) -> float:
+    """A typed length or frequency that can be converted: greater than 0 and not infinite."""
+    if math.isinf(value):
+        raise OverflowError
+    return positive("value", value)
+
+
+def _wavelength_from(frequency_exponent: int) -> Callable[[Decimal, float], float]:
+    """A typed frequency × 10^exponent [Hz] as a vacuum wavelength λ = c₀/f [m]."""
+
+    def convert(number: Decimal, _wavelength: float) -> float:
+        frequency = _checked(float(number.scaleb(frequency_exponent)))  # [Hz]
+        return _checked(SPEED_OF_LIGHT / frequency)
+
+    return convert
+
+
+# the frequency f = c₀/λ of a stored vacuum wavelength
+TERAHERTZ = Unit(
+    symbol="THz",
+    to_shown=lambda wavelength, _: SPEED_OF_LIGHT / wavelength * 1e-12,
+    to_model=_wavelength_from(12),
+    others={"PHz": _wavelength_from(15), "GHz": _wavelength_from(9), "Hz": _wavelength_from(0)},
+)
+
+
+def _positive_length(convert: Callable[[Decimal, float], float]) -> Callable[..., float]:
+    """A conversion to a length [m] that refuses what isn't greater than 0."""
+    return lambda number, wavelength: _checked(convert(number, wavelength))
+
+
+# of a Source: its times are shown in Periods of it, so it must make sense also within a Draft
+POSITIVE_MICROMETRES = replace(
+    MICROMETRES,
+    to_model=_positive_length(MICROMETRES.to_model),
+    others={symbol: _positive_length(convert) for symbol, convert in MICROMETRES.others.items()},
 )
 DEGREES = Unit(
     symbol="°",
@@ -217,12 +266,13 @@ PLAIN_NUMBER = _as_it_is("")
 
 @dataclass(frozen=True, kw_only=True)
 class Special:
-    """The one value of a number field that isn't a number: a flat surface, a collimated beam or
-    the default Checkpoint budget. The panel has a button for it beside the number."""
+    """The one value of a number field that isn't a number: a flat surface, a collimated beam, the
+    default Checkpoint budget, or a wavelength that follows the Design Wavelength. The panel has a
+    button for it beside the number."""
 
     value: object  # the stored value
     label: str  # of the button
-    shown: str  # in the field, in place of a number
+    shown: str | None  # in the field, in place of a number. None: the number it stands for
     tooltip: str
     # the number to start from when it is switched off, from the neighbours and the Project
     start: Callable[[Read, Project], object]
@@ -251,6 +301,13 @@ class NumberField(Field):
     # for a position: the Scene's attribute with its extent along the same axis. The panel then has
     # a button that centres it, and may show it relative to the extent (``position_unit``).
     extent: str | None = None
+    # the attribute it shows and changes, if not ``name``: a frequency is stored as a wavelength
+    stored_as: str | None = None
+    # for a wavelength or frequency, where None stands for the Design Wavelength
+    follows_design_wavelength: bool = False
+    # typed only while the panel's ``type_frequency`` is on (True) or off (False), otherwise only
+    # shown. None: always typed
+    typed_as_frequency: bool | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -268,6 +325,8 @@ class ToggleField(Field):
 class PreferenceField(Field):
     """On or off, for a way in which the panel works: an attribute of ``PanelPreferences``. It is
     the same for all nodes and Projects, and switching it is no Edit."""
+
+    states: tuple[str, str] = ("Off", "On")  # what its button says
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -522,6 +581,52 @@ def _one_sided(remains: str) -> ToggleField:
     )
 
 
+def _wavelength_and_frequency(
+    name: str, frequency_name: str, label: str, unit: Unit, tooltip: str, **options
+) -> tuple[NumberField, NumberField, PreferenceField]:
+    """A wavelength, its frequency, and the switch that says which of the two is typed.
+
+    Args:
+        name: the attribute with the wavelength.
+        frequency_name: what the field of the frequency is called.
+        label, unit, tooltip: of the wavelength.
+        options: more attributes of the wavelength's field.
+    """
+    follows = "special" in options
+    return (
+        NumberField(
+            name=name,
+            label=label,
+            unit=unit,
+            tooltip=tooltip,
+            typed_as_frequency=False,
+            follows_design_wavelength=follows,
+            **options,
+        ),
+        NumberField(
+            name=frequency_name,
+            stored_as=name,
+            label="Frequency",
+            unit=TERAHERTZ,
+            tooltip=(
+                "The speed of light divided by the wavelength in vacuum, so 550 nm are 545.1 THz.\n"
+                "It stays the same inside glass, where the wave is shorter and slower."
+            ),
+            typed_as_frequency=True,
+            follows_design_wavelength=follows,
+        ),
+        PreferenceField(
+            name="type_frequency",
+            label="Type in",
+            states=("Wavelength", "Frequency"),
+            tooltip=(
+                "Which of the two you type. The other one is calculated and shown in grey.\n"
+                "Switching changes neither of them."
+            ),
+        ),
+    )
+
+
 def _visible_view(name: str, other_name: str, is_field_view: bool, heading: str) -> ToggleField:
     """A Project file may hide both views, and the window then shows the Field view."""
 
@@ -564,11 +669,15 @@ FIELDS: dict[type, tuple[Entry, ...]] = {
                 "and the\nGaps on an Optical Axis, stay as they are."
             ),
         ),
-        _length(
+        *_wavelength_and_frequency(
             "design_wavelength",
+            "design_frequency",
             "Design Wavelength",
-            "The wavelength in vacuum of every Source. 550 nm can be typed as 0.55 or as 550 nm.\n"
-            "Changing it keeps the cells per wavelength. All other lengths and times stay.",
+            MICROMETRES,
+            "The wavelength in vacuum of every Source that has none of its own, and the one at\n"
+            "which glass has its refractive index. 550 nm can be typed as 0.55 or as 550 nm.\n"
+            "Changing it keeps the cells per wavelength, and the number of oscillations in a\n"
+            "Source's ramp or Pulse. All other lengths and times stay.",
             heading="Wave and grid",
         ),
         NumberField(
@@ -576,7 +685,8 @@ FIELDS: dict[type, tuple[Entry, ...]] = {
             label="Cells per wavelength",
             unit=PLAIN_NUMBER,
             tooltip=(
-                "Grid cells per Design Wavelength in vacuum, which sets the cell size.\n"
+                "Grid cells per wavelength in vacuum, which sets the cell size. The shortest\n"
+                "wavelength counts: the Design Wavelength, or a shorter one of a Source.\n"
                 "More cells are more accurate. Twice as many take 4 times the memory and\n"
                 "about 8 times as long."
             ),
@@ -598,7 +708,8 @@ FIELDS: dict[type, tuple[Entry, ...]] = {
             label="Duration",
             unit=PERIODS,
             tooltip=(
-                "Simulated time. In one Period, light travels one Design Wavelength in vacuum.\n"
+                "Simulated time, in Periods of the Design Wavelength. In one Period, light\n"
+                "travels one Design Wavelength in vacuum.\n"
                 "In fs: type for example 500 fs."
             ),
         ),
@@ -680,7 +791,8 @@ FIELDS: dict[type, tuple[Entry, ...]] = {
             name="playback_speed",
             label="Playback speed",
             unit=PERIODS_PER_SECOND,
-            tooltip="Simulated Periods per second of real time, from 0.25 to 20.",
+            tooltip="Simulated Periods of the Design Wavelength per second of real time,\n"
+            "from 0.25 to 20.",
             heading="Playback",
         ),
     ),
@@ -830,12 +942,32 @@ FIELDS: dict[type, tuple[Entry, ...]] = {
             ),
             heading="Wave",
         ),
+        *_wavelength_and_frequency(
+            "wavelength",
+            "frequency",
+            "Wavelength",
+            POSITIVE_MICROMETRES,
+            "In vacuum. 550 nm can be typed as 0.55 or as 550 nm.\n"
+            "A shorter one than all others makes the grid finer: half of it takes 4 times the\n"
+            "memory and about 8 times as long.",
+            special=Special(
+                value=None,
+                label="Design",
+                shown=None,
+                tooltip=(
+                    "On: this Source has the Scene's Design Wavelength and follows its changes.\n"
+                    "Type a number to give the Source a wavelength of its own."
+                ),
+                start=lambda read, project: project.scene.design_wavelength,
+            ),
+        ),
         ChoiceField(name="time_signal", label="Time signal", options=TIME_SIGNAL_OPTIONS),
         NumberField(
             name="start_time",
             label="Start time",
             unit=PERIODS,
-            tooltip="When the Source begins to emit",
+            tooltip="When the Source begins to emit, in Periods of the Design Wavelength like the\n"
+            "time slider. Sources with the same number start together, whatever their wavelength.",
         ),
     ),
     PointSource: (),
@@ -870,8 +1002,9 @@ FIELDS: dict[type, tuple[Entry, ...]] = {
         NumberField(
             name="ramp_time",
             label="Ramp time",
-            unit=PERIODS,
-            tooltip="How long the wave takes to grow to its full amplitude.\n"
+            unit=PERIODS_OF_THE_SOURCE,
+            tooltip="How long the wave takes to grow to its full amplitude, in oscillations of\n"
+            "this Source. Another wavelength keeps their number.\n"
             "A sudden start would emit other wavelengths too.",
         ),
     ),
@@ -879,9 +1012,10 @@ FIELDS: dict[type, tuple[Entry, ...]] = {
         NumberField(
             name="envelope_width",
             label="Envelope width τ",
-            unit=PERIODS,
+            unit=PERIODS_OF_THE_SOURCE,
             tooltip="Duration of the Pulse: the amplitude falls to 61% at τ before and after\n"
-            "its middle, which is emitted 4 τ after the start time.",
+            "its middle, which is emitted 4 τ after the start time. It counts oscillations of\n"
+            "this Source, and another wavelength keeps their number.",
         ),
     ),
     WavePacket: (),
@@ -910,6 +1044,13 @@ class PlacedField:
     def parent(self) -> Path:
         """The way to the object that has the attribute."""
         return self.path[:-1]
+
+    @property
+    def value_path(self) -> Path:
+        """The way from the node to the stored value: ``path``, unless the field shows a value that
+        belongs to another one."""
+        stored_as = getattr(self.field, "stored_as", None)
+        return self.path if stored_as is None else (*self.parent, stored_as)
 
 
 def attribute(owner: object, name: str | int) -> object:

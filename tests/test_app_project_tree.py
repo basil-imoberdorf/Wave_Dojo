@@ -166,3 +166,48 @@ def test_a_scene_without_an_estimate_still_shows_its_grid():
 def test_the_others_have_no_derived_values(path):
     project = project_with(element(BuilderItem.POINT_SOURCE))
     assert texts(project, path) == ({}, ())
+
+
+# ============================================
+# DIFFERENT WAVELENGTHS (WP2.5b)
+# ============================================
+
+
+def notes(project, path):
+    estimate = estimate_precompute(project, FAKE_CALIBRATION)
+    return derived_values(project, path, estimate, ()).notes
+
+
+def with_waves(*wavelengths):
+    """A Lens of glass and a Point Source for each wavelength [m]."""
+    sources = (
+        element(BuilderItem.POINT_SOURCE, name=f"S{index}", wavelength=wavelength)
+        for index, wavelength in enumerate(wavelengths)
+    )
+    return project_with(element(BuilderItem.BICONVEX_LENS, x=40e-6), *sources)
+
+
+def test_differing_wavelengths_are_noted_wherever_glass_or_a_wavelength_is_shown():
+    different = with_waves(None, 450e-9)
+    for path in (SCENE_PATH, NodePath(ELEMENTS, 0), NodePath(SOURCES, 1)):
+        text = " ".join(notes(different, path))
+        assert "0.55 µm" in text, path
+    assert notes(different, NodePath(SOURCES, 0)) == ()  # it has the wavelength n is for
+    alike = with_waves(None, 550e-9)
+    for path in (SCENE_PATH, SIMULATION_PATH, NodePath(ELEMENTS, 0), NodePath(SOURCES, 1)):
+        assert notes(alike, path) == ()
+
+
+def test_the_scene_shows_which_wavelength_sets_the_grid_and_the_longer_average():
+    values, _ = texts(with_waves(None, 450e-9), SCENE_PATH)
+    assert "0.45 µm" in values["Shortest wavelength"] and "S1" in values["Shortest wavelength"]
+    assert values["Intensity averaged over"].startswith("10 Periods")  # the limit: a beat takes 4.5
+    alike, _ = texts(with_waves(None, None), SCENE_PATH)
+    assert "Shortest wavelength" not in alike and "Intensity averaged over" not in alike
+
+
+def test_a_wave_too_long_for_the_sponge_layer_warns():
+    _, warnings = texts(with_waves(2.4 * 550e-9), SCENE_PATH)
+    assert warnings == ()
+    _, warnings = texts(with_waves(2.6 * 550e-9), SCENE_PATH)
+    assert len(warnings) == 1 and "absorb" in warnings[0].lower()

@@ -3,8 +3,8 @@
 File layout: a top-level object with ``format_version``, ``scene``, ``simulation`` and
 ``display``. Every value is in SI units. Choices between kinds (element, geometry, Material,
 Source shape, time signal) are objects with a ``"type"`` key. An infinite radius or focus
-distance is stored as ``null``, so the file is strict JSON (no ``Infinity``). Elements on an
-Optical Axis have no ``pose`` key.
+distance is stored as ``null``, so the file is strict JSON (no ``Infinity``). So is the wavelength
+of a Source that follows the Design Wavelength. Elements on an Optical Axis have no ``pose`` key.
 
 Reading is strict: missing required keys, unknown keys (usually typos), wrong types and invalid
 values are all rejected with a ProjectError that names the place in the file, for example
@@ -178,6 +178,7 @@ def _source_to_dict(source: Source) -> dict:
         "shape": _source_shape_to_dict(source.shape),
         "time_signal": _time_signal_to_dict(source.time_signal),
         "start_time": source.start_time,
+        "wavelength": source.wavelength,
     }
 
 
@@ -608,6 +609,7 @@ def _read_source(data: object, path: str) -> Source:
     shape = reader.tagged("shape", _SOURCE_SHAPE_READERS, "Source shape")
     time_signal = reader.tagged("time_signal", _TIME_SIGNAL_READERS, "time signal")
     start_time = reader.number("start_time", 0.0)
+    wavelength = reader.number_or_null("wavelength", None)
     reader.finish()
     return _build(
         path,
@@ -618,6 +620,7 @@ def _read_source(data: object, path: str) -> Source:
         shape=shape,
         time_signal=time_signal,
         start_time=start_time,
+        wavelength=wavelength,
     )
 
 

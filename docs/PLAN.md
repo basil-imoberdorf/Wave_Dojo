@@ -82,7 +82,7 @@ The packages build on each other: do them in order, one at a time.
 | WP2.4 Automatic Precompute | done | WP2.2 |
 | WP2.5 Project tree and Properties panel | done | WP2.4 |
 | WP2.5a One-sided Sources | open: built, throughput still to be measured | WP2.5 |
-| WP2.5b A wavelength per Source | open | WP2.5a |
+| WP2.5b A wavelength per Source | open: built, a few tests still to be run | WP2.5a |
 | WP2.6 Scene overlays and selection | open | WP2.5b |
 | WP2.7 Mouse editing | open | WP2.6 |
 | WP2.8 Builder | open | WP2.7 |
@@ -317,6 +317,25 @@ The packages build on each other: do them in order, one at a time.
   - Two Sources of different wavelengths in one Scene each give the wave they give alone (superposition, up to rounding), with the right wavelength and amplitude.
   - A Project whose Sources all follow the Design Wavelength gives the same Frames as before, bit for bit.
   - Changing between wavelength and frequency changes nothing in the Project, and tabbing through the fields doesn't either.
+- **Notes:**
+  - **Still to be run, on an idle GPU,** before the status is ticked: `pytest -m performance` (throughput and estimates; together with WP2.5a's), and the test files listed under *Tests* as not run. No acceptance criterion depends on them.
+  - **Built.** `Source.wavelength` (m, `None` follows the Design Wavelength; the key `wavelength` in the file, missing = `null`) and `Source.emitted_wavelength`. `Scene.shortest_wavelength` and `has_other_wavelengths`. `grid_source` takes the Source's own ω for everything, so the kernel didn't change. `Medium.from_rasterized` now also takes the Sources, for τ_I. `app/conversions.py` holds the rules for cell size and times. In the panel: wavelength, frequency, the switch *Type in* and the button *Design*. `DerivedValues.notes` is shown under *Please note*.
+  - **Superposition, measured** (float64 reference, 450 nm at 1 A and 650 nm at 0.7 A, both one-sided, Design Wavelength 550 nm, 10 cells per 450 nm): the field of both together differs from the sum of the two alone by less than 10⁻¹² A. Amplitudes within 0.08% of the set ones in vacuum and 0.02% in glass (n = 1.5). Wavelengths 452.1 and 651.6 nm in vacuum: that is the grid's own error at this resolution, and matches its dispersion relation within 10⁻⁴. Backwards at most 0.08% of the Source's amplitude. The kernel agrees with the reference within 3·10⁻⁵ for four Sources of four wavelengths.
+  - **Bit for bit:** hashes of u^n, u^(n−1) and I at four steps up to 2,001, in the five examples, equal to those of the commit before (eac8462). Compared by hand; no test keeps it, because the bits depend on the GPU.
+  - **Decided: the Design Wavelength always counts as in use** for the cell size, also when every Source has a longer one. n, the Sponge Layer and the Periods refer to it, an empty Scene needs it anyway, and adding a Source that follows it never moves the grid. The price is a finer grid than necessary in that case.
+  - **Decided: τ_I = 4 beat periods, between 2 and 10 Periods,** only for Continuous Waves of different wavelengths. Reasons, response times and the ripple that is left are in SPEC §3.6. 450 and 650 nm: ±5% instead of ±26%. Two nearly equal wavelengths keep pulsing.
+  - **Decided: times.** Changing the wavelength a Source emits rescales its ramp time and envelope width, so the number of oscillations stays. That includes Sources that follow the Design Wavelength when it changes: before this package their times stayed in fs. **The start time counts in Periods of the Design Wavelength,** so that equal numbers start together.
+  - **Decided: the Sponge Layer stays as it is.** Reflections are in SPEC §3.4, at most 0.9% for wavelengths a factor of 2 apart (V4 allows 2% and 5%). From 2.5 Design Wavelengths on it gets too weak, and the Scene warns. At 60° the 800 nm wave reflects 2.7% at a Design Wavelength of 550 nm.
+  - **Existing Projects** keep their exact cell size on loading, and whenever an edit leaves the shortest wavelength as it is.
+  - **No ADR:** the rules are easy to change, and one n for all wavelengths ends with M4. The SPEC holds them.
+  - **Dimensional check:** f = c₀/λ: [m/s]/[m] = [1/s], 1 THz = 10¹² 1/s. Rescaled times t λ₂/λ₁: [s][m]/[m] = [s]. T_b = 1/|f₁ − f₂|: [s]. τ_I/T_b and dx/λ_shortest: [–].
+  - **For WP2.6:** selecting is unchanged. A Source's own wavelength could be shown in its overlay, but nothing is planned. A Gaussian Beam's outline widens with its own wavelength (z_R = π w₀²/λ), so use `emitted_wavelength(design_wavelength)`, never `design_wavelength`.
+  - **For WP2.7 and WP2.8:** go through `edits` (`add_node`, `replace_node`, `delete_node`, `duplicate_node`), which keep the cells per wavelength. An edit that puts a Source into the Scene by hand skips that. Dropped Sources follow the Design Wavelength. The tidy step keeps depending on the Design Wavelength.
+  - **For WP2.9:** half the shortest wavelength takes 4 times the memory and 8 times as long. The status bar says so at both limits, but the panel doesn't point at the Source that causes it, except in *Shortest wavelength*.
+  - **For M4:** `Material.refractive_index_at` can already take any wavelength. One n per cell sits in `Medium.coefficient`, so dispersion needs one run per wavelength. The notes about glass (`derived_values._dispersion_notes`) go then.
+  - **Tests:** new `test_source_wavelengths.py` (6 s). Run and passed, without `performance`: `test_app_conversions`, `_property_editor`, `_edits`, `_document`, `_defaults`, `_estimates`, `_project_tree`, `_project_files`, `_precompute_controller`, `_simulation`, `_worker`, `test_gui_properties`, `_precompute`, `_editor_window`, `test_project_json`, `test_model_validation`, `test_model_imports`, `test_examples`, `test_sources`, `test_source_wavelengths`, `test_solver_interface`, `test_solver_sources`, `test_solver_one_sided_sources` (4 minutes on a busy GPU).
+    - **Not run** (little or nothing in them depends on this package): `test_solver_taichi`, `_active_region`, `_validation`, `_rendering`, `test_gui_viewer`, `_transport`, `_view_header`, `test_app_checkpoints`, `_colormaps`, `_display_scale`, `_gpu_memory`, `_number_text`, `_playback`, `test_raster_*`, `test_material_library`, `test_optical_axis`, `test_smoke`, and everything marked `performance`.
+    - The panel was looked at in offscreen screenshots only, not in the running program.
 
 ### WP2.6: Scene overlays and selection
 - [ ] **Status**

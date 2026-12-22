@@ -16,7 +16,7 @@ Consequences the user must understand, stated in the in-app help:
 
 - Changing the Scene while a simulation is running. Every Scene change triggers a new Precompute.
 - Quantitative lens design, vector electromagnetics, 3D, and nonlinear or time-varying materials.
-- Before milestone M4: dispersion (each wavelength with its own n) and colour rendering. Sources with wavelengths of their own come earlier (WP2.5b), all with n at the Design Wavelength.
+- Before milestone M4: dispersion (each wavelength with its own n) and colour rendering. Sources can have wavelengths of their own (WP2.5b), but glass has the n of the Design Wavelength for all of them, so prisms don't split colours.
 - Any issue tracker or pull-request workflow. This is a solo project.
 
 ## 2. Units and coordinates
@@ -59,7 +59,7 @@ Rasterization details:
 
 The space outside all Optical Elements is vacuum (n = 1). When Optical Elements overlap, the one **lower in the Project tree** wins. Overlaps are allowed (cemented doublets, cutting holes with an "air" element), but the Scene marks each overlap with a warning icon. Two elements overlap when at least one sample lies inside both. Every such pair is reported, even where a third element covers both.
 
-The **Material Library** holds named transparent Materials with Sellmeier coefficients (initially N-BK7, N-SF11, fused silica, CaF₂) and a "Custom n" entry. Custom n must be at least 1: a smaller n makes waves faster than in vacuum, and the automatic time step (§3.3) is only stable up to the vacuum speed of light. Until M4, n is evaluated only at the Design Wavelength. The coefficients must come from a cited primary source (manufacturer datasheet or the original measurement paper), recorded next to the data together with the formula's valid wavelength range. A Scene whose Design Wavelength lies outside the range of a Material Library entry it uses is invalid, because a Sellmeier formula outside its range can give nonsense or pass through a pole. The sources give n relative to air at the wavelength in air. Wave Dojo evaluates the formula at the Design Wavelength without converting: the ambient n = 1 plays the part of air, so a Lens bends light as it does in air. The difference from absolute indices at vacuum wavelengths is at most about 5·10⁻⁴ in n, well inside the qualitative fidelity target (ADR 0003).
+The **Material Library** holds named transparent Materials with Sellmeier coefficients (initially N-BK7, N-SF11, fused silica, CaF₂) and a "Custom n" entry. Custom n must be at least 1: a smaller n makes waves faster than in vacuum, and the automatic time step (§3.3) is only stable up to the vacuum speed of light. Until M4, n is evaluated only at the Design Wavelength, also for Sources with another wavelength. For N-BK7 between 450 and 650 nm this leaves out about 2% in focal length. The Properties panel says so wherever wavelengths differ. The coefficients must come from a cited primary source (manufacturer datasheet or the original measurement paper), recorded next to the data together with the formula's valid wavelength range. A Scene whose Design Wavelength lies outside the range of a Material Library entry it uses is invalid, because a Sellmeier formula outside its range can give nonsense or pass through a pole. The sources give n relative to air at the wavelength in air. Wave Dojo evaluates the formula at the Design Wavelength without converting: the ambient n = 1 plays the part of air, so a Lens bends light as it does in air. The difference from absolute indices at vacuum wavelengths is at most about 5·10⁻⁴ in n, well inside the qualitative fidelity target (ADR 0003).
 
 ### 3.3 Discretization
 
@@ -71,7 +71,7 @@ The **Material Library** holds named transparent Materials with Sellmeier coeffi
 - **Precision:** fields are stored in float32 on the GPU. Source time signals must not be computed from a large time in float32, which would lose precision over long runs. The kernel evaluates them from the step number: the oscillation phase is counted in exact unsigned 32-bit fixed point (units of 2π/2³², increment and offset set up in float64 on the host), and envelopes use the time since the Source started, which is small wherever an envelope is not flat. ωΔt is rounded to a whole number of phase units, which changes ω by less than 10⁻⁸ relative.
 - **Determinism:** the time step must give exactly the same result every time it runs from the same state ([ADR 0002](adr/0002-checkpoints-and-recompute-instead-of-stored-frames.md)). No atomics or unordered reductions in the step kernel.
 - **Active region:** a step computes only the cells in a box outside which u^n, u^(n−1) and I are still exactly 0. The stencil carries a value at most two cells per step, so each step widens the box by two cells on every side and adds the cells of every Source that has started. On a periodic axis, a box that reaches past an Edge covers the whole axis. The results are the same, bit for bit, as computing the whole grid (WP1.12).
-- **Resolution:** the default is 10 cells per vacuum Design Wavelength (ADR 0005). The Scene shows cells per wavelength in the densest Material, λ / (n_max · dx), and warns below 6. At 6 cells per wavelength in glass, V3's focus lies about 2.3% of f from the exact-physics peak (WP1.14).
+- **Resolution:** the default is 10 cells per vacuum wavelength (ADR 0005), counted at the **shortest wavelength in use**: the smallest of the Design Wavelength and all Sources' own ones. The Design Wavelength always counts, also when no Source emits it, because n, the Sponge Layer and the Periods refer to it. The grid is then finer than necessary if all Sources have longer wavelengths; a longer Design Wavelength is the remedy. The Scene shows cells per wavelength in the densest Material, λ / (n_max · dx) at the shortest wavelength, and warns below 6. At 6 cells per wavelength in glass, V3's focus lies about 2.3% of f from the exact-physics peak (WP1.14).
 
 ### 3.4 Edges and the Sponge Layer
 
@@ -87,12 +87,20 @@ The **Material Library** holds named transparent Materials with Sellmeier coeffi
   | Pulse Gaussian Beam, measured at 6 cells per wavelength (V4) | 5.9·10⁻⁴ | 8.7·10⁻⁴ | – | – | – |
 
   §7 V4 allows 2% and 5%. **Grazing incidence is the weak spot** of any sponge: a wave running nearly parallel to an absorbing Edge is partly reflected (the in-app help should say so). A broadband Wave Packet also carries other frequencies, which reflect more: up to 9·10⁻³ at half the design frequency (0–45°). Glass at the Edge reflects less than vacuum.
+- **Other wavelengths** than the Design Wavelength λ_D meet the same layer (WP2.5b). Exact discrete reflection coefficient, worst angle from 0° to 45°, 10 cells per shortest wavelength:
+
+  | Source's wavelength | 450 nm | 650 nm | 400 nm | 800 nm | 800 nm |
+  |---|---|---|---|---|---|
+  | Design Wavelength | 550 nm | 550 nm | 550 nm | 550 nm | 400 nm |
+  | Reflected amplitude | 5.3·10⁻⁴ | 1.3·10⁻³ | 4.4·10⁻⁴ | 2.4·10⁻³ | 8.9·10⁻³ |
+
+  Shorter waves reflect less, longer ones more. At 2.5 λ_D it is 0.24% at 0° and 4.1% at 45°, just within V4's limits, and at 3 λ_D 8% at 45°. So the layer stays as it is, and the Scene warns when a Source's wavelength is longer than 2.5 λ_D and an Edge absorbs.
 - The Sponge Layer is hidden in the views and counts toward the memory estimate.
 - **Grid edges:** the outermost row of cells on every non-periodic axis is reflective: at a reflective Edge it is the Edge itself, and at an absorbing Edge it is the outer end of the Sponge Layer. These rows are part of the reflective mask, so the solver can wrap every neighbour index periodically and needs no boundary branches. A reflective Edge row continues into a neighbouring Sponge Layer, because Edge values are copied outward like Material values.
 
 ### 3.5 Sources
 
-All Sources are **soft**: their term f is *added* to the field, so waves pass back through them. A Source has a Pose, an amplitude A, a shape and a time signal. Every Source in a Scene uses the Design Wavelength λ, with angular frequency ω = 2π c₀ / λ.
+All Sources are **soft**: their term f is *added* to the field, so waves pass back through them. A Source has a Pose, an amplitude A, a shape and a time signal. A Source has its own vacuum wavelength λ or follows the Design Wavelength (WP2.5b), with angular frequency ω = 2π c₀ / λ. Everything below (normalization, focus, dipole, phase per step) uses the Source's own ω. The equation is linear, so waves of different wavelengths pass through each other and simply add up.
 
 **The source term is the derivative of the time signal**, f ∝ ds/dt. A soft line source with f = g(t) δ(x) emits u = (1/(2c)) ∫ g dt each way, so f ∝ ds/dt makes the emitted wave the time signal itself, A s(t − |x|/c): no 90° phase shift, and no static offset left behind (∫ ds/dt dt returns to 0). The time signals below are therefore the waves the Sources emit.
 
@@ -115,7 +123,7 @@ Rasterization and normalization (in the medium at the Source's position):
 **One-sided Sources.** A Line Source or Gaussian Beam emits either to both sides (±x) or, when it is *one-sided*, along local +x only (WP2.5a). New ones from the interface are one-sided. Forwards, both kinds emit the same wave. A Point Source has no direction.
 
 - **Source term.** For u = A s(t − x/c) in front of the line and 0 behind it, §3.1 gives f = c A s′(t) δ(x) − c² A s(t) δ′(x): half of the two-sided term, plus a dipole that follows the signal s itself. Units: (m/s)([u]/s)(1/m) = (m²/s²)[u](1/m²) = [u]/s². It is still *added* to the field, so waves that come back pass through.
-- **On the grid** the dipole is minus the fourth-order central difference, along the normal, of the line's own cells. The grid's response to such a difference is purely imaginary, so with its strength divided by that response the backward plane wave cancels exactly at the Design Wavelength, at any angle, resolution and sub-cell position (measured: below 3·10⁻⁵ A). The dipole reaches two cells beyond the line's, but never past a reflective cell.
+- **On the grid** the dipole is minus the fourth-order central difference, along the normal, of the line's own cells. The grid's response to such a difference is purely imaginary, so with its strength divided by that response the backward plane wave cancels exactly at the Source's wavelength, at any angle, resolution and sub-cell position (measured: below 3·10⁻⁵ A). The dipole reaches two cells beyond the line's, but never past a reflective cell.
 - **Focused beams.** The delays give each point s of the line a wave at the angle φ = atan(s/d) to the normal, and its backward wave is that wave mirrored in the line. It cancels when the dipole there is 1/cos φ stronger (up to φ = 60°). A dipole tilted along each ray would be worse than no correction: it leaves sin²φ / cos φ instead of (1 − cos φ) / (2 cos φ).
 - **What still leaves backwards**, largest amplitude from 2λ behind the line on, at 10 cells per wavelength (`tests/test_solver_one_sided_sources.py`). Diffraction adds waves at an angle θ to the wave of each point, and they cancel only to (1 − cos θ) / (2 cos θ).
 
@@ -130,7 +138,7 @@ Rasterization and normalization (in the medium at the Source's position):
 
 - **One medium.** The dipole is normalized for the medium at the Source's position, like the amplitude. A one-sided Source lying across the surface of a Lens emits some light backwards.
 
-**Time signals** (t measured from when the Source starts, T = one Period):
+**Time signals** (t measured from when the Source starts, T = λ / c₀ = one Period of the Source's own wavelength):
 
 | Signal | s(t) | Parameters (in Periods) |
 |---|---|---|
@@ -140,9 +148,19 @@ Rasterization and normalization (in the medium at the Source's position):
 
 ### 3.6 Intensity
 
-The Intensity view shows the exponential moving average of u², updated **every second step**: the step from n to n + 1 updates it when n + 1 is even, I ← I + (2Δt / τ_I) ((u^(n+1))² − I), with τ_I = 2 Periods. Other steps leave I alone. So I^n includes u^n at every even n. I is part of the solver state and of every Checkpoint.
+The Intensity view shows the exponential moving average of u², updated **every second step**: the step from n to n + 1 updates it when n + 1 is even, I ← I + (2Δt / τ_I) ((u^(n+1))² − I), with τ_I = 2 Periods of the Design Wavelength (longer when Continuous Waves beat, see below). Other steps leave I alone. So I^n includes u^n at every even n. I is part of the solver state and of every Checkpoint.
 
 Updating every second step saves 8 of the step kernel's 28 bytes per cell-update on every other step (WP1.13). τ_I spans about 34 steps at the default resolution, so the average barely changes: on a steady Continuous Wave its mean agrees with the every-step version within 6·10⁻⁵ (2·10⁻³ at 6 cells per wavelength). Step by step the two differ by up to 1.6% of the mean (3.2% at 6 cells per wavelength), because a held value can't follow the every-step version's ±4% ripple at twice the wave frequency.
+
+**Different wavelengths** (WP2.5b). Two Continuous Waves of the frequencies f₁ and f₂ beat: u² grows and fades with the period T_b = 1 / |f₁ − f₂|. Two Periods don't average this out. So when Continuous Waves of different wavelengths are in the Scene, τ_I = 4 T_b, but at least 2 and at most 10 Periods T_D of the Design Wavelength, with T_b of the two nearest frequencies. The average lets 1/√(1 + (2πτ_I/T_b)²) of a beat through: 4% at 4 T_b. It reaches 63% of a new value after τ_I and 95% after 3 τ_I, so 10 Periods take 1 s and 3 s at the playback speed of 10 Periods/s. A longer limit would make the Intensity view lag too far behind the Field view. Pulses and Wave Packets don't count: they pass, and a longer average would only dim them. With one wavelength in use, τ_I is exactly 2 Periods. Ripple that is left for two equal waves at a Design Wavelength of 550 nm, in ± % of the mean:
+
+| Wavelengths | T_b | τ_I | Ripple | Ripple with 2 Periods |
+|---|---|---|---|---|
+| 400 and 800 nm | 1.5 T_D | 5.8 T_D | 5% | 16% |
+| 450 and 650 nm | 2.7 T_D | 10 T_D | 5% | 26% |
+| 540 and 560 nm | 27 T_D | 10 T_D | 41% | 98% |
+
+Nearly equal wavelengths beat too slowly for any useful average. The Intensity view then shows the beat itself, as a slow pulsing.
 
 ## 4. Architecture
 
@@ -161,7 +179,7 @@ app services                        Precompute, playback clock, estimates, docum
 - **CPU hot paths use Numba** where a profile shows they need it, and keep a NumPy reference implementation for tests. Taichi stays the only GPU runtime ([ADR 0004](adr/0004-numba-for-cpu-hot-paths.md)).
 - **The solver interface** ([ADR 0001](adr/0001-pyside6-pyqtgraph-gui-with-headless-taichi-solver.md)) takes rasterized fields plus Source descriptions and provides:
   - allocate and load the medium
-  - load the Sources (model Source descriptions plus the Design Wavelength), rasterized and normalized by the solver package
+  - load the Sources (model Source descriptions plus the Design Wavelength, for those without their own), rasterized and normalized by the solver package
   - set and get state (Checkpoint). Setting a state with u ≠ 0 in a reflective cell is an error.
   - step n times
   - `render(view rectangle, output size, field or intensity, colormap, range)`, returning an RGBA uint8 image the size of the screen view. The view rectangle is in Scene coordinates and the colormap is a lookup table, so the solver knows nothing of Qt. Image rows run upward like the Scene's y axis (row 0 at the bottom). Pixels outside the visible Scene are transparent, which keeps the Sponge Layer hidden. Each pixel averages s × s bilinear samples, with s = cells per pixel rounded up and at most 4, so a zoomed-out view averages unresolved fringes instead of aliasing them. Values are scaled linearly from the range and clamped. For the auto scale (§6) the range may instead be automatic: the largest |u| or I among the image's own pixels, divided by a given number, with a fixed range to fall back on where they are all 0. The range used is returned with the image. Only the display uses it, so it doesn't touch the determinism of the time step.
@@ -210,14 +228,15 @@ Project
 ├── scene
 │   ├── extent (width, height)              [m]
 │   ├── cell_size dx                        [m]
-│   ├── design_wavelength                   [m]   vacuum
+│   ├── design_wavelength                   [m]   vacuum; for n, the Sponge Layer and the Periods, and for Sources without their own
 │   ├── edges: periodic_x, periodic_y; left/right/bottom/top ∈ {reflective, absorbing}
 │   ├── optical_elements  (ordered = tree order; later wins in overlaps; each with an optional name)
 │   │     ├── Lens:          pose, R1, R2 [m, ±∞ allowed], centre_thickness [m], clear_aperture [m], material
 │   │     ├── Curved Mirror: pose, R [m], clear_aperture [m], thickness [m], material (reflective)
 │   │     ├── Basic Shape:   pose, rectangle | circle | ellipse | polygon (local vertices), material
 │   │     └── Optical Axis:  pose, [ (gap [m], element), … ]
-│   ├── sources: name, pose, amplitude, shape (+ parameters, one_sided), time signal (+ parameters), start time
+│   ├── sources: name, pose, amplitude, wavelength [m] (null = Design Wavelength),
+│   │            shape (+ parameters, one_sided), time signal (+ parameters), start time
 │   └── probes:  name, pose, length [m]
 ├── simulation: duration [s], checkpoint_budget [bytes], auto_precompute (bool)
 └── display:    field/intensity colormap, gain, scale mode (fixed | auto),
@@ -236,7 +255,8 @@ Geometry conventions:
 File encoding:
 
 - Strict JSON. An infinite radius or focus distance is stored as `null`. Choices between kinds (element, geometry, Material, Source shape, time signal) are objects with a `"type"` key.
-- Time signal parameters (ramp time, envelope width) and the start time are stored in s like everything else. The defaults of 3 and 2 Periods are converted when a Source is created, so changing the Design Wavelength later does not rescale them.
+- Time signal parameters (ramp time, envelope width) and the start time are stored in s like everything else. The defaults of 3 and 2 Periods are converted when a Source is created. **An edit that changes the wavelength a Source emits rescales its ramp time and envelope width,** so that it keeps its number of oscillations: a new wavelength of its own, or a new Design Wavelength if it follows that. Start times and the duration stay as they are.
+- A Source's `wavelength` is `null` if it follows the Design Wavelength, which is also the default of a missing key. The frequency is never stored. The cell size is read as it is written, whatever the wavelengths.
 - `checkpoint_budget` may be `null`, meaning the default of 25% of the system RAM of the machine running the Precompute.
 - Loading is strict: unknown keys, missing required keys, wrong types and invalid values are rejected with a message naming the place in the file. Keys with a default may be omitted.
 - **Names** (M2) are optional text, not necessarily unique, and may be empty. They only label an entry in the Project tree. An attached element has its own name.
@@ -275,10 +295,14 @@ Dark theme throughout: the window background, panels, menus, dialogs and control
   - F2 or a double-click renames in place: Enter or Tab applies, Esc cancels.
 - **Properties panel** edits every property of the selected node and shows the derived values and warnings from §3.3 and §4.2.
   - Lengths are in µm, times in Periods (fs in brackets), angles in degrees, and an absorbing Material has its absorption length (§3.2).
-  - The Scene's resolution is entered in cells per vacuum wavelength and stored as the cell size. Changing the Design Wavelength keeps the cells per wavelength, so the cell size follows. All other lengths and times stay as they are.
+  - A Source's ramp time and envelope width count in Periods of its own wavelength. Its start time counts in Periods of the Design Wavelength, like the time slider and the duration, so that Sources with the same number start together.
+  - The Scene's resolution is entered in cells per vacuum wavelength (the shortest in use, §3.3) and stored as the cell size. Any edit that changes the shortest wavelength (the Design Wavelength, a Source's wavelength, adding, duplicating or deleting a Source) keeps the cells per wavelength, so the cell size follows in the same edit. If the shortest wavelength stays, so does the cell size, bit for bit. All other lengths stay as they are, and the times follow §5.
+  - **Wavelength or frequency.** The Design Wavelength and every Source show both, f = c₀/λ in THz. The switch *Type in* chooses which one can be typed, by default the wavelength. The other is greyed out. The wavelength is stored, and switching changes nothing in the Project. The switch is a setting like *Relative position* below.
+  - A Source's *Design* button makes it follow the Design Wavelength. Typing a wavelength or frequency gives it its own.
+  - Where wavelengths differ, the Scene, the elements of glass and the Sources concerned show a note that glass has one n for all wavelengths. The Scene also shows the shortest wavelength with its Source, and how long the Intensity is averaged.
   - **Positions.** A button beside x and y puts the node at the middle of the Scene's width or height. *Relative position* shows and takes both as fractions of the Scene's width and height (0.2 is at 20%), with the µm in brackets. "20%" and "10 µm" can be typed either way. Metres are stored in both cases.
   - **Resizing the Scene** leaves everything where it is. With *Scale positions* on, all Sources, Optical Elements and Probes keep their fraction of the width and height instead. Sizes and Gaps stay. The resize and the moves are one edit.
-  - *Relative position* and *Scale positions* are the same for all nodes. They are remembered per computer, not in the Project, and can't be undone, as they change nothing by themselves.
+  - *Relative position*, *Scale positions* and *Type in* are the same for all nodes. They are remembered per computer, not in the Project, and can't be undone, as they change nothing by themselves.
   - **Invalid values.** The typed values are a Draft. While their combination is invalid (for example a clear aperture wider than twice a radius), the fields are marked red with the reason, and the Scene keeps its last valid state. Once the combination is valid, it is applied as one edit. Selecting another node drops an invalid Draft, and the status bar names the lost fields.
   - **When a typed value applies:** on Enter, on Tab, and when the user clicks elsewhere, never at a keystroke. Enter also leaves the field, unless something is to be corrected. Save, New, Open, Quit, the Precompute button and the actions on a node first apply what is being typed. Switching to another program doesn't.
   - **Esc** restores the text from before typing, then discards the Draft, then leaves the field. **Undo** takes back typing in the field, then discards the Draft, and only then takes back an edit.

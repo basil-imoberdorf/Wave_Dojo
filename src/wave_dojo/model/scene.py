@@ -148,6 +148,23 @@ class Scene:
                 )
         self._check_design_wavelength_against_materials()
 
+    @property
+    def source_wavelengths(self) -> tuple[float, ...]:
+        """The vacuum wavelength [m] that each Source emits, in tree order."""
+        return tuple(source.emitted_wavelength(self.design_wavelength) for source in self.sources)
+
+    @property
+    def shortest_wavelength(self) -> float:
+        """The shortest vacuum wavelength [m] in use, which the grid has to resolve. The Design
+        Wavelength always counts as in use, also when no Source emits it (SPEC §3.3)."""
+        return min((self.design_wavelength, *self.source_wavelengths))
+
+    @property
+    def has_other_wavelengths(self) -> bool:
+        """Whether a Source emits another wavelength than the Design Wavelength, at which every
+        refractive index is evaluated."""
+        return any(wavelength != self.design_wavelength for wavelength in self.source_wavelengths)
+
     def _check_design_wavelength_against_materials(self) -> None:
         """Every Material Library entry in use must be valid at the Design Wavelength, so that
         n can be evaluated for every transparent element (SPEC §3.2)."""

@@ -10,6 +10,7 @@ from wave_dojo.app import (
     SCENE_PATH,
     SIMULATION_PATH,
     BuilderItem,
+    Document,
     NodeGroup,
     NodePath,
     add_node,
@@ -300,3 +301,47 @@ def test_everything_else_needs_a_new_precompute(project):
     ]
     for edit in affected:
         assert simulation_inputs(edit.project) != inputs, edit.label
+
+
+# ============================================
+# THE SHORTEST WAVELENGTH IN USE SETS THE GRID
+# ============================================
+
+
+def test_adding_and_deleting_a_shorter_wavelength_moves_the_grid_in_the_same_edit():
+    """The cells per wavelength stay, and undo restores every bit."""
+    project = new_project(1800)
+    beam = builder_node(BuilderItem.POINT_SOURCE, project.scene, 2e-5, 1.5e-5)
+    follower, longer = beam, replace(beam, wavelength=800e-9)
+    shorter = replace(beam, wavelength=400e-9)
+    cell_size = project.scene.cell_size  # [m]
+    document = Document(project)
+    for source in (follower, longer):
+        document.apply(add_node(document.project, source))
+        assert document.project.scene.cell_size == cell_size
+    before = document.project
+    document.apply(add_node(document.project, shorter))
+    path = document.selection
+    assert document.project.scene.cell_size == pytest.approx(40e-9, rel=1e-15)
+    with_shorter = document.project
+    document.apply(duplicate_node(document.project, path))
+    assert document.project.scene.cell_size == with_shorter.scene.cell_size
+    document.undo()
+    document.apply(delete_node(document.project, path))
+    assert document.project.scene == before.scene
+    document.undo()
+    assert document.project.scene is with_shorter.scene
+    document.undo()
+    assert document.project.scene is before.scene
+
+
+def test_a_replaced_source_moves_the_grid_too_and_a_design_wavelength_always_counts():
+    project = new_project(1800)
+    beam = builder_node(BuilderItem.POINT_SOURCE, project.scene, 2e-5, 1.5e-5)
+    project = add_node(project, beam).project
+    path = NodePath(NodeGroup.SOURCES, 0)
+    longer = replace_node(project, path, replace(beam, wavelength=800e-9)).project
+    assert longer.scene.cell_size == project.scene.cell_size
+    shorter = replace_node(longer, path, replace(beam, wavelength=275e-9)).project
+    assert shorter.scene.cell_size == pytest.approx(project.scene.cell_size / 2, rel=1e-15)
+    assert simulation_inputs(shorter) != simulation_inputs(project)

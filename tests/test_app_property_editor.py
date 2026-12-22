@@ -27,6 +27,7 @@ from wave_dojo.app import (
     move_node_down,
     new_project,
     node_at,
+    replace_node,
     with_design_wavelength,
     with_linked_views,
 )
@@ -46,6 +47,7 @@ from wave_dojo.app.properties import (
 from wave_dojo.app.property_editor import PanelPreferences
 from wave_dojo.app.user_settings import UserSettings
 from wave_dojo.model import (
+    SPEED_OF_LIGHT,
     AbsorbingMaterial,
     AxisEntry,
     BasicShape,
@@ -177,9 +179,19 @@ WITHOUT_A_FIELD = {
     (LibraryMaterial, "name"),  # is the choice of the Material
 }
 # fields that stand for no single attribute
-WITHOUT_AN_ATTRIBUTE = {(Scene, CELLS_PER_WAVELENGTH), (DisplaySettings, "linked")}
+WITHOUT_AN_ATTRIBUTE = {
+    (Scene, CELLS_PER_WAVELENGTH),
+    (Scene, "design_frequency"),
+    (Source, "frequency"),
+    (DisplaySettings, "linked"),
+}
 # fields that change how the panel works, and nothing in the Project
-PREFERENCES = {(Pose, "relative_positions"), (Scene, "scale_positions")}
+PREFERENCES = {
+    (Pose, "relative_positions"),
+    (Scene, "scale_positions"),
+    (Scene, "type_frequency"),
+    (Source, "type_frequency"),
+}
 
 
 def model_classes():
@@ -372,6 +384,20 @@ CASES = {
         "2.5",
         replace(source(PointSource()), start_time=2.5 * T),
     ),
+    (Source, "wavelength"): (
+        source(PointSource()),
+        SOURCE,
+        ("wavelength",),
+        "450 nm",
+        replace(source(PointSource()), wavelength=450e-9),
+    ),
+    (Source, "frequency"): (
+        source(PointSource()),
+        SOURCE,
+        ("frequency",),
+        "500",
+        replace(source(PointSource()), wavelength=SPEED_OF_LIGHT / 500e12),
+    ),
     (LineSource, "length"): (
         source(LineSource(length=5e-6)),
         SOURCE,
@@ -451,6 +477,15 @@ SETTINGS_CASES = {
         ("design_wavelength",),
         "633 nm",
         {"design_wavelength": 633e-9, "cell_size": 633e-9 / 10},
+    ),
+    (Scene, "design_frequency"): (
+        SCENE_PATH,
+        ("design_frequency",),
+        "0.5 PHz",
+        {
+            "design_wavelength": SPEED_OF_LIGHT / 0.5e15,
+            "cell_size": SPEED_OF_LIGHT / 0.5e15 / 10,
+        },
     ),
     (Scene, CELLS_PER_WAVELENGTH): (
         SCENE_PATH,
@@ -540,6 +575,8 @@ SETTINGS_CASES = {
 
 def act(desk, path, action):
     placed = desk.field(*path)
+    if isinstance(placed.field, NumberField) and desk.editor.is_locked(placed):
+        desk.editor.switch(desk.field("type_frequency"), placed.field.typed_as_frequency)
     if isinstance(action, bool):
         assert isinstance(placed.field, ToggleField)
         desk.editor.switch(placed, action)
@@ -640,12 +677,16 @@ def every_number_and_text(desk):
 
 
 @pytest.mark.parametrize("path", EXAMPLES, ids=lambda path: path.stem)
-@pytest.mark.parametrize("relative", [False, True])
-def test_entering_the_shown_texts_again_changes_nothing(path, relative):
-    """Also when they are written differently: with a comma, another exponent, more zeros."""
+@pytest.mark.parametrize("other", [False, True])
+def test_entering_the_shown_texts_again_changes_nothing(path, other):
+    """Also when they are written differently: with a comma, another exponent, more zeros. With
+    either position and either of wavelength and frequency, and a Source with its own."""
     project = load_project(path)
+    source = replace(project.scene.sources[0], wavelength=443.123456789012e-9)
+    project = replace_node(project, SOURCE, source).project
+    project = add_node(project, load_project(path).scene.sources[0]).project
     desk = Desk(project, None)
-    desk.editor.preferences = PanelPreferences(relative_positions=relative)
+    desk.editor.preferences = PanelPreferences(relative_positions=other, type_frequency=other)
     count = 0
     for node_path in every_path(project):
         desk.document.select(node_path)
@@ -1212,6 +1253,189 @@ def test_wavelength_and_resolution_in_one_draft():
     assert not desk.editor.has_draft
     assert desk.node.width == 0.03e-6 and desk.node.cell_size == 0.5e-6 / 20
     assert desk.edit_count() == 1
+
+
+# ============================================
+# A WAVELENGTH FOR EACH SOURCE (WP2.5b)
+# ============================================
+
+BLUE = 450e-9  # [m]
+SWITCH = ("type_frequency",)
+
+
+def waves(*wavelengths, signal=ContinuousWave.with_default_ramp):
+    """A Project with a Point Source for each wavelength [m]; None follows the Design Wavelength."""
+    return project_with(
+        *(
+            replace(source(PointSource(), signal(wavelength or WAVELENGTH)), wavelength=wavelength)
+            for wavelength in wavelengths
+        )
+    )
+
+
+def shown(desk, *path):
+    placed = desk.field(*path)
+    return f"{desk.editor.text(placed)} {desk.editor.unit_text(placed)}"
+
+
+def test_a_wavelength_and_its_frequency_are_both_shown_and_one_is_typed():
+    desk = Desk(waves(None, BLUE), SCENE_PATH)
+    before = desk.document.project
+    for path, wavelength, frequency, expected in (
+        (SCENE_PATH, "design_wavelength", "design_frequency", ("0.55 µm", "545.0771964 THz")),
+        (SOURCE, "wavelength", "frequency", ("0.55 µm", "545.0771964 THz")),
+        (NodePath(NodeGroup.SOURCES, 1), "wavelength", "frequency", ("0.45 µm", "666.2054622 THz")),
+    ):
+        desk.document.select(path)
+        for typed_as_frequency in (False, True, False):
+            desk.editor.switch(desk.field(*SWITCH), typed_as_frequency)
+            assert (shown(desk, wavelength), shown(desk, frequency)) == expected
+            assert desk.editor.is_locked(desk.field(wavelength)) is typed_as_frequency
+            assert desk.editor.is_locked(desk.field(frequency)) is not typed_as_frequency
+            locked = frequency if not typed_as_frequency else wavelength
+            desk.type((locked,), "0.3")  # not possible in the panel
+    assert desk.document.project is before and desk.document.undo_label is None
+    assert not desk.editor.has_draft
+
+
+def test_a_typed_frequency_is_shown_as_it_was_typed():
+    rng = random.Random(5)
+    desk = Desk(waves(None), SOURCE)
+    desk.editor.switch(desk.field(*SWITCH), True)
+    for _ in range(300):
+        text = f"{rng.uniform(300, 900):.{rng.randint(1, 6)}f}".rstrip("0") + "1"  # no last 0
+        desk.type(("frequency",), text)
+        assert desk.editor.text(desk.field("frequency")) == text
+        assert desk.node.wavelength == SPEED_OF_LIGHT / float(f"{text}e12")
+    for text, frequency in (("0.6 PHz", 6e14), ("600000 GHz", 6e14), ("6e14 Hz", 6e14)):
+        desk.type(("frequency",), text)
+        assert desk.node.wavelength == SPEED_OF_LIGHT / frequency
+
+
+@pytest.mark.parametrize("text", ["0", "-500"])
+def test_an_impossible_wavelength_or_frequency_is_a_draft_with_the_reason(text):
+    desk = Desk(waves(None), SOURCE)
+    before = desk.document.project
+    desk.type(("wavelength",), text)
+    assert desk.editor.message == "Wavelength: the value must be greater than 0."
+    assert shown(desk, "time_signal", "ramp_time") == "3 Periods (5.504 fs)"
+    desk.editor.switch(desk.field(*SWITCH), True)  # keeps the Draft
+    desk.type(("frequency",), text)  # in place of what was typed for the wavelength
+    assert desk.editor.message == "Frequency: the value must be greater than 0."
+    assert desk.editor.text(desk.field("wavelength")) == "0.55"
+    assert desk.document.project is before
+    desk.type(("frequency",), "500")
+    assert not desk.editor.has_draft and desk.edit_count() == 1
+
+
+def test_a_source_leaves_the_design_wavelength_and_returns_to_it():
+    desk = Desk(waves(None), SOURCE)
+    before = desk.document.project
+    button = desk.field("wavelength")
+    assert desk.editor.is_special(button) and desk.editor.text(button) == "0.55"
+    desk.editor.set_special(button, False)
+    assert desk.node == replace(before.scene.sources[0], wavelength=WAVELENGTH)
+    assert desk.document.project.scene.cell_size == before.scene.cell_size
+    desk.type(("wavelength",), "0.45")
+    assert not desk.editor.is_special(button)
+    desk.editor.set_special(button, True)
+    assert desk.document.project == before
+    desk.type(("wavelength",), "0.45")
+    desk.type(("wavelength",), "design")
+    assert desk.document.project == before
+
+
+def test_another_wavelength_keeps_the_oscillations_and_the_resolution_in_one_edit():
+    for signal, name in (
+        (ContinuousWave.with_default_ramp, "ramp_time"),
+        (Pulse.with_default_width, "envelope_width"),
+    ):
+        project = waves(None, signal=signal)
+        started = replace(project.scene.sources[0], start_time=7 * T)
+        project = replace_node(project, SOURCE, started).project
+        desk = Desk(project, SOURCE)
+        periods = shown(desk, "time_signal", name).split()[0]
+        desk.type(("wavelength",), "0.45")
+        scene = desk.document.project.scene
+        assert scene.sources[0] == replace(started, wavelength=BLUE, time_signal=signal(BLUE))
+        assert scene.cell_size == BLUE / 10
+        assert shown(desk, "time_signal", name).split()[0] == periods
+        assert shown(desk, "start_time") == "7 Periods (12.84 fs)"  # of the Design Wavelength
+        assert desk.document.undo_label == "Change Wavelength of Point Source"
+        assert desk.edit_count() == 1
+        desk.type(("wavelength",), "0.65")  # longer than the Design Wavelength
+        assert desk.document.project.scene.cell_size == project.scene.cell_size
+        desk.document.undo()
+        desk.document.undo()
+        assert desk.document.project == project
+
+
+def test_the_times_of_a_source_are_typed_in_its_own_periods():
+    desk = Desk(waves(BLUE), SOURCE)
+    desk.type(("time_signal", "ramp_time"), "5")
+    assert desk.node.time_signal == ContinuousWave(ramp_time=5 * period(BLUE))
+    desk.type(("time_signal", "ramp_time"), "5 fs")
+    assert desk.node.time_signal == ContinuousWave(ramp_time=5e-15)
+    desk.choose(("time_signal",), "Pulse")
+    assert desk.node.time_signal == Pulse.with_default_width(BLUE)
+    desk.type(("time_signal", "envelope_width"), "-2")
+    assert desk.editor.message == "Envelope width τ must be greater than 0, not −2 Periods."
+    desk.type(("time_signal", "envelope_width"), "2")
+    desk.type(("start_time",), "4")
+    assert desk.node.start_time == 4 * T and not desk.editor.has_draft
+
+
+def test_a_wavelength_within_a_draft_takes_its_times_along():
+    """Something else is wrong, so the wavelength waits. All that is shown fits together."""
+    project = waves(None)
+    odd = replace(project.scene.sources[0], time_signal=ContinuousWave(ramp_time=1.2345e-15 / 3))
+    project = replace_node(project, SOURCE, odd).project
+    desk = Desk(project, SOURCE)
+    ramp = shown(desk, "time_signal", "ramp_time").split()[0]
+    desk.type(("amplitude",), "?")
+    desk.type(("wavelength",), "0.45")
+    assert desk.document.project is project
+    assert shown(desk, "time_signal", "ramp_time").split()[0] == ramp
+    desk.type(("wavelength",), "0.65")
+    desk.type(("wavelength",), "0.55")
+    desk.editor.set_special(desk.field("wavelength"), True)
+    desk.type(("amplitude",), "1")
+    assert desk.document.project is project and not desk.editor.has_draft  # every bit
+    # a ramp typed before the wavelength counts as many Periods as typed
+    desk.type(("amplitude",), "?")
+    desk.type(("time_signal", "ramp_time"), "4")
+    desk.type(("wavelength",), "0.45")
+    desk.type(("amplitude",), "2")
+    expected = ContinuousWave(ramp_time=4 * period(BLUE))
+    assert desk.node.time_signal == expected and desk.edit_count() == 1
+
+
+def test_a_text_typed_for_the_ramp_survives_another_wavelength():
+    desk = Desk(waves(None), SOURCE)
+    desk.type(("time_signal", "ramp_time"), "soon")
+    desk.type(("wavelength",), "0.45")
+    assert desk.editor.text(desk.field("time_signal", "ramp_time")) == "soon"
+    desk.type(("time_signal", "ramp_time"), "3")
+    assert desk.node == replace(waves(BLUE).scene.sources[0]) and desk.edit_count() == 1
+
+
+def test_the_design_wavelength_takes_along_what_follows_it():
+    project = waves(None, BLUE)
+    desk = Desk(project, SCENE_PATH)
+    desk.type(("design_wavelength",), "0.633")
+    follower, own = desk.node.sources
+    assert follower.time_signal == ContinuousWave.with_default_ramp(633e-9)
+    assert own is project.scene.sources[1]
+    assert desk.node.cell_size == project.scene.cell_size  # the blue Source still sets it
+    assert desk.document.project.simulation == project.simulation
+    desk.type(("design_wavelength",), "0.4")
+    assert desk.node.cell_size == pytest.approx(40e-9, rel=1e-15)
+    assert desk.editor.text(desk.field(CELLS_PER_WAVELENGTH)) == "10"
+    desk.type((CELLS_PER_WAVELENGTH,), "12")
+    assert desk.node.cell_size == 0.4e-6 / 12
+    for _ in range(3):
+        desk.document.undo()
+    assert desk.document.project == project
 
 
 def test_moving_an_element_down_changes_the_winner_of_an_overlap():

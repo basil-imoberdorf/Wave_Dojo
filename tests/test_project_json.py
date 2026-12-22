@@ -392,3 +392,30 @@ def test_non_standard_json_constants_are_rejected():
 def test_invalid_json_is_reported():
     with pytest.raises(ProjectError, match="not valid JSON"):
         project_from_json("{ not json")
+
+
+def test_a_source_follows_the_design_wavelength_unless_the_file_says_otherwise():
+    """Files from before WP2.5b don't have the key. The cell size is read as it is written, also
+    when the Source has a shorter wavelength."""
+
+    def read(**keys):
+        data = minimal_project_dict()
+        data["scene"]["sources"] = [
+            {
+                "pose": {"x": 1e-6, "y": 5e-6},
+                "amplitude": 1.0,
+                "shape": {"type": "point"},
+                "time_signal": {"type": "wave_packet"},
+            }
+            | keys
+        ]
+        project = project_from_dict(data)
+        assert project.scene.cell_size == data["scene"]["cell_size"]
+        assert project_from_dict(project_to_dict(project)) == project
+        return project_to_dict(project)["scene"]["sources"][0]["wavelength"]
+
+    assert read() is None and read(wavelength=None) is None
+    assert read(wavelength=443.123456789012e-9) == 443.123456789012e-9
+    for wrong in (0, -4.5e-7, "blue", True):
+        with pytest.raises(ProjectError, match="wavelength"):
+            read(wavelength=wrong)

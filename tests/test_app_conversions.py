@@ -2,6 +2,7 @@
 
 import cmath
 import math
+from dataclasses import replace
 
 import pytest
 
@@ -15,7 +16,23 @@ from wave_dojo.app import (
     tidy_step,
     with_design_wavelength,
 )
-from wave_dojo.model import SPEED_OF_LIGHT, LibraryMaterial, ProjectError, Scene
+from wave_dojo.app.conversions import (
+    periods_of,
+    time_at_wavelength,
+    with_resolution_of,
+    with_wavelength,
+)
+from wave_dojo.model import (
+    SPEED_OF_LIGHT,
+    LibraryMaterial,
+    PointSource,
+    Pose,
+    ProjectError,
+    Pulse,
+    Scene,
+    Source,
+    WavePacket,
+)
 
 WAVELENGTH = 550e-9  # [m]
 OMEGA = 2 * math.pi * SPEED_OF_LIGHT / WAVELENGTH  # [rad/s]
@@ -115,6 +132,47 @@ def test_uneven_resolutions_survive_a_change_and_its_reverse():
     scene = Scene(width=2e-5, height=1e-5, cell_size=31.7e-9, design_wavelength=500e-9)
     there_and_back = with_design_wavelength(with_design_wavelength(scene, 1.1e-6), 500e-9)
     assert there_and_back.cell_size == pytest.approx(scene.cell_size, rel=1e-11)
+
+
+def test_the_shortest_wavelength_in_use_sets_the_cell_size():
+    """The Design Wavelength counts too, also when no Source emits it."""
+    scene = new_project(1800).scene
+    source = Source(
+        pose=Pose(),
+        amplitude=1.0,
+        shape=PointSource(),
+        time_signal=Pulse.with_default_width(WAVELENGTH),
+    )
+    longer = with_wavelength(source, 800e-9, WAVELENGTH)
+    shorter = with_wavelength(source, 400e-9, WAVELENGTH)
+    assert longer.time_signal == Pulse.with_default_width(800e-9)
+    assert with_wavelength(longer, None, WAVELENGTH) == source
+    assert replace(scene, sources=(longer,)).shortest_wavelength == WAVELENGTH
+    both = with_resolution_of(replace(scene, sources=(longer, shorter)), scene)
+    assert both.shortest_wavelength == 400e-9 and both.cell_size == pytest.approx(40e-9, rel=1e-15)
+    assert cells_per_vacuum_wavelength(both) == 10
+    assert with_resolution_of(replace(both, sources=()), both) == scene
+
+
+def test_an_odd_cell_size_stays_as_it_is_unless_the_shortest_wavelength_changes():
+    scene = Scene(width=2e-5, height=1e-5, cell_size=31.7123456789012e-9, design_wavelength=5e-7)
+    assert with_design_wavelength(scene, 5e-7) == scene
+    source = Source(
+        pose=Pose(),
+        amplitude=1.0,
+        shape=PointSource(),
+        time_signal=WavePacket(),
+        wavelength=6e-7,
+    )
+    assert with_resolution_of(replace(scene, sources=(source,)), scene).cell_size == scene.cell_size
+
+
+def test_periods_of_a_source_have_the_right_dimensions():
+    """Scaling wavelength and time by s keeps the Periods [1]; the time [s] scales with λ [m]."""
+    assert periods_of(5e-15, WAVELENGTH) == pytest.approx(5e-15 * SPEED_OF_LIGHT / WAVELENGTH)
+    assert periods_of(5e-9, WAVELENGTH * 1e6) == pytest.approx(periods_of(5e-15, WAVELENGTH))
+    assert time_at_wavelength(5e-15, WAVELENGTH, 2 * WAVELENGTH) == pytest.approx(1e-14)
+    assert time_at_wavelength(5e-15, WAVELENGTH, WAVELENGTH) == 5e-15
 
 
 def test_a_design_wavelength_outside_a_materials_range_is_rejected():

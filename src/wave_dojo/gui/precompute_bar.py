@@ -78,7 +78,7 @@ def status_texts(controller: PrecomputeController) -> list[str]:
         return [
             f"Not Precomputed: this Scene needs {_format_memory(shortage.needed, up=True)} of GPU "
             f"memory, and {_format_memory(shortage.available, up=False)} are free. "
-            "Use fewer cells per wavelength or a smaller Scene."
+            "Use fewer cells per wavelength, longer wavelengths or a smaller Scene."
         ]
     if phase is PrecomputePhase.FAILED:
         return [f"Precompute failed: {controller.failure}"]

@@ -4,6 +4,9 @@
   Precompute costs (``estimates``), all its warnings, and every overlap.
 - **An Optical Element:** its refractive index at the Design Wavelength, the cells per wavelength
   inside it with the warning if they are too few, and the overlaps it takes part in.
+- **Where wavelengths differ:** a note, for the Scene, for a Source with another wavelength than the
+  Design Wavelength, and for a transparent Optical Element, that glass treats all of them alike. For
+  the Scene also which wavelength sets the cell size, and how long the Intensity view averages.
 
 Overlaps are found by the rasterizer, so they come from the Precompute of the present Scene and are
 missing until there is one.
@@ -24,10 +27,12 @@ from wave_dojo.app.estimates import (
 )
 from wave_dojo.app.number_text import format_duration, format_memory, short_text
 from wave_dojo.app.project_tree import placed_element_paths, tree_names
-from wave_dojo.model import MaterialKind, OpticalAxis, Project
+from wave_dojo.model import MaterialKind, OpticalAxis, Project, Scene, period
 from wave_dojo.raster import Overlap, grid_layout
+from wave_dojo.solver.scheme import intensity_time_constant
 
 MICROMETRE = 1e-6  # [m]
+FEMTOSECOND = 1e-15  # [s]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -42,6 +47,7 @@ class DerivedValue:
 @dataclass(frozen=True, kw_only=True)
 class DerivedValues:
     values: tuple[DerivedValue, ...] = ()
+    notes: tuple[str, ...] = ()  # what the user should know, though nothing is wrong
     warnings: tuple[str, ...] = ()
 
 
@@ -69,7 +75,53 @@ def derived_values(
     node = node_at(project, path)
     if path.group is NodeGroup.OPTICAL_ELEMENTS and not isinstance(node, OpticalAxis):
         return _of_an_element(project, path, overlaps)
+    if path.group is NodeGroup.SOURCES:
+        design_wavelength = project.scene.design_wavelength  # [m]
+        if node.emitted_wavelength(design_wavelength) != design_wavelength:
+            return DerivedValues(notes=_dispersion_notes(project.scene))
     return NOTHING
+
+
+def _dispersion_notes(scene: Scene) -> tuple[str, ...]:
+    """That there is no dispersion, if it matters: one n for every wavelength (SPEC §3.2)."""
+    if not scene.has_other_wavelengths:
+        return ()
+    wavelength = short_text(scene.design_wavelength / MICROMETRE)  # [µm]
+    return (
+        "The wavelengths in this Scene differ, but glass treats them all alike: it has the "
+        f"refractive index of the Design Wavelength ({wavelength} µm) for every one. So a prism "
+        "doesn't split colours, and a Lens focuses all of them at nearly the same place.",
+    )
+
+
+def _wavelength_values(project: Project) -> list[DerivedValue]:
+    """What follows from wavelengths that differ: nothing if they don't."""
+    scene = project.scene
+    values = []
+    shortest = scene.shortest_wavelength  # [m]
+    if shortest != scene.design_wavelength:
+        path = NodePath(NodeGroup.SOURCES, scene.source_wavelengths.index(shortest))
+        values.append(
+            DerivedValue(
+                label="Shortest wavelength",
+                text=f"{short_text(shortest / MICROMETRE)} µm ({tree_names(project)[path]})",
+                tooltip="It sets the cell size, for the chosen cells per wavelength",
+            )
+        )
+    design_period = period(scene.design_wavelength)  # [s]
+    average = intensity_time_constant(scene.design_wavelength, scene.sources)  # [s]
+    if average != intensity_time_constant(scene.design_wavelength):
+        values.append(
+            DerivedValue(
+                label="Intensity averaged over",
+                text=f"{short_text(average / design_period)} Periods "
+                f"({short_text(average / FEMTOSECOND)} fs)",
+                tooltip="Waves of different wavelengths beat: they grow and fade in turn.\n"
+                "So the Intensity view averages over a longer time, to flicker less, and\n"
+                "follows changes more slowly. With one wavelength it is 2 Periods.",
+            )
+        )
+    return values
 
 
 def overlap_texts(
@@ -99,8 +151,9 @@ def _of_the_simulation(
         DerivedValue(
             label="Cell size",
             text=f"{short_text(scene.cell_size / MICROMETRE)} µm",
-            tooltip="Design Wavelength / cells per wavelength",
+            tooltip="The shortest wavelength in use / cells per wavelength",
         ),
+        *_wavelength_values(project),
         DerivedValue(
             label="Grid",
             text=f"{layout.visible_cells_x:,} × {layout.visible_cells_y:,} cells",
@@ -118,7 +171,9 @@ def _of_the_simulation(
     if isinstance(estimate, str):
         resolution = resolution_warning(scene)
         warnings = (estimate,) if resolution is None else (estimate, resolution)
-        return DerivedValues(values=tuple(values), warnings=(*warnings, *overlaps))
+        return DerivedValues(
+            values=tuple(values), notes=_dispersion_notes(scene), warnings=(*warnings, *overlaps)
+        )
     plan = estimate.checkpoint_plan
     unknown = "not measured yet"
     precompute_time, seek_time = estimate.precompute_time, estimate.longest_seek_time  # [s]
@@ -142,7 +197,11 @@ def _of_the_simulation(
             tooltip="How long it takes at most to jump to another moment",
         ),
     ]
-    return DerivedValues(values=tuple(values), warnings=(*estimate.warnings, *overlaps))
+    return DerivedValues(
+        values=tuple(values),
+        notes=_dispersion_notes(scene),
+        warnings=(*estimate.warnings, *overlaps),
+    )
 
 
 def _of_an_element(project: Project, path: NodePath, overlaps: Sequence[Overlap]) -> DerivedValues:
@@ -163,6 +222,10 @@ def _of_an_element(project: Project, path: NodePath, overlaps: Sequence[Overlap]
             text=f"{index:.4f}",
             tooltip="Refractive index at the Design Wavelength",
         ),
-        DerivedValue(label="Cells per wavelength inside", text=f"{cells:.1f}"),
+        DerivedValue(
+            label="Cells per wavelength inside",
+            text=f"{cells:.1f}",
+            tooltip="Counted at the shortest wavelength in use",
+        ),
     )
-    return DerivedValues(values=values, warnings=texts)
+    return DerivedValues(values=values, notes=_dispersion_notes(scene), warnings=texts)

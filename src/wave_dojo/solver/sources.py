@@ -340,7 +340,7 @@ def grid_wavenumber(
     upper = math.pi / (cell_size * max(direction_x, direction_y))  # [rad/m]
     if residual(upper) < 0.0:
         raise ValueError(
-            "the grid is too coarse to carry the Design Wavelength: no plane wave of "
+            "the grid is too coarse for the wavelength of a Source: no plane wave of "
             f"ω = {angular_frequency:.6g} rad/s exists at dx = {cell_size:.6g} m, n = "
             f"{refractive_index:.6g}"
         )
@@ -499,11 +499,14 @@ def grid_source(source: Source, medium: Medium, design_wavelength: float) -> Gri
     Args:
         source: the model Source (Pose, amplitude, shape, time signal, start time).
         medium: the grid it is injected into.
-        design_wavelength: λ [m] in vacuum, ω = 2π c₀ / λ.
+        design_wavelength: [m] in vacuum. The Source emits it unless it has a wavelength λ of its
+            own. Everything below uses the Source's ω = 2π c₀ / λ, so the amplitude is right and
+            a one-sided Source cancels backwards at each Source's own wavelength.
     """
     if not isinstance(source, Source):
         raise TypeError(f"expected a Source, got {type(source).__name__}")
-    angular_frequency = 2.0 * math.pi * SPEED_OF_LIGHT / design_wavelength  # [rad/s]
+    wavelength = source.emitted_wavelength(design_wavelength)  # [m]
+    angular_frequency = 2.0 * math.pi * SPEED_OF_LIGHT / wavelength  # [rad/s]
     time_step = medium.time_step  # [s]
     pose = source.pose
     kind, ramp_phase, envelope_width = _signal_parameters(source, angular_frequency)

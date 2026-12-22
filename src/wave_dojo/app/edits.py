@@ -17,6 +17,10 @@ the axis in place where they can:
 - moving one up or down swaps two elements and keeps the Gaps where they are along the axis, so
   the ones behind don't move either,
 - a duplicate comes right after its original with the same Gap, and pushes the ones behind back.
+
+**Sources and the grid.** The shortest wavelength in use sets the cell size (SPEC §3.3). So an
+operation that adds, deletes or changes a Source may change the cell size too, as part of the same
+Edit, and keeps the cells per wavelength.
 """
 
 import re
@@ -25,7 +29,7 @@ from dataclasses import dataclass, replace
 from decimal import Decimal
 from enum import StrEnum
 
-from wave_dojo.app.conversions import round_to_step, tidy_step
+from wave_dojo.app.conversions import round_to_step, tidy_step, with_resolution_of
 from wave_dojo.model import (
     AxisEntry,
     BasicShape,
@@ -212,7 +216,10 @@ def _duplicate_name(node: ListedNode, taken: set[str]) -> str:
 
 
 def _with_listed_nodes(project: Project, group: NodeGroup, nodes: Iterable[ListedNode]) -> Project:
-    return replace(project, scene=replace(project.scene, **{group.value: tuple(nodes)}))
+    scene = replace(project.scene, **{group.value: tuple(nodes)})
+    if group is NodeGroup.SOURCES:
+        scene = with_resolution_of(scene, project.scene)
+    return replace(project, scene=scene)
 
 
 def _with_axis_entries(project: Project, path: NodePath, entries: Iterable[AxisEntry]) -> Project:

@@ -14,8 +14,13 @@ one Edit. If not, everything stays in the Draft, the Scene keeps its last valid 
 ``message`` says why in the model's own words (``in_words_of_the_panel`` replaces attribute names by
 labels and metres by µm). A change back to the document's value leaves the Draft again.
 
+**Another wavelength of a Source** also changes its ramp time or envelope width [s], which keeps its
+number of Periods (``conversions.time_at_wavelength``). Both go into the Draft together, so they are
+always shown for the same wavelength and become one Edit.
+
 **Preferences** (``PanelPreferences``) belong to the panel and not to a Project: whether positions
-are shown relative to the Scene's size, and whether nodes move along when the Scene is resized.
+are shown relative to the Scene's size, whether nodes move along when the Scene is resized, and
+whether the wavelength or the frequency of a wave is typed. The other one of the two is locked.
 
 **A Draft ends** when it becomes valid, when the user discards it (Esc, or undo), and when the
 document changes under it: another node is selected, or the node itself is changed or deleted.
@@ -26,7 +31,13 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from decimal import Decimal
 
-from wave_dojo.app.conversions import cell_size_from_resolution, cells_per_vacuum_wavelength
+from wave_dojo.app.conversions import (
+    TIME_IN_PERIODS,
+    design_wavelength_changes,
+    periods_of,
+    time_at_wavelength,
+    time_signal_at_wavelength,
+)
 from wave_dojo.app.document import Document
 from wave_dojo.app.edits import (
     Edit,
@@ -52,14 +63,17 @@ from wave_dojo.app.properties import (
     PreferenceField,
     Read,
     TextField,
+    ToggleField,
     Unit,
     attribute,
     placed_fields,
     position_unit,
 )
 from wave_dojo.app.user_settings import UserSettings
-from wave_dojo.model import Project, ProjectError, Scene
+from wave_dojo.model import Project, ProjectError, Scene, Source
+from wave_dojo.model.sources import TIME_SIGNAL_TYPES
 
+WAVELENGTH_PATH: Path = ("wavelength",)  # of a Source
 INFINITY_WORDS = ("∞", "inf", "infinity", "infinite")
 _PREFERENCES_KEY = "properties_panel"  # in the user settings
 
@@ -70,6 +84,7 @@ class PanelPreferences:
 
     relative_positions: bool = False  # shown as fractions of the Scene's width and height
     scale_positions: bool = False  # nodes move along when the Scene is resized
+    type_frequency: bool = False  # a wave's frequency is typed, instead of its wavelength
 
     @classmethod
     def read(cls, settings: UserSettings | None) -> "PanelPreferences":
@@ -148,14 +163,30 @@ class PropertyEditor:
         """What a text or number field shows."""
         if placed.path in self._texts:
             return self._texts[placed.path][0]
-        return self._text_of(placed.field, self.value(placed.path))
+        return self._text_of(placed.field, self.value(placed.value_path))
 
     def _text_of(self, field: Field, value: object) -> str:
         if isinstance(field, TextField):
             return value
-        if field.special is not None and value == field.special.value:
+        if self._is_a_word(field, value):
             return field.special.shown
-        return field_text(self._unit(field).to_shown(value, self._wavelength))
+        return field_text(self._shown_number(field, value))
+
+    def _is_a_word(self, field: NumberField, value: object) -> bool:
+        """Whether a value is shown as a word and not as a number: ∞, 25% of RAM."""
+        special = field.special
+        return special is not None and special.shown is not None and value == special.value
+
+    def _shown_number(self, field: NumberField, value: object) -> float | Decimal:
+        """A stored value in the field's unit."""
+        unit = self._unit(field)
+        return unit.to_shown(self._number(field, value), self._wavelength_for(unit))
+
+    def _number(self, field: NumberField, value: object) -> object:
+        """The stored value, with the Design Wavelength for a Source that follows it."""
+        if value is None and field.follows_design_wavelength:
+            return self._design_wavelength
+        return value
 
     def _unit(self, field: NumberField) -> Unit:
         """The unit in which a field is shown and typed now."""
@@ -167,13 +198,14 @@ class PropertyEditor:
     def unit_text(self, placed: PlacedField) -> str:
         """The unit beside a number, with its value in a second unit: "Periods (5.5 fs)"."""
         unit = self._unit(placed.field)
-        value = self.value(placed.path)
+        value = self.value(placed.value_path)
         if unit.note is None or placed.path in self._texts or self.is_special(placed):
             return unit.symbol
-        return f"{unit.symbol} {unit.note(value, self._wavelength)}"
+        return f"{unit.symbol} {unit.note(value, self._wavelength_for(unit))}"
 
     def is_special(self, placed: PlacedField) -> bool:
-        """Whether a number field has its special value: flat, collimated, the default."""
+        """Whether a number field has its special value: flat, collimated, the default, the Design
+        Wavelength."""
         special = placed.field.special
         return (
             special is not None
@@ -190,8 +222,12 @@ class PropertyEditor:
         return self.value(placed.path)
 
     def is_locked(self, placed: PlacedField) -> bool:
-        """Whether a ToggleField can't be switched at the moment."""
-        if isinstance(placed.field, PreferenceField):
+        """Whether a ToggleField can't be switched at the moment, or a NumberField is only shown:
+        the frequency while the wavelength is typed, or the other way round."""
+        if isinstance(placed.field, NumberField):
+            typed = placed.field.typed_as_frequency
+            return typed is not None and typed != self.preferences.type_frequency
+        if not isinstance(placed.field, ToggleField):
             return False
         return placed.field.is_locked(self._reader(placed))
 
@@ -203,15 +239,27 @@ class PropertyEditor:
 
     def is_unapplied(self, placed: PlacedField) -> bool:
         """Whether a field shows something that the document doesn't have."""
-        return placed.path in self._changes or placed.path in self._texts
+        return placed.value_path in self._changes or placed.path in self._texts
 
     @property
     def _project(self) -> Project:
         return self._document.project
 
     @property
-    def _wavelength(self) -> float:
+    def _design_wavelength(self) -> float:
         return self._project.scene.design_wavelength  # [m]
+
+    @property
+    def _source_wavelength(self) -> float:
+        """What the selected Source emits [m], with the Draft's wavelength if there is one. For
+        other nodes, the Design Wavelength."""
+        if not isinstance(self._base, Source):
+            return self._design_wavelength
+        return self.value(WAVELENGTH_PATH) or self._design_wavelength
+
+    def _wavelength_for(self, unit: Unit) -> float:
+        """The wavelength [m] that a unit counts in."""
+        return self._source_wavelength if unit.of_the_source else self._design_wavelength
 
     # ============================================
     # What the user does
@@ -220,7 +268,7 @@ class PropertyEditor:
     def enter_text(self, placed: PlacedField, text: str) -> None:
         """The user typed a text into a field and left it, or pressed Enter."""
         field = placed.field
-        if text == self.text(placed):
+        if text == self.text(placed) or self.is_locked(placed):
             return
         if isinstance(field, TextField):
             self._change(placed, {placed.path: text.strip()})
@@ -228,12 +276,20 @@ class PropertyEditor:
         try:
             value = self._value_of(placed, text)
         except ValueError as error:  # ProjectError is one, too
-            self._texts.pop(placed.path, None)  # the newest text comes last
+            self._forget_texts_of(placed.value_path)  # the newest text comes last
             self._texts[placed.path] = (text, f"{field.label}: {error}")
             self._touched[placed.path] = field.label
             self._apply_if_valid()
             return
-        self._change(placed, {placed.path: value})
+        self._change(placed, {placed.value_path: value})
+
+    def _forget_texts_of(self, value_path: Path) -> None:
+        """Drop what was typed for a value, in whichever field."""
+        for placed in self.fields():
+            if placed.value_path == value_path and self._texts.pop(placed.path, None):
+                if placed.path not in self._changes:
+                    del self._touched[placed.path]
+        self._texts.pop(value_path, None)  # a vertex coordinate, which isn't among the fields
 
     def _value_of(self, placed: PlacedField, text: str) -> object:
         """The stored value for a typed number. Raises ValueError with the reason."""
@@ -241,7 +297,7 @@ class PropertyEditor:
         special = field.special
         words = text.strip().lower()
         if special is not None and words in (
-            special.shown.lower(),
+            (special.shown or special.label).lower(),
             special.label.lower(),
             *(INFINITY_WORDS if special.shown == "∞" else ()),
         ):
@@ -249,7 +305,7 @@ class PropertyEditor:
         number, typed_unit = read_number(text)
         unit = self._unit(field)
         if typed_unit in ("", unit.symbol):
-            for value in self._present_values(placed.path):
+            for value in self._present_values(placed.value_path):
                 if self._is_shown_as(field, value, number):
                     return value  # as it was, bit for bit
             to_model = unit.to_model
@@ -264,7 +320,7 @@ class PropertyEditor:
                 + " or ".join((unit.symbol, *known))
             )
         try:
-            return to_model(number, self._wavelength)
+            return to_model(number, self._wavelength_for(unit))
         except ProjectError:  # the conversions only refuse what isn't positive
             raise ValueError("the value must be greater than 0") from None
         except ArithmeticError:
@@ -278,13 +334,13 @@ class PropertyEditor:
         return values
 
     def _is_shown_as(self, field: NumberField, value: object, number: Decimal) -> bool:
-        if field.special is not None and value == field.special.value:
+        if self._is_a_word(field, value):
             return False
-        shown = Decimal(field_text(self._unit(field).to_shown(value, self._wavelength)))
-        return shown == number
+        return Decimal(field_text(self._shown_number(field, value))) == number
 
     def set_special(self, placed: PlacedField, on: bool) -> None:
-        """The user pressed the button beside a number: flat, collimated, the default."""
+        """The user pressed the button beside a number: flat, collimated, the default, the Design
+        Wavelength."""
         special = placed.field.special
         value = special.value if on else special.start(self._reader(placed), self._project)
         self._change(placed, {placed.path: value})
@@ -312,6 +368,10 @@ class PropertyEditor:
         values, and choosing the present one again changes nothing."""
         if index != self.option_index(placed):
             value = placed.field.options[index].make(self._project)
+            if isinstance(value, TIME_SIGNAL_TYPES):  # made for the Design Wavelength
+                value = time_signal_at_wavelength(
+                    value, self._design_wavelength, self._source_wavelength
+                )
             self._change(placed, {placed.path: value})
 
     def vertices(self, placed: PlacedField) -> tuple[tuple[float, float], ...]:
@@ -382,15 +442,43 @@ class PropertyEditor:
 
     def _change(self, placed: PlacedField, changes: dict[Path, object]) -> None:
         """Put new values into the Draft, and apply it if it is valid."""
+        following = self._following_times(changes)
         for path, value in changes.items():
+            self._forget_texts_of(path)
             for entries in (self._changes, self._texts, self._touched):
                 for inside in [key for key in entries if key[: len(path)] == path]:
                     del entries[inside]
-            unchanged = not self._is_replaced(path) and self._base_value(path) == value
-            if not unchanged:
-                self._changes[path] = value
-                self._touched[path] = placed.field.label
+            self._put(path, value, placed.field.label)
+        for path, value in following.items():  # what is typed in their fields stays
+            self._changes.pop(path, None)
+            self._put(path, value, self._touched.pop(path, placed.field.label))
         self._apply_if_valid()
+
+    def _put(self, path: Path, value: object, label: str) -> None:
+        """Put one new value into the Draft, unless the document has it."""
+        if self._is_replaced(path) or self._base_value(path) != value:
+            self._changes[path] = value
+            self._touched[path] = label
+
+    def _following_times(self, changes: dict[Path, object]) -> dict[Path, float]:
+        """The ramp time or envelope width [s] of a Source that gets another wavelength: as many
+        Periods as it is now."""
+        if not isinstance(self._base, Source) or WAVELENGTH_PATH not in changes:
+            return {}
+        name = TIME_IN_PERIODS.get(type(self.value(("time_signal",))))
+        if name is None:
+            return {}
+        path = ("time_signal", name)
+        old = self._source_wavelength  # [m]
+        new = changes[WAVELENGTH_PATH] or self._design_wavelength  # [m]
+        time = self.value(path)  # [s]
+        if not self._is_replaced(path[:-1]):
+            # back to where it came from: the document's time, bit for bit
+            base_wavelength = self._base.emitted_wavelength(self._design_wavelength)  # [m]
+            base_time = self._base_value(path)  # [s]
+            if new == base_wavelength and periods_of(time, old) == periods_of(base_time, new):
+                return {path: base_time}
+        return {path: time_at_wavelength(time, old, new)}
 
     def _apply_if_valid(self) -> None:
         self.message = ""
@@ -401,7 +489,9 @@ class PropertyEditor:
             try:
                 edit = self._edit()
             except ProjectError as error:
-                self.message = in_words_of_the_panel(str(error), self._project)
+                self.message = in_words_of_the_panel(
+                    str(error), self._project, self._source_wavelength
+                )
             except ArithmeticError:
                 self.message = "A number is too large or too small."
             else:
@@ -437,10 +527,9 @@ def _rebuilt(owner: object, changes: dict[Path, object]) -> object:
     if isinstance(owner, tuple):
         return tuple(values.get(index, item) for index, item in enumerate(owner))
     if isinstance(owner, Scene) and values.keys() & {CELLS_PER_WAVELENGTH, "design_wavelength"}:
-        # another Design Wavelength keeps the cells per wavelength (``with_design_wavelength``)
-        cells = values.pop(CELLS_PER_WAVELENGTH, cells_per_vacuum_wavelength(owner))  # [-]
+        cells = values.pop(CELLS_PER_WAVELENGTH, None)  # [-]
         wavelength = values.get("design_wavelength", owner.design_wavelength)  # [m]
-        values["cell_size"] = cell_size_from_resolution(wavelength, cells)
+        values |= design_wavelength_changes(owner, wavelength, cells)
     return replace(owner, **values)
 
 
@@ -462,9 +551,17 @@ def _labels() -> dict[str, dict[str, Field]]:
     }
 
 
-def in_words_of_the_panel(message: str, project: Project) -> str:
+def in_words_of_the_panel(
+    message: str, project: Project, source_wavelength: float | None = None
+) -> str:
     """The message of a ProjectError as the user should read it: with the labels of the fields
-    instead of ``Lens.radius_1``, lengths in µm, and the names of elements."""
+    instead of ``Lens.radius_1``, lengths in µm, and the names of elements.
+
+    Args:
+        message: of the ProjectError.
+        project: the open Project.
+        source_wavelength: what the selected Source emits [m], if one is selected.
+    """
     fields = _labels()
     if match := _REFUSED_VALUE.fullmatch(message):
         class_name, name, rule, value = match.groups()
@@ -472,7 +569,10 @@ def in_words_of_the_panel(message: str, project: Project) -> str:
         if value.endswith("inf"):
             return f"{field.label if field else name} is too large."
         if isinstance(field, NumberField):
-            shown = field.unit.to_shown(float(value), project.scene.design_wavelength)
+            wavelength = project.scene.design_wavelength  # [m]
+            if field.unit.of_the_source and source_wavelength is not None:
+                wavelength = source_wavelength
+            shown = field.unit.to_shown(float(value), wavelength)
             unit = field.unit.symbol
             message = f"{class_name}.{name} {rule}, not {short_text(float(shown))} {unit}".rstrip()
 

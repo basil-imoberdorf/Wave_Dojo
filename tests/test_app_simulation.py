@@ -118,7 +118,8 @@ def straight_run_states(project: Project, steps: list[int]):
     """States at the given steps from a fresh solver run straight from rest."""
     scene = project.scene
     states = {}
-    with TaichiSolver(Medium.from_rasterized(rasterize(scene), WAVELENGTH)) as solver:
+    medium = Medium.from_rasterized(rasterize(scene), WAVELENGTH, scene.sources)
+    with TaichiSolver(medium) as solver:
         solver.load_sources(scene.sources, WAVELENGTH)
         for step_number in sorted(set(steps)):
             solver.step(step_number - solver.step_number)
@@ -148,6 +149,24 @@ def test_seeking_gives_the_same_bits_as_running_straight(small_simulation):
         small_simulation.seek(step_number)
         state = small_simulation.solver.get_state()
         assert state.is_identical_to(reference[step_number]), f"seek to {step_number}"
+
+
+def test_sources_with_wavelengths_of_their_own_are_precomputed_and_sought(small_simulation):
+    """Continuous Waves of 1 and 1.3 µm beat, so the Intensity is averaged over a longer time."""
+    project = small_project()
+    first, second = project.scene.sources
+    beating = replace(
+        second, time_signal=ContinuousWave.with_default_ramp(1.3e-6), wavelength=1.3e-6
+    )
+    different = replace(project, scene=replace(project.scene, sources=(first, beating)))
+    assert small_simulation.precompute(different).completed
+    # T_b = 1 / (1 − 1 / 1.3) = 4.33 Periods, and 4 of them are above the limit of 10 Periods
+    medium = small_simulation.solver.medium
+    assert medium.intensity_time_constant == pytest.approx(10 * PERIOD)
+    reference = straight_run_states(different, [600, 250])
+    for step_number in (600, 250):
+        small_simulation.seek(step_number)
+        assert small_simulation.solver.get_state().is_identical_to(reference[step_number])
 
 
 def test_the_precompute_follows_the_estimated_plan(small_simulation):

@@ -272,6 +272,10 @@ class _NumberLine(_TextLine):
 
     def refresh(self) -> None:
         super().refresh()
+        only_shown = self.editor.is_locked(self.placed)
+        if only_shown and self.field.hasFocus():
+            self.field.clearFocus()  # otherwise Qt hands the keyboard to some other widget
+        self.field.setEnabled(not only_shown)
         self.unit.setText(self.editor.unit_text(self.placed))
         if self.special_button is not None:
             self.special_button.setChecked(self.editor.is_special(self.placed))
@@ -299,7 +303,8 @@ class _ToggleLine(_Line):
     def refresh(self) -> None:
         on = self.editor.is_on(self.placed)
         self.button.setChecked(on)
-        self.button.setText("On" if on else "Off")
+        states = getattr(self.placed.field, "states", ("Off", "On"))
+        self.button.setText(states[on])
         self.button.setEnabled(not self.editor.is_locked(self.placed))
 
 
@@ -607,6 +612,10 @@ class PropertiesPanel(QWidget):
             for column, widget in enumerate((label, text)):
                 widget.setToolTip(value.tooltip)
                 grid.addWidget(widget, row, column)
+        if calculated.notes:
+            grid.addWidget(_section_heading("Please note"), grid.rowCount(), 0, 1, 2)
+        for note in calculated.notes:
+            grid.addWidget(_wrapped(note), grid.rowCount(), 0, 1, 2)
         if calculated.warnings:
             grid.addWidget(_section_heading("Warnings"), grid.rowCount(), 0, 1, 2)
         for warning in calculated.warnings:

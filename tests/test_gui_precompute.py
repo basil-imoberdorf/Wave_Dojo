@@ -450,6 +450,26 @@ def test_a_long_precompute_is_announced_with_its_time(window, application):
     assert window.precompute_bar.precompute_button.isEnabled() and len(window.worker.jobs) == 1
 
 
+def test_a_source_with_a_short_wavelength_says_why_it_isnt_precomputed(window, application):
+    """It makes the cells smaller: half the wavelength takes 4 times the memory (SPEC §4.1)."""
+    project = with_source(new_project(1800))
+    window.document.apply(replace_node(window.document.project, SCENE_PATH, project.scene))
+    source = project.scene.sources[0]
+
+    def status_at(wavelength):
+        changed = replace(source, wavelength=wavelength)
+        window.document.apply(replace_node(window.document.project, SOURCE_PATH, changed))
+        let_edits_settle(application)
+        return window.status_label.text()
+
+    assert "Above 10 s it doesn't start by itself" in status_at(90e-9)
+    text = status_at(27.5e-9)
+    assert "needs 9.6 GiB of GPU memory" in text and "longer wavelengths" in text
+    window.document.undo()
+    window.document.undo()
+    assert window.document.project.scene.cell_size == project.scene.cell_size
+
+
 def test_after_a_failure_the_status_bar_says_why_and_editing_goes_on(window, application):
     move_source(window)
     let_edits_settle(application)

@@ -57,6 +57,7 @@ from wave_dojo.app.conversions import (
     round_to_step,
     tidy_step,
     with_design_wavelength,
+    with_wavelength,
 )
 from wave_dojo.app.defaults import (
     BUILDER_GROUPS,
@@ -258,6 +259,7 @@ __all__ = [
     "views_are_linked",
     "with_colormap",
     "with_design_wavelength",
+    "with_wavelength",
     "with_gain",
     "with_linked_views",
     "with_scale_mode",

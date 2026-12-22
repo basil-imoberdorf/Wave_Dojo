@@ -132,15 +132,21 @@ class Medium:
         object.__setattr__(self, "origin", origin)
 
     @classmethod
-    def from_rasterized(cls, rasterized: RasterizedScene, design_wavelength: float) -> Self:
-        """The Medium of a rasterized Scene, with τ_I = 2 Periods at the Design Wavelength [m]."""
+    def from_rasterized(
+        cls,
+        rasterized: RasterizedScene,
+        design_wavelength: float,
+        sources: Sequence[Source] = (),
+    ) -> Self:
+        """The Medium of a rasterized Scene, with the τ_I that suits its Design Wavelength [m] and
+        its Sources (``intensity_time_constant``): 2 Periods unless their wavelengths differ."""
         layout = rasterized.layout
         return cls(
             coefficient=rasterized.coefficient,
             damping=rasterized.damping,
             sponge_damping=rasterized.sponge_damping,
             cell_size=layout.cell_size,
-            intensity_time_constant=intensity_time_constant(design_wavelength),
+            intensity_time_constant=intensity_time_constant(design_wavelength, sources),
             origin=(
                 -layout.sponge_cells_left * layout.cell_size,
                 -layout.sponge_cells_bottom * layout.cell_size,
@@ -299,9 +305,10 @@ class Solver(ABC):
 
     @abstractmethod
     def load_sources(self, sources: Sequence[Source], design_wavelength: float) -> None:
-        """Replace the Sources (SPEC §3.5) with these model Sources, for the loaded Medium and
-        a vacuum Design Wavelength [m]. The state is kept. ``load_medium`` removes all Sources,
-        because their normalization depends on the Medium: load them again afterwards."""
+        """Replace the Sources (SPEC §3.5) with these model Sources, for the loaded Medium. Those
+        without a wavelength of their own emit the vacuum Design Wavelength [m]. The state is kept.
+        ``load_medium`` removes all Sources, because their normalization depends on the Medium:
+        load them again afterwards."""
 
     @abstractmethod
     def reset(self) -> None:

@@ -5,6 +5,10 @@ the shape is one-sided. That is off by default, which is also what a Project fil
 means. New Sources from the Builder switch it on (``app/defaults.py``). Time signal
 parameters are stored in seconds like every other quantity. The interface shows them in Periods,
 and ``period`` converts between the two.
+
+A Source may have a vacuum wavelength of its own (WP2.5b). Without one it follows the Design
+Wavelength. Its ramp time and envelope width are shown in Periods of the wavelength it emits
+(``Source.emitted_wavelength``), its start time in Periods of the Design Wavelength.
 """
 
 import math
@@ -19,6 +23,7 @@ from wave_dojo.model.common import (
     instance_of,
     non_negative,
     nonzero,
+    optional,
     positive,
     positive_or_infinite,
     text,
@@ -29,9 +34,9 @@ DEFAULT_ENVELOPE_PERIODS = 2.0  # [Periods] Pulse envelope width τ
 GAUSSIAN_BEAM_LENGTH_IN_WAISTS = 4.0  # [-] Gaussian Beam line length = 4 w₀
 
 
-def period(design_wavelength: float) -> float:
-    """One Period [s] at a vacuum Design Wavelength [m]."""
-    return design_wavelength / SPEED_OF_LIGHT
+def period(wavelength: float) -> float:
+    """One Period [s] at a vacuum wavelength [m]."""
+    return wavelength / SPEED_OF_LIGHT
 
 
 # ============================================
@@ -90,7 +95,7 @@ SOURCE_SHAPE_TYPES = (PointSource, LineSource, GaussianBeam)
 
 @dataclass(frozen=True, kw_only=True)
 class ContinuousWave:
-    """A sine wave at the Design Wavelength, switched on smoothly over the ramp time."""
+    """A sine wave at the Source's wavelength, switched on smoothly over the ramp time."""
 
     ramp_time: float  # [s] T_r
 
@@ -98,9 +103,9 @@ class ContinuousWave:
         check_fields(self, {"ramp_time": positive})
 
     @classmethod
-    def with_default_ramp(cls, design_wavelength: float) -> Self:
-        """A Continuous Wave with the default ramp of 3 Periods at the Design Wavelength [m]."""
-        return cls(ramp_time=DEFAULT_RAMP_PERIODS * period(design_wavelength))
+    def with_default_ramp(cls, wavelength: float) -> Self:
+        """A Continuous Wave with the default ramp of 3 Periods at the Source's wavelength [m]."""
+        return cls(ramp_time=DEFAULT_RAMP_PERIODS * period(wavelength))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -113,9 +118,9 @@ class Pulse:
         check_fields(self, {"envelope_width": positive})
 
     @classmethod
-    def with_default_width(cls, design_wavelength: float) -> Self:
-        """A Pulse with the default width of 2 Periods at the Design Wavelength [m]."""
-        return cls(envelope_width=DEFAULT_ENVELOPE_PERIODS * period(design_wavelength))
+    def with_default_width(cls, wavelength: float) -> Self:
+        """A Pulse with the default width of 2 Periods at the Source's wavelength [m]."""
+        return cls(envelope_width=DEFAULT_ENVELOPE_PERIODS * period(wavelength))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -145,6 +150,7 @@ class Source:
     shape: SourceShape
     time_signal: TimeSignal
     start_time: float = 0.0  # [s] when the Source starts emitting
+    wavelength: float | None = None  # [m] in vacuum. None: it follows the Design Wavelength
 
     def __post_init__(self) -> None:
         check_fields(
@@ -160,5 +166,11 @@ class Source:
                     TIME_SIGNAL_TYPES, "a ContinuousWave, Pulse or WavePacket"
                 ),
                 "start_time": non_negative,
+                "wavelength": optional(positive),
             },
         )
+
+    def emitted_wavelength(self, design_wavelength: float) -> float:
+        """The vacuum wavelength [m] of this Source's wave: its own, or else the Scene's Design
+        Wavelength [m]."""
+        return design_wavelength if self.wavelength is None else self.wavelength

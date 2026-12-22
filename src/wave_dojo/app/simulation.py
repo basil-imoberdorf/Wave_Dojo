@@ -210,7 +210,7 @@ class Simulation:
         rasterized = rasterize(scene)
         if cancelled():
             return finish(False, rasterized.overlaps)
-        medium = Medium.from_rasterized(rasterized, scene.design_wavelength)
+        medium = Medium.from_rasterized(rasterized, scene.design_wavelength, scene.sources)
         new_fields = self._solver is None or self._solver.shape != medium.shape
         if self._solver is None:
             self._solver = self._solver_factory(medium)
