@@ -9,6 +9,7 @@ import numpy as np
 
 from wave_dojo.app import Frame, MachineCalibration, PrecomputeResult, estimate_precompute
 from wave_dojo.gui.dialogs import RecoveryChoice, SaveChoice
+from wave_dojo.solver import stable_time_step
 from wave_dojo.solver.rendering import AutomaticRange, RenderedImage
 
 # the speeds of the machine that Wave Dojo is developed on, rounded
@@ -39,7 +40,7 @@ class FakeClock:
 class FakeWorker:
     """Has the methods of SimulationWorker that the window uses. Frames are white and ready at
     once. With the auto scale, their largest value is that of ``largest_value``. A Precompute
-    finishes when the test calls ``finish``."""
+    finishes when the test calls ``finish``, and delivers a Preview when it calls ``preview``."""
 
     def __init__(self) -> None:
         self.jobs: list[SimpleNamespace] = []  # one per started Precompute
@@ -51,8 +52,10 @@ class FakeWorker:
     def available_gpu_memory(self) -> int:
         return 4 * 2**30  # [byte]
 
-    def start_precompute(self, project, progress=None) -> SimpleNamespace:
-        job = SimpleNamespace(project=project, progress=progress, future=Future())
+    def start_precompute(self, project, progress=None, previews=None) -> SimpleNamespace:
+        job = SimpleNamespace(
+            project=project, progress=progress, previews=previews, future=Future()
+        )
         self.jobs.append(job)
         return job
 
@@ -75,6 +78,21 @@ class FakeWorker:
         job.future.set_result(result)
         return result
 
+    def preview(self, step_number: int | None = None, index: int = -1) -> None:
+        """A started Precompute has reached a step on the way to the moment, or (None) the moment
+        itself, and draws what the views want to see by now."""
+        job = self.jobs[index]
+        last_step = estimate_precompute(job.project).total_steps
+        job.previews.begin(stable_time_step(job.project.scene.cell_size), last_step)
+        solver = SimpleNamespace(render=None)
+        solver.step_number = job.previews.step_number if step_number is None else step_number
+
+        def render(view, output_size, quantity, colormap, value_range) -> RenderedImage:
+            return self.render(solver.step_number, output_size, value_range)
+
+        solver.render = render
+        job.previews.draw_if_due(solver)
+
     @staticmethod
     def largest_value(step_number: int) -> float:
         """The largest |u| [u] or I [u²] in a Frame of this step."""
@@ -83,18 +101,21 @@ class FakeWorker:
     def submit(self, function, request) -> Future:
         self.frame_steps.append(request.step_number)
 
-        def render(view) -> RenderedImage:
-            value_range = view.value_range
-            if isinstance(value_range, AutomaticRange):
-                largest = self.largest_value(request.step_number)
-                value_range = value_range.range_up_to(largest / value_range.divisor)
-            pixels = np.full((view.output_size[1], view.output_size[0], 4), 255, dtype=np.uint8)
-            return RenderedImage(pixels, value_range)
-
-        images = tuple(render(view) for view in request.views)
+        images = tuple(
+            self.render(request.step_number, view.output_size, view.value_range)
+            for view in request.views
+        )
         future: Future = Future()
         future.set_result(Frame(request=request, images=images, compute_time=0.0))
         return future
+
+    def render(self, step_number: int, output_size, value_range) -> RenderedImage:
+        """A white image of a step."""
+        if isinstance(value_range, AutomaticRange):
+            largest = self.largest_value(step_number)
+            value_range = value_range.range_up_to(largest / value_range.divisor)
+        pixels = np.full((output_size[1], output_size[0], 4), 255, dtype=np.uint8)
+        return RenderedImage(pixels, value_range)
 
     def close(self) -> None:
         self.closed = True

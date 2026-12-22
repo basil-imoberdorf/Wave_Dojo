@@ -10,6 +10,10 @@ Usage:
                                   [--drag INTERVAL [--reshape SIZE]] [--offscreen]
     python tests/gui_scenarios.py --application [--offscreen]
     python tests/gui_scenarios.py --edits [--offscreen]
+    python tests/gui_scenarios.py --follow [--project PATH] [--pause SECONDS] [--repeats COUNT]
+                                  [--playheads FRACTION ...] [--resize] [--offscreen]
+    python tests/gui_scenarios.py --quick-edits [--project PATH] [--offscreen]
+    python tests/gui_scenarios.py --previews [--project PATH] [--offscreen]
     python tests/gui_scenarios.py --new-machine [--offscreen]
 
 Arguments:
@@ -26,6 +30,15 @@ Arguments:
     --offscreen     use Qt's offscreen platform: no window appears
     --application   run the application itself instead of measuring (see below)
     --edits         edit during and after Precomputes instead (see below)
+    --follow        measure how soon the waves follow an edit instead (see below)
+    --pause         with --follow: how long nothing happens before each edit [s] (float), default
+                    0.3. After 2 s the GPU's clocks are low, and it takes longer (SPEC §4.2)
+    --repeats       with --follow: edits per playhead (int), default 10
+    --playheads     with --follow: where the moment on screen lies, as fractions of the run (float),
+                    default 0.05 0.9
+    --resize        with --follow: every edit changes the grid instead of moving the Lens
+    --quick-edits   many edits in quick succession instead (see below)
+    --previews      compare Previews with the Frames that follow instead (see below)
     --new-machine   start without a machine calibration instead (see below)
 
 Measures the acceptance criteria of WP1.10, which WP2.2 keeps:
@@ -42,7 +55,22 @@ slider at 25%, 50% and 75% while playing and paused, and quits.
 ``--edits`` goes through the acceptance criteria of WP2.4 with the real worker, on a new Project
 (99 × 33 µm, 10 cells per wavelength) with a Lens and a Line Source. At every paint of a view it
 compares the Project that the image really came from, as the worker noted it while rendering, with
-the document's. The machine calibration is a copy, so the user's own is only read.
+the document's. An image of another Scene may be in colour for a short time only (SPEC §4.1). The
+machine calibration is a copy, so the user's own is only read.
+
+``--follow`` measures the acceptance criteria of WP3.5: the time from an edit until both views have
+painted the new waves at the moment on screen, until the first waves on their way, and until the
+Precompute has ended, with the longest stall of the event loop, and whether anything was grey.
+Playback is paused at each playhead, so that the moment is the same for every edit. All times count
+from just before the edit is applied, and are in s.
+
+``--quick-edits`` makes ten edits 100 ms apart, and then 61 edits so far apart that each just starts
+a Precompute before the next one cancels it. It reports how long the worker's queue gets, how much
+GPU memory is taken before and after (from NVML), and how soon the last edit's waves show.
+
+``--previews`` measures nothing. It edits, and compares the Preview of the moment on screen with the
+Frame of the finished Precompute, bit for bit, on the same grid, on another one, and after a zoom
+during the Precompute. It uses made-up speeds, so that it never measures the machine.
 
 ``--new-machine`` opens the same Project with a calibration path that doesn't exist yet.
 """
@@ -78,6 +106,13 @@ def main() -> None:
     parser.add_argument("--application", action="store_true")
     parser.add_argument("--edits", action="store_true")
     parser.add_argument("--new-machine", action="store_true")
+    parser.add_argument("--follow", action="store_true")
+    parser.add_argument("--pause", type=float, default=0.3)
+    parser.add_argument("--repeats", type=int, default=10)
+    parser.add_argument("--playheads", type=float, nargs="+", default=[0.05, 0.9])
+    parser.add_argument("--resize", action="store_true")
+    parser.add_argument("--quick-edits", action="store_true")
+    parser.add_argument("--previews", action="store_true")
     arguments = parser.parse_args()
     if arguments.offscreen:
         os.environ["QT_QPA_PLATFORM"] = "offscreen"
@@ -86,6 +121,12 @@ def main() -> None:
             report = run_application(Path(folder))
         elif arguments.edits:
             report = run_edits(Path(folder))
+        elif arguments.follow:
+            report = follow_edits(Path(folder), arguments)
+        elif arguments.quick_edits:
+            report = edit_quickly(Path(folder), arguments.project)
+        elif arguments.previews:
+            report = compare_previews(Path(folder), arguments.project)
         elif arguments.new_machine:
             report = start_on_a_new_machine(Path(folder))
         else:
@@ -433,9 +474,15 @@ def run_application(user_folder: Path) -> dict:
 
 
 class EditingDesk:
-    """A window on the real worker, a script's hands on it, and a witness at every paint."""
+    """A window on the real worker, a script's hands on it, and a witness at every paint.
 
-    def __init__(self, user_folder: Path, calibration_path: Path) -> None:
+    Args:
+        user_folder: for the settings and the recovery copy.
+        calibration_path: the machine calibration to use. If there is none, it is measured.
+        project: the Project to open, default ``lens_project``.
+    """
+
+    def __init__(self, user_folder: Path, calibration_path: Path, project=None) -> None:
         import pyqtgraph as pg
         from PySide6.QtCore import Qt, QTimer
         from PySide6.QtWidgets import QApplication
@@ -449,14 +496,17 @@ class EditingDesk:
         pg.setConfigOptions(antialias=False)
         self.worker = SimulationWorker(calibration_path=calibration_path)
         self.worker.ready.result(timeout=60)
-        self.window = EditorWindow(self.worker, user_folder, self.lens_project())
+        self.window = EditorWindow(self.worker, user_folder, project or self.lens_project())
         self.window.resize(1800, 1000)
         self.window.show()
         self.started: list[tuple[float, object]] = []  # (time [s], Project) of each Precompute
         self.origins: dict[int, object] = {}  # id of an image's pixels → its Project
         self.kept: list = []  # keeps those pixels alive, so that no id is used twice
-        self.paints = {"in colour": 0, "greyed out": 0}
-        self.false_pictures: list[str] = []
+        self.paints = {"in colour": 0, "greyed out": 0, "left in colour": 0}
+        self.longest_left_in_colour = 0.0  # [s] since the edit that made an image Outdated
+        self.false_pictures: list[str] = []  # Outdated images in colour for longer than allowed
+        self.shown: list[tuple] = []  # (time [s], step [-], Project) of every Frame and Preview
+        self.painted: list[tuple] = []  # (time [s], view, greyed out) of every paint
         self._watch()
         self.ticks: list[float] = []  # [s] of a 5 ms timer, whose gaps are the stalls
         self._probe = QTimer()
@@ -480,15 +530,59 @@ class EditingDesk:
         """Note which Precompute every Frame is really rendered from, and compare at every
         paint."""
         from wave_dojo.app import simulation_inputs
+        from wave_dojo.gui.views import OUTDATED_DELAY
 
+        allowed = OUTDATED_DELAY + 0.05  # [s] with what the event loop may be late
+        outdated_since: dict = {}  # view → when its image became Outdated [s]
+
+        def is_outdated(view) -> bool:
+            origin = self.origins[id(view.frame_item._buffer)]
+            present = self.window.document.project
+            return origin is not present and simulation_inputs(origin) != simulation_inputs(present)
+
+        def on_document_change(change) -> None:
+            for view in self.window.views.views:
+                if view.frame_item.is_empty or not is_outdated(view):
+                    outdated_since.pop(view, None)
+                else:
+                    outdated_since.setdefault(view, time.perf_counter())
+
+        self.window.document.add_listener(on_document_change)
+        show_frame = self.window.views.show_frame
+
+        def watched_show_frame(frame, origin=None):
+            view_of = {view.quantity: view for view in self.window.views.views}
+            before = {
+                view: self.origins.get(id(view.frame_item._buffer)) for view in view_of.values()
+            }
+            show_frame(frame, origin)
+            for request in frame.request.views:
+                view = view_of[request.quantity]
+                if not is_outdated(view):
+                    outdated_since.pop(view, None)
+                elif self.origins[id(view.frame_item._buffer)] is not before[view]:
+                    outdated_since[view] = -np.inf  # it should not have arrived in colour at all
+            project = None if origin is None else origin.project
+            self.shown.append((time.perf_counter(), frame.request.step_number, project))
+
+        self.window.views.show_frame = watched_show_frame
         worker, window = self.worker, self.window
         projects_of: dict[int, object] = {}  # id of a PrecomputeResult → its Project
         results = []
         start_precompute, submit = worker.start_precompute, worker.submit
 
-        def watched_start(project, progress=None):
+        def watched_start(project, progress, previews):
             self.started.append((time.perf_counter(), project))
-            job = start_precompute(project, progress)
+            deliver = previews._deliver
+
+            def remember_and_deliver(frame):  # on the worker's thread, where it was drawn
+                for image in frame.images:
+                    self.kept.append(image.pixels)
+                    self.origins[id(image.pixels)] = project
+                deliver(frame)
+
+            previews._deliver = remember_and_deliver
+            job = start_precompute(project, progress, previews)
 
             def remember(future):
                 if future.exception() is None:
@@ -513,17 +607,24 @@ class EditingDesk:
             item = view.frame_item
             paint = item.paint
 
-            def watched_paint(painter, *arguments, item=item, paint=paint):
-                if not item.is_empty:
-                    origin = self.origins[id(item._buffer)]
-                    document = window.document.project
-                    if item.is_outdated:
-                        self.paints["greyed out"] += 1
-                    else:
-                        self.paints["in colour"] += 1
-                        if simulation_inputs(origin) != simulation_inputs(document):
-                            self.false_pictures.append(window.status_label.text())
+            def watched_paint(painter, *arguments, view=view, item=item, paint=paint):
+                if item.is_empty:
+                    return
+                if item.is_outdated:
+                    self.paints["greyed out"] += 1
+                elif not is_outdated(view):
+                    self.paints["in colour"] += 1
+                else:
+                    self.paints["left in colour"] += 1
+                    now = time.perf_counter()  # [s]
+                    # a progress bar repaints the window at once, still within the edit and before
+                    # on_document_change has been told of it: then the time begins here
+                    age = now - outdated_since.setdefault(view, now)  # [s]
+                    self.longest_left_in_colour = max(self.longest_left_in_colour, age)
+                    if age > allowed:
+                        self.false_pictures.append(f"{age:.3f} s, {window.status_label.text()}")
                 paint(painter, *arguments)
+                self.painted.append((time.perf_counter(), view, item.is_outdated))
 
             item.paint = watched_paint
 
@@ -543,9 +644,15 @@ class EditingDesk:
         self.wait_until(lambda: time.perf_counter() >= end)
 
     def shows_the_present_scene(self) -> bool:
-        """A Frame of the present run is on screen, in colour."""
-        return self.window.player.last_frame is not None and not any(
-            view.frame_item.is_outdated for view in self.window.views.views
+        """The present Scene's Precompute has ended, and a Frame of it is on screen, in colour."""
+        inputs = self.window.precomputes.valid_inputs
+        return (
+            self.window.result is not None
+            and self.window.player.last_frame is not None
+            and all(
+                view.computed_from(inputs) and not view.frame_item.is_outdated
+                for view in self.window.views.visible_views
+            )
         )
 
     def longest_stall(self, since: float) -> float:
@@ -588,15 +695,12 @@ class EditingDesk:
 
 def run_edits(user_folder: Path) -> dict:
     """The acceptance criteria of WP2.4. Returns the report."""
-    from wave_dojo.app import default_calibration_path
+    from wave_dojo.app import EDIT_DELAY
     from wave_dojo.app.precompute_controller import PrecomputePhase
     from wave_dojo.model.sources import period
     from wave_dojo.solver import stable_time_step
 
-    calibration_path = user_folder / "calibration.json"
-    if default_calibration_path().exists():
-        calibration_path.write_bytes(default_calibration_path().read_bytes())
-    desk = EditingDesk(user_folder, calibration_path)
+    desk = EditingDesk(user_folder, copied_calibration(user_folder))
     window, player, document = desk.window, desk.window.player, desk.window.document
     controller, bar = window.precomputes, window.precompute_bar
     report: dict = {"status": "failed"}
@@ -618,10 +722,10 @@ def run_edits(user_folder: Path) -> dict:
         report["edit_to_frame_times"] = times  # [s]
         report["edit_longest_stall"] = max(stalls)  # [s]
 
-        # ---- ten edits 0.1 s apart ----
+        # ---- ten edits closer together than the delay, such as an arrow key that is held ----
         count = len(desk.started)
         for _ in range(10):
-            desk.wait(0.1)
+            desk.wait(EDIT_DELAY / 4)
             edited_at = time.perf_counter()
             desk.move_lens()
         desk.wait_until(desk.shows_the_present_scene)
@@ -642,10 +746,9 @@ def run_edits(user_folder: Path) -> dict:
         count = len(desk.started)
         run = player.run
         desk.move_lens()
-        desk.wait(0.2)
         document.undo()
         report["undo_brings_the_run_back"] = player.run is run and desk.shows_the_present_scene()
-        desk.wait(0.8)
+        desk.wait(0.5)
         report["undo_started"] = len(desk.started) - count
 
         # ---- the moment is kept, to within one step ----
@@ -733,8 +836,277 @@ def run_edits(user_folder: Path) -> dict:
         desk.close()
         report["close_time"] = time.perf_counter() - closing_at  # [s]
         report["paints"] = desk.paints
+        report["longest_left_in_colour"] = desk.longest_left_in_colour  # [s]
         report["false_pictures"] = desk.false_pictures
         report["precomputes"] = len(desk.started)
+        report["status"] = "ok"
+    finally:
+        desk.close()
+    return report
+
+
+def copied_calibration(user_folder: Path) -> Path:
+    """A copy of this machine's calibration, so that the user's own is only read."""
+    from wave_dojo.app import default_calibration_path
+
+    path = user_folder / "calibration.json"
+    if default_calibration_path().exists():
+        path.write_bytes(default_calibration_path().read_bytes())
+    return path
+
+
+# ============================================
+# HOW SOON THE WAVES FOLLOW (WP3.5)
+# ============================================
+
+
+class Follower:
+    """Edits one Project again and again, and times what the views show then."""
+
+    def __init__(self, desk: EditingDesk, resize: bool = False) -> None:
+        self.desk = desk
+        self.resize = resize
+        self.edit_count = 0  # [-]
+        self.cell_size = desk.window.document.project.scene.cell_size  # [m]
+
+    def edit(self) -> None:
+        """Move the Lens by a tidy step, twice forward and then back again, or give the grid 9.5
+        cells where it had 10, and back. A move never brings back the Scene before the last edit,
+        because its Checkpoints might count again."""
+        from wave_dojo.app import SCENE_PATH, NodeGroup, NodePath, replace_node, shift_node
+
+        document = self.desk.window.document
+        count = self.edit_count  # [-]
+        self.edit_count += 1
+        if self.resize:
+            cell_size = self.cell_size / 0.95 if count % 2 == 0 else self.cell_size  # [m]
+            scene = replace(document.project.scene, cell_size=cell_size)
+            document.apply(replace_node(document.project, SCENE_PATH, scene))
+        else:
+            lens = NodePath(NodeGroup.OPTICAL_ELEMENTS, 0)
+            document.apply(shift_node(document.project, lens, (1, 1, -2)[count % 3], 0))
+
+    def park(self, playhead: float) -> None:
+        """Pause at a fraction [-] of the run, and wait until its Frame is there."""
+        player = self.desk.window.player
+        player.pause()
+        player.seek(round(playhead * self.desk.window.result.last_step))
+        step_number = player.clock.step_number
+        self.desk.wait_until(
+            lambda: (
+                player.last_frame is not None
+                and player.last_frame.request.step_number == step_number
+            )
+        )
+
+    def time_one(self, edits: int = 1, interval: float = 0.0) -> dict:
+        """Edit, wait for everything that follows, and say when it came [s] after the last edit.
+
+        Args:
+            edits: how many edits [-].
+            interval: time between two of them [s].
+        """
+        from wave_dojo.app.playback import step_at
+        from wave_dojo.solver import stable_time_step
+
+        desk, window = self.desk, self.desk.window
+        player = window.player
+        moment = player.clock.step_number * player._time_step()  # [s] simulated
+        starts = len(desk.started)
+        for edit in range(edits):
+            if edit > 0:
+                desk.wait(interval)
+            desk.shown.clear()
+            desk.painted.clear()
+            edited_at = time.perf_counter()
+            self.edit()
+        applied_at = time.perf_counter()
+        project = window.document.project
+        desk.wait_until(desk.shows_the_present_scene)
+        ended_at = time.perf_counter()
+        time_step = stable_time_step(project.scene.cell_size)  # [s]
+        step_number = step_at(moment, time_step, window.result.last_step)
+        new = [(at, step) for at, step, origin in desk.shown if origin is project]
+        at_the_moment = next(at for at, step in new if step == step_number)
+
+        def painted_since(since: float) -> dict:
+            """When each view was painted for the first time since then [s]."""
+            first: dict = {}
+            for at, view, _ in desk.painted:
+                if at > since:
+                    first.setdefault(view, at)
+            return first
+
+        views = window.views.visible_views
+        desk.wait_until(lambda: len(painted_since(at_the_moment)) == len(views), 5)
+        painted_at = max(painted_since(at_the_moment).values())
+        desk.wait(0.05)
+        greyed = [at for at, _, is_grey in desk.painted if is_grey]  # [s]
+        grey_time = 0.0  # [s] from the first grey paint to the first one in colour after the last
+        if greyed:
+            in_colour = (at for at, _, is_grey in desk.painted if not is_grey)
+            grey_time = next(at for at in in_colour if at > greyed[-1]) - greyed[0]
+        return {
+            "applied": applied_at - edited_at,
+            "first_new_waves": new[0][0] - edited_at,
+            "moment_painted": painted_at - edited_at,
+            "ended": ended_at - edited_at,
+            "previews_on_the_way": sum(step < step_number for _, step in new),
+            "grey": bool(greyed),
+            "grey_time": grey_time,
+            "longest_stall": desk.longest_stall(edited_at),
+            "started": len(desk.started) - starts,
+        }
+
+
+def follow_edits(user_folder: Path, arguments: argparse.Namespace) -> dict:
+    """How soon the waves follow single edits (WP3.5). Returns the report."""
+    from wave_dojo.model.project_json import load_project
+
+    project = load_project(arguments.project)
+    desk = EditingDesk(user_folder, copied_calibration(user_folder), project)
+    report: dict = {"status": "failed", "pause": arguments.pause, "series": {}}
+    try:
+        desk.window.start()
+        desk.wait_until(desk.shows_the_present_scene)
+        follower = Follower(desk, arguments.resize)
+        for playhead in arguments.playheads:
+            follower.park(playhead)
+            if arguments.pause < 1.5:  # the first ones only raise the GPU's clocks
+                for _ in range(3):
+                    follower.time_one()
+            edits = []
+            for _ in range(arguments.repeats):
+                desk.wait(arguments.pause)
+                edits.append(follower.time_one())
+            series = {
+                f"{key}_{name}": float(function([edit[key] for edit in edits]))
+                for key in (
+                    "first_new_waves",
+                    "moment_painted",
+                    "ended",
+                    "grey_time",
+                    "longest_stall",
+                )
+                for name, function in (("median", np.median), ("min", np.min), ("max", np.max))
+            }
+            series["grey_count"] = sum(edit["grey"] for edit in edits)
+            series["edits"] = edits
+            report["series"][str(playhead)] = series
+        report["false_pictures"] = desk.false_pictures
+        report["longest_left_in_colour"] = desk.longest_left_in_colour  # [s]
+        report["status"] = "ok"
+    finally:
+        desk.close()
+    return report
+
+
+def edit_quickly(user_folder: Path, path: Path) -> dict:
+    """Edits faster than their Precomputes (WP3.5). Returns the report."""
+    from wave_dojo.app import EDIT_DELAY, free_gpu_memory
+    from wave_dojo.model.project_json import load_project
+
+    desk = EditingDesk(user_folder, copied_calibration(user_folder), load_project(path))
+    report: dict = {"status": "failed"}
+    lengths = []  # [-] of the worker's queue, whenever a Precompute is added
+    start_precompute = desk.worker.start_precompute
+
+    def watched_start(*start_arguments):
+        job = start_precompute(*start_arguments)
+        lengths.append(desk.worker._jobs.qsize())
+        return job
+
+    desk.worker.start_precompute = watched_start
+    try:
+        desk.window.start()
+        desk.wait_until(desk.shows_the_present_scene)
+        follower = Follower(desk)
+        follower.park(0.5)
+        follower.time_one()
+        for name, edits, interval in (
+            ("ten_edits_100_ms_apart", 10, 0.1),
+            # not a multiple of 3, which would bring back the Scene that is still on screen
+            ("many_edits_that_cancel", 61, EDIT_DELAY + 0.01),
+        ):
+            desk.wait(0.7)  # until NVML's reading has settled
+            free_before = free_gpu_memory()  # [byte]
+            lengths.clear()
+            measured = follower.time_one(edits, interval)
+            desk.wait(0.7)
+            report[name] = {
+                **measured,
+                "longest_queue": max(lengths),
+                "memory_change": free_before - free_gpu_memory(),  # [byte]
+                "last_shown_is_the_last_edit": desk.shown[-1][2] is desk.window.document.project,
+            }
+        report["false_pictures"] = desk.false_pictures
+        report["longest_left_in_colour"] = desk.longest_left_in_colour  # [s]
+        report["status"] = "ok"
+    finally:
+        desk.close()
+    return report
+
+
+def compare_previews(user_folder: Path, path: Path) -> dict:
+    """Whether the Previews show what the finished run shows (WP3.5). Returns the report."""
+    from gui_fakes import FAKE_CALIBRATION
+
+    from wave_dojo.app import save_calibration
+    from wave_dojo.app.calibration import current_machine
+    from wave_dojo.model.project_json import load_project
+    from wave_dojo.solver.cuda_driver import device_name
+
+    calibration = replace(FAKE_CALIBRATION, backend=device_name(), machine=current_machine())
+    save_calibration(calibration, user_folder / "calibration.json")
+    desk = EditingDesk(user_folder, user_folder / "calibration.json", load_project(path))
+    window, player = desk.window, desk.window.player
+    report: dict = {"status": "failed", "comparisons": []}
+    frames = []  # those of the present Scene: (is a Preview, Frame)
+    show_frame = window.views.show_frame
+
+    def watched_show_frame(frame, origin=None):
+        show_frame(frame, origin)
+        if origin.project is window.document.project:
+            frames.append((window.result is None, frame))
+
+    window.views.show_frame = watched_show_frame
+    try:
+        window.start()
+        desk.wait_until(desk.shows_the_present_scene)
+        assert desk.worker.calibration == calibration
+        for resize, zoom in ((False, False), (True, False), (False, True)):
+            follower = Follower(desk, resize)
+            follower.park(0.4)
+            frames.clear()
+            if zoom:
+                follower.edit()
+                desk.wait_until(lambda: frames)  # the moment has passed
+                window.views.show_area(window.views.field_view.centre(), 0.01)  # [µm], [µm/px]
+                desk.wait_until(desk.shows_the_present_scene)
+                desk.wait_until(lambda: frames[-1][1].request == player.last_frame.request)
+            else:
+                follower.time_one()
+            frame = player.last_frame
+            step_number = frame.request.step_number
+            same = [
+                preview
+                for is_preview, preview in frames
+                if is_preview and preview.request == frame.request
+            ]
+            report["comparisons"].append(
+                {
+                    "resize": resize,
+                    "zoom": zoom,
+                    "previews": len(same),
+                    "identical": all(
+                        np.array_equal(image.pixels, expected.pixels)
+                        and image.value_range == expected.value_range
+                        for preview in same
+                        for image, expected in zip(preview.images, frame.images, strict=True)
+                    ),
+                    "moment": step_number / window.result.last_step,
+                }
+            )
         report["status"] = "ok"
     finally:
         desk.close()

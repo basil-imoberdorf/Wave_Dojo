@@ -1,5 +1,6 @@
 """The Field view and Intensity view: drawing, view geometry and linked zoom, the command line,
-and the acceptance criteria of playback measured on the real window (WP1.10, WP2.2).
+and the acceptance criteria of playback and of the waves that follow an edit, measured on the real
+window (WP1.10, WP2.2, WP3.5).
 
 Qt runs on its offscreen platform, so no window appears. The views need no GPU. What needs the
 worker thread runs in a fresh process (``gui_scenarios.py``).
@@ -206,6 +207,61 @@ def test_a_new_machine_is_measured_first_and_the_status_bar_says_so():
     assert report["precomputes"] == 1 and report["calibration_saved"]
 
 
+def test_previews_show_what_the_finished_precompute_shows():
+    """With the real worker: on the same grid, on another one, and after a zoom."""
+    report = run_scenario("--previews")
+    comparisons = report["comparisons"]
+    assert len(comparisons) == 3 and all(comparison["identical"] for comparison in comparisons)
+    # whether the zoom is still drawn during the Precompute depends on when it came
+    assert all(comparison["previews"] == 1 for comparison in comparisons if not comparison["zoom"])
+    assert all(comparison["moment"] == pytest.approx(0.4, abs=1e-3) for comparison in comparisons)
+
+
+@pytest.mark.performance
+@pytest.mark.parametrize(
+    ("example", "limits"),
+    [
+        ("plano_convex_lens.json", {"0.05": 0.12, "0.9": 0.2}),
+        ("plano_convex_lens_2048.json", {"0.05": 0.17, "0.9": 0.65}),
+    ],
+)
+def test_the_waves_follow_an_edit_at_once(example, limits):
+    """WP3.5's acceptance at 1024² and 2048², offscreen: edits in quick succession, with the moment
+    on screen early and late in the run. limits: playhead [-] → time [s] until both views have
+    painted the new waves at that moment."""
+    report = run_scenario("--follow", "--project", str(ROOT / "examples" / example))
+    assert report["false_pictures"] == []
+    for playhead, limit in limits.items():
+        series = report["series"][playhead]
+        assert series["moment_painted_median"] < limit
+        assert series["longest_stall_max"] < 0.05  # [s]
+        for edit in series["edits"]:
+            assert edit["started"] == 1
+            assert not edit["grey"] or edit["first_new_waves"] > 0.2  # [s]
+
+
+@pytest.mark.performance
+def test_the_window_does_not_stall_when_an_edit_changes_the_grid():
+    project = str(ROOT / "examples" / "plano_convex_lens_2048.json")
+    report = run_scenario("--follow", "--resize", "--project", project, "--repeats", "6")
+    for series in report["series"].values():
+        assert series["longest_stall_max"] < 0.05  # [s]
+
+
+@pytest.mark.performance
+def test_edits_in_quick_succession_leave_the_last_waves_and_nothing_else():
+    """WP3.5's acceptance at 2048²: nothing piles up on the worker or in the GPU's memory."""
+    project = str(ROOT / "examples" / "plano_convex_lens_2048.json")
+    report = run_scenario("--quick-edits", "--project", project)
+    assert report["false_pictures"] == []
+    for name, edits in (("ten_edits_100_ms_apart", 10), ("many_edits_that_cancel", 61)):
+        series = report[name]
+        assert series["started"] >= edits / 2 and series["last_shown_is_the_last_edit"]
+        assert series["longest_queue"] <= 3  # [-] cancelled ones that wait, and the newest
+        assert abs(series["memory_change"]) < 16 * 2**20  # [byte]
+        assert series["longest_stall"] < 0.05  # [s]
+
+
 @pytest.mark.performance
 @pytest.mark.parametrize("reshape", [(), ("--reshape", "radius_1")])
 def test_dragging_a_node_over_a_playing_scene_keeps_60_frames_per_second(reshape):
@@ -223,12 +279,15 @@ def test_dragging_a_node_over_a_playing_scene_keeps_60_frames_per_second(reshape
 def test_edits_during_and_after_precomputes():
     """The acceptance criteria of WP2.4 with the real worker, offscreen."""
     report = run_scenario("--edits")
-    # at no paint did a view show another Scene's waves in colour
+    # at no paint did a view show another Scene's waves in colour, after the time allowed for it
     assert report["false_pictures"] == []
-    assert report["paints"]["in colour"] > 100 and report["paints"]["greyed out"] > 20
+    # enough paints were looked at. Until WP3.5 every Outdated image was grey, now most are not yet
+    paints = report["paints"]
+    assert paints["in colour"] > 100 and paints["greyed out"] > 0
+    assert paints["greyed out"] + paints["left in colour"] > 20
     assert report["plays_after_open"]
-    assert max(report["edit_to_frame_times"]) < 2.0  # [s] the delay of 0.5 s included
-    assert report["ten_edits_started"] == 1 and 0.45 < report["ten_edits_delay"] < 0.7
+    assert max(report["edit_to_frame_times"]) < 2.0  # [s] until the Precompute has ended
+    assert report["ten_edits_started"] == 1 and 0.045 < report["ten_edits_delay"] < 0.1  # [s]
     assert report["edit_cancels"] and report["edit_during_a_precompute_started"] == 1
     assert report["undo_brings_the_run_back"] and report["undo_started"] == 0
     assert max(report["moment_errors"]) <= 1.0  # [steps]
@@ -266,4 +325,4 @@ def test_playback_at_60_frames_per_second_scrubs_within_half_a_second_and_no_fre
     assert all(report["scrub_identical"])
     assert max(report["scrub_latencies"]) < 0.5
     # never freezes: nothing compiles and no call of the solver holds the GIL (8 ms in WP3.3)
-    assert report["precompute_longest_stall"] < 0.1
+    assert report["precompute_longest_stall"] < 0.05

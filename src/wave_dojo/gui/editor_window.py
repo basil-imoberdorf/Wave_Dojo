@@ -17,7 +17,8 @@
 reports what changed, and ``_on_document_change`` brings the parts up to date. So it makes no
 difference whether a change comes from a control, from undo or from another file. The document
 also tells the ``PrecomputeController``, and ``_show_precompute`` brings the views, the Player and
-the bars up to date with it, before Qt can paint anything: an edit greys out the Frames at once.
+the bars up to date with it, before Qt can paint anything: from an edit on, the views know that
+their Frames are Outdated. The controller hands the Previews of a running Precompute to the Player.
 
 **Threads.** The window lives on the GUI thread and never calls the GPU: Precomputes and Frames run
 on the ``SimulationWorker`` thread.
@@ -151,8 +152,10 @@ class EditorWindow(QMainWindow):
         self._settings = UserSettings(user_folder)
 
         self.views = LinkedViews(self.document.project)
-        self.precomputes = PrecomputeController(worker, QtEventLoop(self), self._show_precompute)
         self.player = Player(self.views, self._submit_frame, self)
+        self.precomputes = PrecomputeController(
+            worker, QtEventLoop(self), self._show_precompute, self.player
+        )
         self.transport = TransportBar()
         self._calculated_from: object = None  # the run and the calibration of the values shown
         self._build_middle()
@@ -595,6 +598,7 @@ class EditorWindow(QMainWindow):
     def _show_precompute(self) -> None:
         """Bring everything up to date with the ``PrecomputeController``."""
         controller = self.precomputes
+        self.views.set_valid_inputs(controller.valid_inputs, controller.waves_expected)
         if controller.phase is PrecomputePhase.NO_SOURCE:
             # without a Source there are no waves, not even Outdated ones
             self.player.show_run(None, is_current=False)

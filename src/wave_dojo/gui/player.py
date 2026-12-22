@@ -10,10 +10,15 @@ the present Scene's. While they are not, playback is held: every control does no
 moment and play or pause are kept for the next run. As long as the Outdated Checkpoints still
 exist, zooming and the Gain go on working on the Outdated Frame.
 
+**During a Precompute** there is no run, but its Previews come instead of Frames
+(``begin_previews`` until ``end_previews``). They show the moment that is kept. At every tick, the
+views say what they want to see now, so a zoom reaches the running Precompute, too.
+
 **Which Scene a Frame shows.** Every request goes out for one run and its Frame is only accepted
-while that run is still the one shown. The views keep the run with the image, and grey out every
-image that isn't the current run's (``LinkedViews``). So a Frame that arrives late, or one that is
-still on screen when a new run begins, can never pass for the present Scene.
+while that run is still the one shown. The ``PrecomputeController`` checks the same for Previews.
+The views keep what an image was computed from, and grey out what isn't the present Scene's
+(``LinkedViews``). So a Frame that arrives late, or one that is still on screen when a new run
+begins, can never pass for the present Scene.
 
 The Player lives on the GUI thread. Frames finish on the worker thread, and a queued Qt signal
 brings them back.
@@ -33,9 +38,12 @@ from wave_dojo.app import (
     Moment,
     PlaybackClock,
     PrecomputeRun,
+    Previews,
+    WaveOrigin,
     steps_per_period,
 )
 from wave_dojo.gui.views import LinkedViews
+from wave_dojo.model import Project
 from wave_dojo.solver import stable_time_step
 
 TICK_INTERVAL_MS = 16  # [ms] the Frame timer, just above the 60 Hz target (TARGET_FRAME_RATE)
@@ -74,6 +82,7 @@ class Player(QObject):
         self.pipeline = FramePipeline(self._send)
         self.last_frame: Frame | None = None  # of the run
         self.frames_shown = 0  # [-] for measurements
+        self._previews: tuple[Project, Previews] | None = None  # of the Precompute under way
         self._frame_arrived.connect(self._on_frame, Qt.ConnectionType.QueuedConnection)
         self._timer = QTimer(self)
         self._timer.setTimerType(Qt.TimerType.PreciseTimer)
@@ -92,7 +101,6 @@ class Player(QObject):
             is_current: whether it is the present Scene's. An Outdated run that isn't shown yet
                 is not opened.
         """
-        self._views.set_current_run(run if is_current else None)
         if run is not self.run:
             self._hold()
             self._drop_run()
@@ -114,17 +122,24 @@ class Player(QObject):
             steps_per_period(run.project), run.result.last_step, self._speed, self._wall_clock
         )
         self.run_opened.emit(run)
-        self._timer.start()
+        self._run_timer()
         self._go_on()
 
     def _drop_run(self) -> None:
         """Stop asking for Frames. The views keep their last one."""
-        self._timer.stop()
         self._resume_after_scrub = False
         self.run = None
         self.clock = None
         self.last_frame = None
         self.pipeline.reset()
+        self._run_timer()
+
+    def _run_timer(self) -> None:
+        """Tick as long as there is something to ask the worker for."""
+        if self.clock is None and self._previews is None:
+            self._timer.stop()
+        elif not self._timer.isActive():
+            self._timer.start()
 
     def _hold(self) -> None:
         """Disable playback and remember the moment. While the user drags the time slider,
@@ -148,11 +163,43 @@ class Player(QObject):
         return stable_time_step(self.run.project.scene.cell_size)
 
     # ============================================
+    # Previews
+    # ============================================
+
+    def begin_previews(
+        self, project: Project, on_the_way_from: float, deliver: Callable[[Frame], None]
+    ) -> Previews:
+        """A Precompute of the Project begins (``PreviewScreen``). Playback is held from here on,
+        and its Previews show the same moment as it will go on from."""
+        self._hold()
+        previews = Previews(self._held.time, on_the_way_from, deliver)
+        self._previews = (project, previews)
+        self._follow_views()
+        self._run_timer()
+        return previews
+
+    def end_previews(self) -> None:
+        """The Precompute is over, or its Previews are no longer wanted."""
+        self._previews = None
+        self._run_timer()
+
+    def show_preview(self, frame: Frame, origin: WaveOrigin) -> None:
+        """Show a Preview. The controller has checked that it belongs to the present Scene."""
+        self._views.show_frame(frame, origin)
+
+    def _follow_views(self) -> None:
+        """Tell the running Precompute what the views want to see now."""
+        project, previews = self._previews
+        previews.views = self._views.preview_views(project)
+
+    # ============================================
     # The Frame loop
     # ============================================
 
     def tick(self) -> None:
         """Show the step the clock says, with the views as they are now."""
+        if self._previews is not None:
+            self._follow_views()
         if self.clock is None:
             return
         step_number = self.clock.step_number

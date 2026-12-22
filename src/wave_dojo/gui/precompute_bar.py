@@ -131,7 +131,7 @@ class PrecomputeBar(QWidget):
         self.automatic_button = ToggleButton()
         self.automatic_button.setText("Automatic")
         self.automatic_button.setToolTip(
-            "Precompute by itself, half a second after the last edit.\n"
+            "Precompute by itself, right after every edit.\n"
             f"One that takes more than {AUTOMATIC_TIME_LIMIT:.0f} s always waits for the button."
         )
         self.automatic_button.clicked.connect(self.automatic_chosen)

@@ -131,6 +131,10 @@ _Avoid_: Bounding box, light cone, wavefront
 One displayed image of the Field view or Intensity view. Frames are computed for display and never stored.
 _Avoid_: Time step (a Frame usually spans several)
 
+**Preview**:
+A Frame shown while the Precompute it belongs to is still running. It shows the moment on screen, or the waves on their way to it if that takes long.
+_Avoid_: Draft, partial Frame, intermediate result
+
 **Outdated**:
 Said of Frames and Checkpoints that were computed from a different Scene or duration than the current one. Outdated Frames are greyed out.
 _Avoid_: Stale, dirty, invalid

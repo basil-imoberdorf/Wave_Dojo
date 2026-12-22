@@ -391,12 +391,12 @@ def test_other_buttons_and_keys_do_nothing_during_a_drag(window):
 def test_the_first_source_starts_the_precompute_and_plays_from_the_start(empty):
     jobs, view = empty.worker.jobs, empty.views.field_view
     add_item(empty, LENS, view, 40e-6, 16.5e-6)
-    wait(1.2 * EDIT_DELAY)
+    wait(EDIT_DELAY + 0.1)
     assert jobs == [] and empty.precomputes.phase is PrecomputePhase.NO_SOURCE
     add_item(empty, LINE, view, 8e-6, 16.5e-6)
     source = empty.document.project.scene.sources[0]
     assert source.shape.one_sided and source.pose.angle == 0.0 and source.wavelength is None
-    wait(1.3 * EDIT_DELAY)
+    wait(EDIT_DELAY + 0.1)
     assert len(jobs) == 1 and jobs[0].project.scene == empty.document.project.scene
     empty.worker.finish()
     QApplication.processEvents()
@@ -410,11 +410,11 @@ def test_no_precompute_starts_during_a_drag(window):
     window.document.apply(place_node(window.document.project, LENS_PATH, Pose(31e-6, 16.5e-6)))
     point = position(view, 45e-6, 10e-6)
     carry_item(window, LENS, view, point)
-    wait(1.4 * EDIT_DELAY)
+    wait(EDIT_DELAY + 0.1)
     assert len(jobs) == 1
     drop_item(window, LENS, view, point)
     assert len(jobs) == 1  # the drop is an Edit of its own
-    wait(1.2 * EDIT_DELAY)
+    wait(EDIT_DELAY + 0.1)
     assert len(jobs) == 2 and jobs[1].project.scene == window.document.project.scene
 
 

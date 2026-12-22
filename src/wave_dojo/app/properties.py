@@ -704,7 +704,7 @@ FIELDS: dict[type, tuple[Entry, ...]] = {
         ToggleField(
             name="auto_precompute",
             label="Automatic Precompute",
-            tooltip="Precompute by itself, half a second after the last edit.",
+            tooltip="Precompute by itself, right after every edit.",
         ),
     ),
     DisplaySettings: (

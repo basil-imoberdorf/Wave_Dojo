@@ -4,7 +4,8 @@ no GPU and no real time: nothing happens until the test lets it.
 
 ``SerialWorker`` keeps the one property that decides the races: jobs run one after another in the
 order they were submitted, and there is one set of Checkpoints, which the next Precompute drops
-when it *begins* on the worker, not when it is asked for.
+when it *begins* on the worker, not when it is asked for. Its Previews are the real ones, drawn from
+a solver that only knows its step, and every image says which Precompute it was drawn for.
 """
 
 import heapq
@@ -16,8 +17,9 @@ from types import SimpleNamespace
 import numpy as np
 from gui_fakes import FAKE_CALIBRATION
 
-from wave_dojo.app import Frame, PrecomputeResult, estimate_precompute
+from wave_dojo.app import Frame, PrecomputeResult, Previews, estimate_precompute
 from wave_dojo.model import Project
+from wave_dojo.solver import stable_time_step
 from wave_dojo.solver.rendering import AutomaticRange, RenderedImage
 
 GIB = 2**30  # [byte]
@@ -67,6 +69,7 @@ class FakeJob:
 
     project: Project
     progress: object
+    previews: Previews | None = None
     future: Future = field(default_factory=Future)
     cancelled: bool = False
     began: bool = False
@@ -75,7 +78,8 @@ class FakeJob:
 
 class SerialWorker:
     """Runs its queue one piece at a time, whenever the test calls ``work``. See the module
-    docstring. A Precompute takes ``pieces`` pieces to compute, and one to begin."""
+    docstring. A Precompute takes ``pieces`` pieces to compute, and one to begin. A moment to show
+    in a Preview cuts one of them into two."""
 
     def __init__(self, pieces: int = 4) -> None:
         self.pieces = pieces
@@ -93,9 +97,9 @@ class SerialWorker:
     def available_gpu_memory(self):
         return self.available_memory
 
-    def start_precompute(self, project, progress=None) -> FakeJob:
+    def start_precompute(self, project, progress=None, previews=None) -> FakeJob:
         self.cancel_precompute()
-        job = FakeJob(project, progress)
+        job = FakeJob(project, progress, previews)
         self.jobs.append(job)
         self.queue.append(job)
         return job
@@ -131,17 +135,32 @@ class SerialWorker:
         """A Frame whose colour is the number of the job it was computed from (``job_of``)."""
         if self.held is None or request.step_number > self.held.last_step:
             raise ValueError("nothing to seek in")
-        images = []
-        for view in request.views:
-            width, height = view.output_size
-            pixels = np.full((height, width, 4), 255, dtype=np.uint8)
-            pixels[..., 0] = self.held.job_index % 256
-            pixels[..., 1] = self.held.job_index // 256
-            value_range = view.value_range
-            if isinstance(value_range, AutomaticRange):
-                value_range = value_range.fallback
-            images.append(RenderedImage(pixels, value_range))
-        return Frame(request=request, images=tuple(images), compute_time=0.0)
+        images = tuple(
+            self._image(self.held.job_index, view.output_size, view.value_range)
+            for view in request.views
+        )
+        return Frame(request=request, images=images, compute_time=0.0)
+
+    @staticmethod
+    def _image(job_index: int, output_size, value_range) -> RenderedImage:
+        width, height = output_size
+        pixels = np.full((height, width, 4), 255, dtype=np.uint8)
+        pixels[..., 0] = job_index % 256
+        pixels[..., 1] = job_index // 256
+        if isinstance(value_range, AutomaticRange):
+            value_range = value_range.fallback
+        return RenderedImage(pixels, value_range)
+
+    def _preview(self, job: FakeJob) -> None:
+        """What the Simulation does after every chunk of steps."""
+        if job.previews is None:
+            return
+        index = self.jobs.index(job)
+
+        def render(view, output_size, quantity, colormap, value_range) -> RenderedImage:
+            return self._image(index, output_size, value_range)
+
+        job.previews.draw_if_due(SimpleNamespace(step_number=job.steps_done, render=render))
 
     def job_of(self, pixels) -> FakeJob:
         """The Precompute an image was rendered from."""
@@ -174,9 +193,16 @@ class SerialWorker:
                 error, self.error = self.error, None
                 job.future.set_exception(error)
                 return True
+            if job.previews is not None and not job.cancelled:
+                job.previews.begin(stable_time_step(job.project.scene.cell_size), total_steps)
+                self._preview(job)
             return False
         if not job.cancelled:
-            job.steps_done = min(job.steps_done + -(-total_steps // self.pieces), total_steps)
+            stop = min(job.steps_done + -(-total_steps // self.pieces), total_steps)
+            if job.previews is not None and job.steps_done < job.previews.step_number:
+                stop = min(stop, job.previews.step_number)
+            job.steps_done = stop
+            self._preview(job)
             if job.progress is not None:
                 job.progress(job.steps_done, total_steps)
             if job.steps_done < total_steps:

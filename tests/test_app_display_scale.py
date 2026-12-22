@@ -17,6 +17,7 @@ from wave_dojo.app import (
     colormap_table,
     fixed_value_range,
     gain_of,
+    held_range,
     render_frame,
     scale_mode_of,
     scale_unit,
@@ -96,6 +97,28 @@ def test_auto_scale_leaves_the_maximum_to_the_solver_and_falls_back_to_the_fixed
     project = project_with(DisplaySettings(gain=4.0, scale_mode=AUTO), amplitude=2.0)
     assert value_range_of(project, FIELD) == AutomaticRange(fallback=(-0.5, 0.5), divisor=4.0)
     assert value_range_of(project, INTENSITY) == AutomaticRange(fallback=(0.0, 0.25), divisor=16.0)
+
+
+def test_a_held_range_does_not_depend_on_the_image():
+    """For waves on their way (WP3.5): the auto scale takes an earlier image's largest value, here
+    3 A_max or 3 A_max²."""
+    project = project_with(DisplaySettings(gain=4.0, scale_mode=AUTO), amplitude=2.0)
+    held = [
+        held_range(value_range_of(project, quantity), scale_unit(project, quantity), 3.0)
+        for quantity in (FIELD, INTENSITY)
+    ]
+    assert held[0] == pytest.approx((-3 * 2.0 / 4, 3 * 2.0 / 4))  # [u]
+    assert held[1] == pytest.approx((0.0, 3 * 2.0**2 / 4**2))  # [u²]
+
+
+@pytest.mark.parametrize("quantity", [FIELD, INTENSITY])
+def test_a_held_range_without_an_earlier_image_or_with_the_fixed_scale_is_the_fixed_one(quantity):
+    fixed = project_with(DisplaySettings(gain=4.0), amplitude=2.0)
+    automatic = project_with(DisplaySettings(gain=4.0, scale_mode=AUTO), amplitude=2.0)
+    unit = scale_unit(fixed, quantity)  # [u] or [u²]
+    expected = fixed_value_range(fixed, quantity, 4.0)
+    assert held_range(value_range_of(fixed, quantity), unit, 3.0) == expected
+    assert held_range(value_range_of(automatic, quantity), unit, None) == expected
 
 
 def test_scaling_all_amplitudes_changes_no_colour():

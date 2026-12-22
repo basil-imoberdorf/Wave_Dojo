@@ -45,6 +45,7 @@ from wave_dojo.app import (  # noqa: E402
     node_at,
     replace_node,
     scene_focal_marks,
+    simulation_inputs,
 )
 from wave_dojo.app.number_text import MICROMETRE  # noqa: E402
 from wave_dojo.gui.dialogs import SaveChoice  # noqa: E402
@@ -287,7 +288,9 @@ def test_the_scene_the_zoom_and_the_selection_do(window):
     window.document.apply(replace_node(window.document.project, LENS_PATH, moved))
     settle()
     assert counts(window)[0] == built + 1
-    assert window.views.field_view.frame_item.is_outdated  # the outlines are the present Scene's
+    # the outlines are the present Scene's already, above waves of the one before
+    inputs = simulation_inputs(window.document.project)
+    assert not window.views.field_view.computed_from(inputs)
 
 
 def test_a_draft_never_appears_in_the_overlays(window):

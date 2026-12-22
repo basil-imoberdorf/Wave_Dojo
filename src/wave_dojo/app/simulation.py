@@ -10,10 +10,22 @@ rest to the end of the simulated duration. A Checkpoint is saved at every step o
 each followed by ``synchronize``:
 
 - cancelling takes effect after the current chunk. Rasterizing can't be interrupted (under 0.2 s
-  at 2048²),
-- progress is reported after each chunk,
+  at 2048²), but a Precompute that was cancelled before it began doesn't rasterize at all, so a
+  row of quick edits doesn't pile up work,
+- progress is reported after each chunk, and a Preview is drawn if one is due,
 - chunks consist of whole launches (``STEPS_PER_LAUNCH``), because a launch of fewer steps takes
   about as long as a full one.
+
+**Previews** (``previews.py``) are drawn between two chunks, from the state the solver is in. One
+chunk ends exactly at the moment on screen, which costs at most one launch more. The Checkpoints
+stay at the same steps with the same bits, because the bits don't depend on how the steps are
+grouped, and rendering only reads. If the views change after the moment has passed (a zoom, say),
+the solver goes back to it as in a seek, right after the next Checkpoint was saved, and then takes
+up that Checkpoint again. So this needs no memory, and takes at most as long as the longest seek.
+If the views change all the time, it happens after every Checkpoint. Each time costs the steps from
+the moment's own Checkpoint to the moment, fewer than one interval, so all of them together stay
+below the number of steps of the whole run: such a Precompute takes at most about twice as long. The
+worst case is a moment just before the first Checkpoint. Late in the run hardly any are left.
 
 A cancelled Precompute keeps what it computed: seeks work up to its last step. One that fails
 (no memory left, a grid the solver refuses) leaves nothing behind, not even the solver, which may
@@ -43,9 +55,10 @@ from wave_dojo.app.calibration import MachineCalibration
 from wave_dojo.app.checkpoints import CheckpointStore
 from wave_dojo.app.estimates import PrecomputeEstimate, estimate_precompute, solver_gpu_memory
 from wave_dojo.app.gpu_memory import gpu_memory_limit
+from wave_dojo.app.previews import Previews
 from wave_dojo.model import Project, Scene
 from wave_dojo.raster import Overlap, rasterize
-from wave_dojo.solver import Medium, Solver
+from wave_dojo.solver import Medium, Solver, stable_time_step
 from wave_dojo.solver.cuda_kernels import STEPS_PER_LAUNCH
 
 CHUNK_TARGET_TIME = 0.025  # [s] wall-clock time of one stepping chunk between cancel checks
@@ -173,6 +186,7 @@ class Simulation:
         project: Project,
         cancel: threading.Event | None = None,
         progress: ProgressCallback | None = None,
+        previews: Previews | None = None,
     ) -> PrecomputeResult:
         """Run the Project's simulation from rest and save its Checkpoints.
 
@@ -180,9 +194,10 @@ class Simulation:
             project: what to simulate.
             cancel: set it (from any thread) to stop after the current chunk of steps.
             progress: called with (steps done, total steps) after each chunk, on this thread.
+            previews: draws Frames on the way, on this thread. They change nothing in the result.
         """
         try:
-            return self._precompute(project, cancel, progress)
+            return self._precompute(project, cancel, progress, previews)
         except BaseException:
             self._abandon_solver()
             raise
@@ -192,6 +207,7 @@ class Simulation:
         project: Project,
         cancel: threading.Event | None,
         progress: ProgressCallback | None,
+        previews: Previews | None,
     ) -> PrecomputeResult:
         start_time = time.perf_counter()  # [s]
         self._result = None
@@ -215,6 +231,8 @@ class Simulation:
             )
             return self._result
 
+        if cancelled():  # before it began
+            return finish(False, ())
         rasterized = rasterize(scene)
         if cancelled():
             return finish(False, rasterized.overlaps)
@@ -230,10 +248,15 @@ class Simulation:
         checkpoint_steps = iter(plan.checkpoint_steps)
         next_checkpoint = next(checkpoint_steps, None)
         chunk_steps = STEPS_PER_LAUNCH  # [-] the speed isn't known yet, so it starts small
+        if previews is not None:
+            previews.begin(stable_time_step(scene.cell_size), plan.total_steps)
+            previews.draw_if_due(solver)  # the moment may be t = 0
         while solver.step_number < plan.total_steps:
             if cancelled():
                 return finish(False, rasterized.overlaps)
             stop = plan.total_steps if next_checkpoint is None else next_checkpoint
+            if previews is not None and solver.step_number < previews.step_number:
+                stop = min(stop, previews.step_number)
             count = min(chunk_steps, stop - solver.step_number)  # [-]
             chunk_start = time.perf_counter()  # [s]
             solver.step(count)
@@ -244,8 +267,16 @@ class Simulation:
                 launches = int(chunk_steps * min(scale, CHUNK_GROWTH_LIMIT)) // STEPS_PER_LAUNCH
                 chunk_steps = max(1, launches) * STEPS_PER_LAUNCH
             if solver.step_number == next_checkpoint:
-                store.add(solver.save_state())
+                checkpoint = solver.save_state()
+                store.add(checkpoint)
                 next_checkpoint = next(checkpoint_steps, None)
+                redraw = previews is not None and previews.redraw_wanted(solver.step_number)
+                if redraw and not cancelled():
+                    self._go_to(previews.step_number)
+                    previews.draw_the_moment(solver)
+                    solver.set_state(checkpoint)
+            if previews is not None and not cancelled():
+                previews.draw_if_due(solver, margin=CHUNK_TARGET_TIME / 2)
             if progress is not None:
                 progress(solver.step_number, plan.total_steps)
         return finish(True, rasterized.overlaps)
@@ -259,6 +290,10 @@ class Simulation:
         last_step = self._result.last_step
         if not isinstance(step_number, int) or not 0 <= step_number <= last_step:
             raise ValueError(f"step must be an integer in [0, {last_step}], got {step_number!r}")
+        self._go_to(step_number)
+
+    def _go_to(self, step_number: int) -> None:
+        """Bring the solver to a step [-] that the run has computed already."""
         solver = self._solver
         checkpoint = self._store.at_or_before(step_number)
         checkpoint_step = 0 if checkpoint is None else checkpoint.step_number  # [-]

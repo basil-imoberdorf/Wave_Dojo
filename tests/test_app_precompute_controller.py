@@ -1,8 +1,10 @@
-"""When a Precompute starts, is cancelled, waits or is refused (SPEC §4.1, WP2.4).
+"""When a Precompute starts, is cancelled, waits or is refused (SPEC §4.1, WP2.4), and which
+Previews reach the screen (WP3.5).
 
 With a fake clock and a fake worker (``precompute_fakes.py``), and a real ``Document`` for the
 edits. The random test at the end sends every kind of event in random order and compares, after
-each one, what the controller says with what the worker really holds.
+each one, what the controller says with what the worker really holds, and every Preview with the
+Scene that is open when it is shown.
 """
 
 import random
@@ -16,6 +18,8 @@ from precompute_fakes import GIB, FakeEventLoop, SerialWorker
 
 from wave_dojo.app import (
     AUTOMATIC_TIME_LIMIT,
+    EDIT_DELAY,
+    PREVIEW_DELAY,
     SCENE_PATH,
     SIMULATION_PATH,
     BuilderItem,
@@ -26,6 +30,9 @@ from wave_dojo.app import (
     NotEnoughGpuMemoryError,
     PrecomputeController,
     PrecomputePhase,
+    Previews,
+    PreviewViews,
+    ViewRequest,
     add_node,
     builder_node,
     delete_node,
@@ -37,9 +44,9 @@ from wave_dojo.app import (
     simulation_inputs,
     with_gain,
 )
-from wave_dojo.model import Pose, Probe
+from wave_dojo.model import FieldColormap, Pose, Probe
 from wave_dojo.model.project_json import load_project
-from wave_dojo.solver import Quantity
+from wave_dojo.solver import Quantity, stable_time_step
 
 EXAMPLES = Path(__file__).parents[1] / "examples"
 SOURCE_PATH = NodePath(NodeGroup.SOURCES, 0)
@@ -67,8 +74,48 @@ def with_automatic(project, automatic):
     return replace(project, simulation=replace(project.simulation, auto_precompute=automatic))
 
 
+class Screen:
+    """Shows the Previews of a moment, and notes what each was drawn for."""
+
+    VIEW = ViewRequest(
+        Quantity.FIELD, (0.0, 0.0, 1e-6, 1e-6), (2, 2), FieldColormap.WILDFIRE, (-1.0, 1.0)
+    )
+
+    def __init__(self, desk) -> None:
+        self.desk = desk
+        self.moment = 0.6  # [-] of the duration
+        self.previews = None  # those that are wanted now
+        self.drawn_count = 0  # [-] Previews that the worker has drawn, shown or not
+        self.shown = []  # (Project the image was drawn from, WaveOrigin, step [-])
+
+    def begin_previews(self, project, on_the_way_from, deliver) -> Previews:
+        moment = self.moment * project.simulation.duration  # [s]
+
+        def count_and_deliver(frame):
+            self.drawn_count += 1
+            deliver(frame)
+
+        clock = self.desk.controller._clock
+        self.previews = Previews(moment, on_the_way_from, count_and_deliver, clock)
+        self.previews.views = PreviewViews((self.VIEW,), (self.VIEW,))
+        self.on_the_way_from = on_the_way_from  # [s]
+        return self.previews
+
+    def end_previews(self) -> None:
+        self.previews = None
+
+    def show_preview(self, frame, origin) -> None:
+        job = self.desk.worker.job_of(frame.images[0].pixels)
+        self.shown.append((job.project, origin, frame.request.step_number))
+        # whatever is shown belongs to the present Scene and to the newest Precompute
+        assert job is self.desk.worker.jobs[-1] and not job.cancelled
+        assert origin.project is job.project
+        assert origin.inputs == simulation_inputs(self.desk.document.project)
+        assert self.desk.controller.valid_inputs is origin.inputs
+
+
 class Desk:
-    """A controller with its document, worker and event loop."""
+    """A controller with its document, worker, event loop and screen."""
 
     def __init__(self, project=None, calibrated=True) -> None:
         self.loop = FakeEventLoop()
@@ -77,7 +124,10 @@ class Desk:
             self.worker.calibration = None
         self.document = Document(project or load_project(EXAMPLES / "prism.json"))
         self.told = None  # what the listener saw last
-        self.controller = PrecomputeController(self.worker, self.loop, self.listen)
+        self.screen = Screen(self)
+        self.controller = PrecomputeController(
+            self.worker, self.loop, self.listen, self.screen, clock=lambda: self.loop.now
+        )
         self.document.add_listener(self.on_document_change)
         self.controller.open(self.document.project)
 
@@ -98,6 +148,8 @@ class Desk:
             controller.can_cancel,
             controller.can_precompute,
             controller.waits_for_the_button,
+            controller.valid_inputs,
+            controller.waves_expected,
             controller.progress if controller.phase is Phase.RUNNING else None,
         )
 
@@ -153,20 +205,45 @@ def test_opening_starts_at_once_and_reports_progress():
     assert not desk.controller.can_precompute and not desk.controller.can_cancel
 
 
-def test_ten_edits_a_tenth_of_a_second_apart_start_one_precompute_half_a_second_after_the_last(
-    ready,
-):
+def test_edits_closer_together_than_the_delay_start_one_precompute_after_the_last(ready):
+    """Such as an arrow key that is held down."""
     for _ in range(10):
-        ready.loop.advance(0.1)
+        ready.loop.advance(0.6 * EDIT_DELAY)
         ready.move_source()
         assert ready.phase is Phase.SETTLING and ready.controller.current_run is None
-    ready.loop.advance(0.49)
+    ready.loop.advance(0.98 * EDIT_DELAY)
     assert len(ready.worker.jobs) == 1
-    ready.loop.advance(0.02)
+    ready.loop.advance(0.04 * EDIT_DELAY)
     assert len(ready.worker.jobs) == 2 and ready.phase is Phase.RUNNING
     assert ready.worker.jobs[1].project is ready.document.project
     ready.loop.advance(5.0)
     assert len(ready.worker.jobs) == 2
+
+
+@pytest.mark.parametrize("pieces", [0, 1, 2, 3, 99])
+def test_ten_edits_a_tenth_of_a_second_apart_leave_the_waves_of_the_last(ready, pieces):
+    """The worker gets so far with each Precompute before the next edit: not at all, only begun,
+    past a Preview, or to the end."""
+    for _ in range(10):
+        ready.move_source()
+        ready.loop.advance(0.1)
+        ready.work(pieces)
+    assert len(ready.worker.jobs) == 11
+    assert all(job.cancelled or job.future.done() for job in ready.worker.jobs[:-1])
+    ready.finish()
+    assert ready.controller.current_run.project is ready.document.project
+    assert ready.screen.shown[-1][0] is ready.document.project
+    # the Screen compares every Preview with the document. Here they also come in the right order
+    shown = [ready.worker.jobs.index(job) for job in jobs_shown(ready)]
+    assert shown == sorted(shown)
+
+
+def jobs_shown(desk):
+    """The Precomputes whose Previews were shown, in that order."""
+    return [
+        next(job for job in desk.worker.jobs if job.project is project)
+        for project, _, _ in desk.screen.shown
+    ]
 
 
 def test_an_edit_during_a_precompute_cancels_it_and_the_next_one_starts():
@@ -234,7 +311,7 @@ def test_undo_before_the_next_start_brings_the_kept_checkpoints_back(ready):
     run = ready.controller.current_run
     ready.move_source()
     assert ready.controller.run is run and ready.controller.current_run is None
-    ready.loop.advance(0.4)
+    ready.loop.advance(0.8 * EDIT_DELAY)
     ready.document.undo()
     assert ready.controller.current_run is run and ready.phase is Phase.READY
     ready.loop.advance(2.0)
@@ -577,6 +654,178 @@ def test_after_closing_nothing_starts_or_reports(pieces):
 
 
 # ============================================
+# PREVIEWS (WP3.5)
+# ============================================
+
+
+def one_piece_with_a_preview(desk):
+    """Let the worker reach the moment, and stop with the Preview still in the event loop."""
+    while True:
+        assert desk.worker.work() and not desk.worker.jobs[-1].future.done()
+        job = desk.worker.jobs[-1]
+        if job.previews.step_number == job.steps_done > 0:
+            return
+
+
+def test_a_running_precompute_shows_the_moment_before_it_ends(ready):
+    ready.move_source()
+    ready.loop.advance(EDIT_DELAY)
+    one_piece_with_a_preview(ready)
+    ready.loop.run_all()
+    project = ready.document.project
+    time_step = stable_time_step(project.scene.cell_size)  # [s]
+    (shown,) = ready.screen.shown[-1:]
+    assert shown[0] is project and ready.phase is Phase.RUNNING
+    assert shown[2] * time_step == pytest.approx(
+        ready.screen.moment * project.simulation.duration, abs=time_step
+    )
+
+
+def edit(desk):
+    desk.move_source()
+
+
+def edit_and_start_the_next(desk):
+    desk.move_source()
+    # what is in the event loop arrives only after the next Precompute has started
+    waiting = list(desk.loop._soon)
+    desk.loop._soon.clear()
+    desk.loop.advance(EDIT_DELAY)
+    assert desk.phase is Phase.RUNNING and len(desk.worker.jobs) == 3
+    desk.loop._soon.extend(waiting)
+
+
+def edit_and_undo(desk):
+    """The Preview would even be right, but its Precompute is cancelled."""
+    desk.move_source()
+    desk.document.undo()
+
+
+def open_another_project(desk):
+    desk.document.open(load_project(EXAMPLES / "double_slit.json"))
+
+
+def open_the_same_project(desk):
+    desk.document.open(desk.document.project)
+
+
+def cancel_by_hand(desk):
+    desk.controller.cancel()
+
+
+def fail(desk):
+    desk.worker.jobs[-1].future.set_exception(MemoryError("out of GPU memory"))
+    # the failure overtakes the Preview
+    desk.loop._soon.appendleft(desk.loop._soon.pop())
+    desk.loop.run_one()
+    assert desk.phase is Phase.FAILED
+
+
+def close(desk):
+    desk.controller.close()
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        edit,
+        edit_and_start_the_next,
+        edit_and_undo,
+        open_another_project,
+        open_the_same_project,
+        cancel_by_hand,
+        fail,
+        close,
+    ],
+)
+def test_a_preview_that_arrives_after_its_precompute_has_ended_is_never_shown(ready, event):
+    """The Preview is drawn, and on its way to the GUI's thread when something else happens."""
+    ready.move_source()
+    ready.loop.advance(EDIT_DELAY)
+    one_piece_with_a_preview(ready)
+    ready.screen.shown.clear()
+    waiting = len(ready.loop._soon)
+    assert waiting >= 2  # the Preview and the progress
+    event(ready)
+    ready.loop.run_all()
+    assert ready.screen.shown == []
+    assert ready.screen.previews is None or ready.controller.can_cancel
+
+
+def test_the_waves_on_their_way_are_due_a_time_after_what_the_user_did(ready):
+    """After the edit, not after the start: also when the edit had to wait for a drag to end."""
+    ready.loop.advance(1.0)
+    ready.move_source()
+    edited_at = ready.loop.now  # [s]
+    ready.loop.advance(EDIT_DELAY)
+    assert ready.screen.on_the_way_from == pytest.approx(edited_at + PREVIEW_DELAY)
+    ready.finish()
+    ready.move_source()
+    ready.controller.hold()
+    ready.loop.advance(3.0)
+    ready.controller.release()
+    assert ready.phase is Phase.RUNNING
+    assert ready.screen.on_the_way_from == pytest.approx(ready.loop.now + PREVIEW_DELAY)
+
+
+# ============================================
+# WHAT MAY STAY IN COLOUR (WP3.5)
+# ============================================
+
+
+def test_new_waves_are_expected_from_the_edit_on_if_a_precompute_will_start(ready):
+    controller = ready.controller
+    assert controller.waves_expected and controller.valid_inputs is not None
+    ready.move_source()
+    assert controller.waves_expected and controller.valid_inputs is None
+    ready.loop.advance(EDIT_DELAY)
+    assert controller.waves_expected
+    assert controller.valid_inputs == simulation_inputs(ready.document.project)
+    controller.cancel()  # before anything was computed
+    assert not controller.waves_expected
+    ready.finish()
+    assert ready.phase is Phase.CANCELLED
+    assert controller.valid_inputs is None and not controller.waves_expected
+
+
+def switch_off(project):
+    return with_automatic(project, False)
+
+
+def make_it_long(project):
+    return replace(with_resolution(with_source(empty_project()), 50), display=project.display)
+
+
+def make_it_large(project):
+    return replace(with_resolution(with_source(empty_project()), 200), display=project.display)
+
+
+def make_it_impossible(project):
+    duration = project.simulation.duration * 1e16  # [s] more steps than an array can hold
+    return replace(project, simulation=replace(project.simulation, duration=duration))
+
+
+@pytest.mark.parametrize(
+    ("change", "phase"),
+    [
+        (switch_off, Phase.MANUAL),
+        (make_it_long, Phase.TOO_LONG),
+        (make_it_large, Phase.REFUSED),
+        (make_it_impossible, Phase.FAILED),
+    ],
+)
+def test_no_new_waves_are_expected_where_none_will_come(ready, change, phase):
+    """It is known at the edit, not only after the delay."""
+    changed = change(ready.document.project)
+    ready.document.apply(replace_node(changed, SIMULATION_PATH, changed.simulation))
+    ready.move_source()
+    assert ready.phase is Phase.SETTLING and not ready.controller.waves_expected
+    ready.loop.advance(EDIT_DELAY)
+    assert ready.phase is phase and not ready.controller.waves_expected
+    assert ready.controller.valid_inputs is None
+
+
+# ============================================
 # ANY ORDER OF EVENTS
 # ============================================
 
@@ -630,6 +879,7 @@ def random_event(desk, random_source, scenes):
         controller.cancel: 3,
         desk.worker.work: 14,
         desk.loop.run_one: 14,
+        lambda: desk.loop.advance(0.4 * EDIT_DELAY): 3,
         lambda: desk.loop.advance(0.1): 3,
         lambda: desk.loop.advance(0.5): 3,
         fail_next: 1,
@@ -669,6 +919,9 @@ def check(desk):
         assert newest.cancelled == controller.cancelling
     else:
         assert not worker.jobs or worker.jobs[-1].cancelled or worker.jobs[-1].future.done()
+    # Previews are wanted exactly while a Precompute runs that nobody has cancelled
+    assert (desk.screen.previews is not None) == controller.can_cancel
+    assert (controller.valid_inputs == inputs) == (current or phase is Phase.RUNNING)
     assert desk.told == desk.state()  # the interface was told about everything
 
 
@@ -681,11 +934,12 @@ def test_after_any_sequence_of_events_only_the_present_scene_counts_as_current()
         with_resolution(base, 50).scene,  # above 10 s
         with_resolution(base, 200).scene,  # more than the GPU has
     ]
-    phases_seen, runs_seen = set(), 0
+    phases_seen, runs_seen, previews_shown, previews_dropped = set(), 0, 0, 0
     for seed in range(60):
         random_source = random.Random(seed)
         desk = Desk(base)
         desk.worker.pieces = 2
+        desk.screen.moment = random_source.choice([0.0, 0.3, 0.8, 2.0])  # [-] also beyond the end
         trail = []
         for _ in range(150):
             trail.append(random_event(desk, random_source, scenes))
@@ -705,8 +959,12 @@ def test_after_any_sequence_of_events_only_the_present_scene_counts_as_current()
         desk.finish()
         check(desk)
         project = desk.document.project
+        previews_shown += len(desk.screen.shown)
+        previews_dropped += desk.screen.drawn_count - len(desk.screen.shown)
         if was_asked:
             continue
+        # it may have been lost while everything waited for the button
+        desk.worker.calibration = FAKE_CALIBRATION
         time = desk.controller.estimate().precompute_time if project.scene.sources else 0.0  # [s]
         if not project.scene.sources:
             expected = Phase.NO_SOURCE
@@ -721,6 +979,8 @@ def test_after_any_sequence_of_events_only_the_present_scene_counts_as_current()
         assert desk.phase is expected, (seed, trail[-12:])
     assert phases_seen == set(Phase) - {Phase.IDLE}  # the sequences do reach every phase
     print(f"{runs_seen} Precomputes in 60 sequences of 150 events")
+    print(f"{previews_shown} Previews shown, {previews_dropped} dropped because they came too late")
+    assert previews_shown > 30 and previews_dropped > 10  # the sequences do reach both
 
 
 # ============================================
@@ -730,25 +990,25 @@ def test_after_any_sequence_of_events_only_the_present_scene_counts_as_current()
 
 def test_a_drag_holds_the_precompute_that_an_earlier_edit_waits_for(ready):
     ready.move_source()
-    ready.loop.advance(0.3)
+    ready.loop.advance(0.6 * EDIT_DELAY)
     ready.controller.hold()
     ready.loop.advance(5.0)
     assert len(ready.worker.jobs) == 1 and ready.phase is Phase.SETTLING
-    ready.controller.release()  # the drag was cancelled, and the 0.5 s are long over
+    ready.controller.release()  # the drag was cancelled, and the delay is long over
     assert len(ready.worker.jobs) == 2 and ready.phase is Phase.RUNNING
     assert ready.told == ready.state()
 
 
-def test_the_edit_of_a_drag_starts_one_precompute_half_a_second_later(ready):
+def test_the_edit_of_a_drag_starts_one_precompute_after_the_delay(ready):
     ready.move_source()
     ready.controller.hold()
     ready.loop.advance(3.0)
     ready.move_source()
     ready.controller.release()
     assert len(ready.worker.jobs) == 1 and ready.phase is Phase.SETTLING
-    ready.loop.advance(0.49)
+    ready.loop.advance(0.98 * EDIT_DELAY)
     assert len(ready.worker.jobs) == 1
-    ready.loop.advance(0.02)
+    ready.loop.advance(0.04 * EDIT_DELAY)
     assert len(ready.worker.jobs) == 2
     assert ready.worker.jobs[1].project is ready.document.project
 
@@ -756,12 +1016,12 @@ def test_the_edit_of_a_drag_starts_one_precompute_half_a_second_later(ready):
 def test_a_drag_that_is_shorter_than_the_delay_changes_nothing(ready):
     ready.move_source()
     ready.controller.hold()
-    ready.loop.advance(0.2)
+    ready.loop.advance(0.4 * EDIT_DELAY)
     ready.controller.release()
     ready.controller.release()
-    ready.loop.advance(0.2)
+    ready.loop.advance(0.4 * EDIT_DELAY)
     assert len(ready.worker.jobs) == 1
-    ready.loop.advance(0.11)
+    ready.loop.advance(0.22 * EDIT_DELAY)
     assert len(ready.worker.jobs) == 2
 
 

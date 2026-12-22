@@ -6,7 +6,8 @@ rendering. Callers on other threads (the GUI) submit jobs and get a
 they were submitted.
 
 - ``start_precompute`` returns a ``PrecomputeJob``. ``cancel()`` stops it after the current
-  chunk of steps (``simulation.py``). Starting a new Precompute cancels the running one.
+  chunk of steps (``simulation.py``). Starting a new Precompute cancels the running one. One that
+  is cancelled while it still waits in the queue does no work at all.
 - ``submit(function, *args)`` runs ``function(simulation, *args)`` on the worker thread, for
   anything else that needs the solver.
 - The machine calibration is loaded from its cache when the worker starts. If there is none, the
@@ -39,6 +40,7 @@ from wave_dojo.app.calibration import (
 )
 from wave_dojo.app.estimates import gpu_memory_estimate
 from wave_dojo.app.gpu_memory import NotEnoughGpuMemoryError, gpu_memory_limit
+from wave_dojo.app.previews import Previews
 from wave_dojo.app.simulation import (
     MemoryLimit,
     PrecomputeResult,
@@ -147,14 +149,18 @@ class SimulationWorker:
         return simulation.calibration
 
     def _precompute(
-        self, project: Project, cancel_event: threading.Event, progress: ProgressCallback | None
+        self,
+        project: Project,
+        cancel_event: threading.Event,
+        progress: ProgressCallback | None,
+        previews: Previews | None,
     ) -> PrecomputeResult:
         self._calibrate(force=False)
         needed = gpu_memory_estimate(project.scene)  # [byte]
         available = self.available_gpu_memory()  # [byte]
         if needed > available:
             raise NotEnoughGpuMemoryError(needed, available)
-        return self._require_simulation().precompute(project, cancel_event, progress)
+        return self._require_simulation().precompute(project, cancel_event, progress, previews)
 
     def _shut_down(self) -> None:
         if self._simulation is not None:
@@ -193,17 +199,21 @@ class SimulationWorker:
         return self._enqueue(lambda: function(self._require_simulation(), *arguments))
 
     def start_precompute(
-        self, project: Project, progress: ProgressCallback | None = None
+        self,
+        project: Project,
+        progress: ProgressCallback | None = None,
+        previews: Previews | None = None,
     ) -> PrecomputeJob:
         """Start a Precompute of the Project, cancelling the one running.
 
-        progress(steps done, total steps) is called on the worker thread after each chunk.
+        progress(steps done, total steps) is called on the worker thread after each chunk, and the
+        Previews are drawn and delivered there.
         """
         cancel_event = threading.Event()
         with self._lock:
             if self._current_job is not None:
                 self._current_job.cancel()
-        future = self._enqueue(self._precompute, project, cancel_event, progress)
+        future = self._enqueue(self._precompute, project, cancel_event, progress, previews)
         job = PrecomputeJob(future, cancel_event)
         with self._lock:
             self._current_job = job

@@ -1,5 +1,6 @@
-"""The automatic Precompute in the window (SPEC §4.1, WP2.4): Outdated Frames are greyed out, the
-moment is kept, and the controls and the status bar say what is going on.
+"""The automatic Precompute in the window (SPEC §4.1, WP2.4, WP3.5): Previews of the new waves,
+Outdated Frames that are greyed out, the moment that is kept, and the controls and the status bar
+that say what is going on.
 
 Offscreen, without a GPU. The fake workers and the fake wall clock let nothing happen until a test
 says so. What needs the real worker is in ``gui_scenarios.py --edits`` (test_gui_viewer.py).
@@ -33,16 +34,18 @@ from wave_dojo.app import (  # noqa: E402
     delete_node,
     new_project,
     precompute_controller,
+    previews,
     rename_node,
     replace_node,
     simulation_inputs,
     steps_per_period,
 )
+from wave_dojo.gui import views as views_module  # noqa: E402
 from wave_dojo.gui.dialogs import SaveChoice  # noqa: E402
 from wave_dojo.gui.editor_window import EditorWindow  # noqa: E402
 from wave_dojo.gui.precompute_bar import format_duration, status_texts  # noqa: E402
-from wave_dojo.gui.views import OUTDATED_GREYS, greyed_out  # noqa: E402
-from wave_dojo.model import FieldColormap, IntensityColormap  # noqa: E402
+from wave_dojo.gui.views import OUTDATED_DELAY, OUTDATED_GREYS, greyed_out  # noqa: E402
+from wave_dojo.model import FieldColormap, IntensityColormap, ScaleMode  # noqa: E402
 from wave_dojo.model.project_json import load_project  # noqa: E402
 from wave_dojo.model.sources import period  # noqa: E402
 from wave_dojo.solver import stable_time_step  # noqa: E402
@@ -75,8 +78,13 @@ def clock():
 
 @pytest.fixture
 def make_window(application, clock, tmp_path, monkeypatch):
-    """A window whose edits settle at once, so that no test has to wait for the 0.5 s."""
+    """A window whose edits settle at once and whose Outdated Frames get no time in colour, so
+    that no test has to wait. The tests about that time set it themselves (``time_in_colour``).
+    The waves on their way show from the start, whenever the worker draws them."""
     monkeypatch.setattr(precompute_controller, "EDIT_DELAY", 0.001)
+    monkeypatch.setattr(precompute_controller, "PREVIEW_DELAY", 0.0)
+    monkeypatch.setattr(previews, "PREVIEW_INTERVAL", 0.0)
+    monkeypatch.setattr(views_module, "OUTDATED_DELAY", 0.0)
     windows = []
 
     def make(worker, project=None):
@@ -176,6 +184,161 @@ def test_the_frames_stay_grey_until_the_first_one_of_the_new_scene_arrives(windo
     window.worker.submit = submit
     window.player._on_frame(window.player.run, frames[0])
     assert greyed(window) == [False, False]
+
+
+class TimeInColour:
+    """The views' own clock, which only moves when told to, with the real OUTDATED_DELAY."""
+
+    def __init__(self, window) -> None:
+        self.window = window
+        self.now = 1000.0  # [s]
+
+    def perf_counter(self) -> float:
+        return self.now
+
+    def advance(self, duration) -> None:
+        """Let time [s] pass, as the views' timer would notice it."""
+        self.now += duration
+        self.window.views._grey_out()
+
+
+@pytest.fixture
+def time_in_colour(window, monkeypatch):
+    clock = TimeInColour(window)
+    monkeypatch.setattr(views_module, "OUTDATED_DELAY", OUTDATED_DELAY)
+    monkeypatch.setattr(views_module, "time", clock)
+    return clock
+
+
+@pytest.fixture
+def grey_seen(window, monkeypatch):
+    """A list that gets an entry whenever an image is greyed out."""
+    seen = []
+    for view in window.views.views:
+        item = view.frame_item
+        set_outdated = item.set_outdated
+
+        def watched(outdated, set_outdated=set_outdated):
+            if outdated:
+                seen.append(outdated)
+            set_outdated(outdated)
+
+        monkeypatch.setattr(item, "set_outdated", watched)
+    return seen
+
+
+@pytest.mark.parametrize("with_preview", [True, False])
+def test_there_is_no_grey_when_the_new_waves_arrive_in_time(
+    window, application, time_in_colour, grey_seen, with_preview
+):
+    window.player.pause()
+    window.player.seek(700)
+    settle(application)
+    move_source(window)
+    assert not window.transport.play_button.isEnabled()  # as ever, from the edit on
+    let_edits_settle(application)
+    time_in_colour.advance(0.99 * OUTDATED_DELAY)
+    assert greyed(window) == [False, False]
+    if with_preview:
+        window.worker.preview()
+        settle(application)
+        time_in_colour.advance(10.0)  # the rest of the Precompute may take as long as it likes
+        assert not window.transport.play_button.isEnabled()
+    finish(window, application)
+    time_in_colour.advance(10.0)
+    assert window.player.last_frame.request.step_number == 700
+    assert grey_seen == [] and window.transport.play_button.isEnabled()
+
+
+def test_waves_that_take_longer_leave_grey_frames_until_they_come(
+    window, application, time_in_colour
+):
+    window.player.seek(700)
+    settle(application)
+    move_source(window)
+    let_edits_settle(application)
+    assert greyed(window) == [False, False]
+    time_in_colour.advance(1.01 * OUTDATED_DELAY)
+    assert greyed(window) == [True, True]
+    window.worker.preview(300)  # on the way
+    settle(application)
+    assert greyed(window) == [False, False]
+
+
+def test_the_views_grey_out_by_themselves_when_the_time_is_over(window, application, monkeypatch):
+    """With the real timer, and a shorter time."""
+    monkeypatch.setattr(views_module, "OUTDATED_DELAY", 0.05)
+    move_source(window)
+    assert greyed(window) == [False, False]
+    for _ in range(100):
+        QTest.qWait(10)  # [ms]
+        if greyed(window) == [True, True]:
+            break
+    assert greyed(window) == [True, True]
+
+
+def test_more_edits_do_not_prolong_the_time_in_colour(window, application, time_in_colour):
+    """An arrow key that is held down: the waves would stay beside a Source that moves away."""
+    for _ in range(4):
+        move_source(window)
+        time_in_colour.advance(0.24 * OUTDATED_DELAY)
+        assert greyed(window) == [False, False]
+    move_source(window)
+    time_in_colour.advance(0.06 * OUTDATED_DELAY)
+    assert greyed(window) == [True, True]
+    move_source(window)  # grey stays grey, although new waves are expected once more
+    assert greyed(window) == [True, True]
+
+
+def test_waves_shown_in_between_start_the_time_again(window, application, time_in_colour):
+    move_source(window)
+    let_edits_settle(application)
+    time_in_colour.advance(0.9 * OUTDATED_DELAY)
+    window.worker.preview()
+    settle(application)
+    move_source(window)
+    time_in_colour.advance(0.9 * OUTDATED_DELAY)
+    assert greyed(window) == [False, False]
+    time_in_colour.advance(0.2 * OUTDATED_DELAY)
+    assert greyed(window) == [True, True]
+
+
+def test_where_no_new_waves_will_come_it_is_grey_at_once(window, time_in_colour):
+    window.set_automatic_precompute(False)
+    assert greyed(window) == [False, False]
+    move_source(window)
+    assert greyed(window) == [True, True]
+    window.document.undo()
+    assert greyed(window) == [False, False]
+
+
+@pytest.mark.parametrize("cells", [60, 200])  # above 10 s, more than the GPU has
+def test_a_scene_beyond_the_limits_is_grey_at_once(make_window, application, monkeypatch, cells):
+    window = make_window(FakeWorker(), with_source(new_project(1800)))
+    finish(window, application)
+    monkeypatch.setattr(views_module, "OUTDATED_DELAY", OUTDATED_DELAY)
+    set_cells_per_wavelength(window, cells)
+    assert greyed(window) == [True, True]
+
+
+def test_after_a_failure_or_a_cancel_nothing_old_stays_in_colour(
+    window, application, time_in_colour
+):
+    """Nor a Preview, which can't be played or zoomed without its Precompute."""
+    window.player.seek(700)
+    settle(application)
+    move_source(window)
+    let_edits_settle(application)
+    window.precomputes.cancel()
+    assert greyed(window) == [True, True]
+    move_source(window)
+    let_edits_settle(application)
+    window.worker.preview()
+    settle(application)
+    assert greyed(window) == [False, False]
+    window.worker.jobs[-1].future.set_exception(MemoryError())
+    settle(application)
+    assert greyed(window) == [True, True]
 
 
 def test_a_hidden_view_does_not_bring_back_an_old_image_in_colour(window, application):
@@ -284,6 +447,182 @@ def test_the_view_paints_the_grey_image_with_stripes_over_the_scene_only(window,
     # between the stripes and on them
     assert max(shades) == OUTDATED_GREYS[1] and min(shades) <= OUTDATED_GREYS[1] - 40
     assert colours_at(outside) == [(OUTDATED_GREYS[1],) * 3]
+
+
+# ============================================
+# PREVIEWS
+# ============================================
+
+
+@pytest.fixture
+def shown(window, monkeypatch):
+    """The Frames that the views were given: (step [-], their value ranges)."""
+    frames = []
+    show_frame = window.views.show_frame
+
+    def watched(frame, origin=None):
+        show_frame(frame, origin)
+        frames.append((frame.request.step_number, [image.value_range for image in frame.images]))
+
+    monkeypatch.setattr(window.views, "show_frame", watched)
+    return frames
+
+
+def begin_again(window, application, step_number):
+    """Pause at a step, edit, and let the new Precompute begin."""
+    window.player.pause()
+    window.player.seek(step_number)
+    settle(application)
+    move_source(window)
+    let_edits_settle(application)
+    return window.worker.jobs[-1]
+
+
+def colour_bars(window):
+    return [view.header.colour_bar.texts for view in window.views.views]
+
+
+def test_a_zoom_the_gain_and_a_hidden_view_reach_the_running_precompute(window, application):
+    job = begin_again(window, application, 700)
+    before = job.previews.views
+    assert len(before.at_the_moment) == 2
+    window.views.show_area((10.0, 20.0), 0.02)  # [µm], [µm per pixel]
+    window.change_display(gain=2.0)
+    window.set_view_visible(window.views.intensity_view.quantity, False)
+    QTest.qWait(40)  # [ms] the Player's own timer
+    (field,) = job.previews.views.at_the_moment
+    assert (field.view[0] + field.view[2]) / 2 == pytest.approx(10e-6)
+    assert field.value_range == pytest.approx((-0.5, 0.5))
+    assert job.previews.views.on_the_way == (field,)  # the fixed scale is the same
+    window.worker.preview()
+    settle(application)
+    rectangle = window.views.field_view.frame_item.boundingRect()  # [µm]
+    assert rectangle.center().x() == pytest.approx(10.0)
+
+
+def test_the_views_are_no_longer_followed_after_the_precompute(window, application):
+    job = begin_again(window, application, 700)
+    window.precomputes.cancel()
+    views = job.previews.views
+    window.change_display(gain=2.0)
+    QTest.qWait(40)  # [ms]
+    assert job.previews.views is views
+    assert not window.player._timer.isActive()  # there is nothing to ask for
+
+
+def test_the_auto_scale_stands_still_while_the_waves_are_on_their_way(window, application, shown):
+    """The fake worker's waves grow with every step, and so would the range."""
+    window.change_display(scale_mode=ScaleMode.AUTO)
+    begin_again(window, application, 700)
+    before, bars = shown[-1][1], colour_bars(window)
+    assert before == [(-7.0, 7.0), (0.0, 7.0)]
+    for step_number in (12, 200, 650):
+        window.worker.preview(step_number)
+        settle(application)
+        assert shown[-1] == (step_number, [pytest.approx(ranges) for ranges in before])
+        assert colour_bars(window) == bars
+    window.change_display(gain=2.0)  # it still obeys the Gain
+    window.player.tick()
+    window.worker.preview(660)
+    settle(application)
+    assert shown[-1] == (660, [pytest.approx((-3.5, 3.5)), pytest.approx((0.0, 1.75))])
+    window.worker.preview()
+    settle(application)
+    assert shown[-1] == (700, [pytest.approx((-3.5, 3.5)), pytest.approx((0.0, 1.75))])
+
+
+def test_the_scale_that_stands_still_follows_the_amplitude_of_the_sources(
+    window, application, shown
+):
+    window.change_display(scale_mode=ScaleMode.AUTO)
+    window.player.pause()
+    window.player.seek(700)
+    settle(application)
+    project = window.document.project
+    source = replace(project.scene.sources[0], amplitude=3.0)
+    window.document.apply(replace_node(project, SOURCE_PATH, source))
+    let_edits_settle(application)
+    window.worker.preview(100)
+    settle(application)
+    # three times as high as before, and u² nine times
+    assert shown[-1] == (100, [pytest.approx((-21.0, 21.0)), pytest.approx((0.0, 63.0))])
+
+
+@pytest.mark.parametrize("playing", [True, False])
+def test_playback_goes_on_from_the_moment_of_the_preview(
+    window, application, clock, shown, playing
+):
+    window.player.seek(700)
+    if not playing:
+        window.player.pause()
+    settle(application)
+    move_source(window)
+    let_edits_settle(application)
+    clock.now += 3.0  # [s] the Precompute takes its time
+    window.worker.preview()
+    settle(application)
+    assert shown[-1][0] == 700 and not window.player.playing
+    finish(window, application)
+    assert shown[-1][0] == 700 and window.player.playing is playing
+    clock.now += 1.0  # [s]
+    window.player.tick()
+    settle(application)
+    assert (shown[-1][0] > 700) == playing
+
+
+def test_a_moment_beyond_the_new_end_shows_the_end(window, application, shown):
+    """As the finished run does (SPEC §4.1)."""
+    window.player.seek(window.result.last_step - 5)
+    settle(application)
+    project = window.document.project
+    shorter = replace(project.simulation, duration=project.simulation.duration / 2)
+    window.document.apply(replace_node(project, NodePath(NodeGroup.SIMULATION), shorter))
+    let_edits_settle(application)
+    window.worker.preview()
+    settle(application)
+    preview_step = shown[-1][0]
+    finish(window, application)
+    assert preview_step == window.result.last_step == window.player.clock.step_number
+
+
+def test_on_another_grid_the_preview_shows_the_same_time(window, application, shown):
+    window.player.pause()
+    window.player.seek(700)
+    settle(application)
+    before = shown_time(window)  # [s]
+    set_cells_per_wavelength(window, 17)
+    let_edits_settle(application)
+    window.worker.preview()
+    settle(application)
+    time_step = stable_time_step(window.document.project.scene.cell_size)  # [s] of the new grid
+    assert shown[-1][0] * time_step == pytest.approx(before, abs=time_step)
+    finish(window, application)
+    assert shown[-1][0] == shown[-2][0]
+
+
+def test_the_button_on_a_part_that_plays_previews_the_moment_it_was_at(
+    make_window, application, clock
+):
+    """There was no edit that would have held the playback."""
+    window = make_window(SerialWorker(pieces=4))
+    worker = window.worker
+    for _ in range(3):
+        worker.work()
+    window.precomputes.cancel()
+    while worker.work():
+        settle(application)
+    assert window.player.playing and not window.result.completed
+    clock.now += 3.0  # [s] of playback
+    step_number = window.player.clock.step_number
+    assert step_number > 0
+    window.precomputes.precompute_now()
+    moment = worker.jobs[-1].previews.moment  # [s]
+    assert moment == window.player._held.time and window.player._held.playing
+    time_step = stable_time_step(window.document.project.scene.cell_size)  # [s]
+    assert round(moment / time_step) == step_number
+    while worker.work():
+        settle(application)
+    assert window.player.playing and window.player.clock.step_number == step_number
 
 
 # ============================================
@@ -567,9 +906,15 @@ def test_closing_at_any_moment_starts_nothing_and_raises_nothing(make_window, ap
 # ============================================
 
 
-def test_no_frame_of_another_scene_is_ever_shown_in_colour(make_window, application, clock):
-    """The fake worker writes into every Frame which Precompute it rendered it from, at the
-    moment it renders. Whatever the views then hold is compared with the document."""
+@pytest.mark.parametrize("time_in_colour", [0.0, 1e5])  # [s] none, or as long as it takes
+def test_no_frame_of_another_scene_is_ever_shown_in_colour(
+    make_window, application, clock, monkeypatch, time_in_colour
+):
+    """The fake worker writes into every Frame and Preview which Precompute it rendered it from, at
+    the moment it renders. Whatever the views then hold is compared with the document.
+
+    With time in colour, an image of another Scene may keep its colours while new waves are
+    expected, but it must have been in colour before the edit, and none may arrive like that."""
     base = with_source(new_project(1800))
     scene = base.scene
     scenes = [
@@ -581,10 +926,21 @@ def test_no_frame_of_another_scene_is_ever_shown_in_colour(make_window, applicat
     ]
     worker = SerialWorker(pieces=2)
     window = make_window(worker, base)
+    monkeypatch.setattr(views_module, "OUTDATED_DELAY", time_in_colour)
     window.resize(900, 500)
     document, controller, player = window.document, window.precomputes, window.player
     random_source = random.Random(4)
-    coloured = grey = 0
+    coloured = grey = left_in_colour = previews_shown = 0
+    show_preview = player.show_preview
+
+    def count_previews(frame, origin):
+        nonlocal previews_shown
+        previews_shown += 1
+        show_preview(frame, origin)
+
+    player.show_preview = count_previews
+    # per view the Precompute of its image, if it is in colour and was the present Scene's once
+    known = {}
 
     def set_scene():
         document.apply(replace_node(document.project, SCENE_PATH, random_source.choice(scenes)))
@@ -632,12 +988,23 @@ def test_no_frame_of_another_scene_is_ever_shown_in_colour(make_window, applicat
             if view.frame_item.is_empty:
                 continue
             job = worker.job_of(view.frame_item._buffer)
+            is_present = simulation_inputs(job.project) == inputs
             if view.frame_item.is_outdated:
                 grey += 1
-            else:
+                known.pop(view, None)
+            elif is_present:
                 coloured += 1
-                assert simulation_inputs(job.project) == inputs, (number, event)
+                known[view] = job
+            else:
+                left_in_colour += 1
+                assert time_in_colour > 0, (number, event)
+                assert known.get(view) is job, (number, event)
+                assert controller.waves_expected, (number, event)
         assert player.enabled == (controller.current_run is not None)
         assert window.transport.play_button.isEnabled() == player.enabled
-    print(f"{len(worker.jobs)} Precomputes, images in colour {coloured}, greyed out {grey}")
-    assert coloured > 300 and grey > 300
+    print(
+        f"{len(worker.jobs)} Precomputes, {previews_shown} Previews, images in colour {coloured}, "
+        f"left in colour {left_in_colour}, greyed out {grey}"
+    )
+    assert coloured > 300 and grey > 300 and previews_shown > 50
+    assert (left_in_colour > 100) == (time_in_colour > 0)

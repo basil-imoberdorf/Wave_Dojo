@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from wave_dojo.app.colormaps import Colormap, colormap_table
 from wave_dojo.model import Project
 from wave_dojo.model.sources import period
-from wave_dojo.solver import Quantity
+from wave_dojo.solver import Quantity, Solver
 from wave_dojo.solver.rendering import RenderedImage, ValueRange, ViewRectangle
 from wave_dojo.solver.scheme import stable_time_step
 
@@ -53,6 +53,17 @@ class Moment:
 
 
 START_AND_PLAY = Moment(time=0.0, playing=True)  # what New and Open begin with
+
+
+def step_at(moment: float, time_step: float, last_step: int) -> int:
+    """The step [-] that shows a moment [s] of simulated time, or the last one if it lies beyond.
+
+    Args:
+        moment: simulated time [s].
+        time_step: Δt [s] of the run.
+        last_step: the last step [-] of the run.
+    """
+    return min(max(round(moment / time_step), 0), last_step)
 
 
 class PlaybackClock:
@@ -156,7 +167,7 @@ class PlaybackClock:
             moment: when, and whether to play from there.
             time_step: Δt [s] of the run.
         """
-        self.seek(round(moment.time / time_step))
+        self.seek(step_at(moment.time, time_step, self._last_step))
         self._playing = moment.playing and self._anchor_step < self._last_step
 
 
@@ -201,7 +212,20 @@ def render_frame(simulation, request: FrameRequest) -> Frame:
     ``Simulation`` the worker passes in (``SimulationWorker.submit``)."""
     start = time.perf_counter()  # [s]
     simulation.seek(request.step_number)
-    solver = simulation.solver
+    return draw_frame(simulation.solver, request, start)
+
+
+def draw_frame(solver: Solver, request: FrameRequest, start: float | None = None) -> Frame:
+    """Render every view of the state that the solver is in, which must be the requested step.
+    Runs on the worker thread.
+
+    Args:
+        solver: its state stays as it is.
+        request: what to render.
+        start: when the work on this Frame began [s], default: now.
+    """
+    if start is None:
+        start = time.perf_counter()  # [s]
     images = tuple(
         solver.render(
             view.view,

@@ -9,9 +9,14 @@ changed zoom is on its way, the old one is stretched over its own rectangle.
 
 **Outdated Frames** (SPEC §4.1) lose their colours, their contrast and their dark tones, and get
 stripes across. Without the stripes, the dark parts of a colormap, which often fill most of a view,
-would hardly change. ``LinkedViews`` decides it per view by comparing the run an image came from
-with the current one, so an image that is still on screen when a new run begins stays grey until
-its own replacement arrives.
+would hardly change. ``LinkedViews`` decides it per view by comparing what an image was computed
+from with the present Scene, so an image that is still on screen when a new run begins stays
+Outdated until its own replacement arrives.
+
+**An image may keep its colours for OUTDATED_DELAY after it became Outdated**, if new waves are
+expected, so that a quick Precompute replaces it without a flash of grey. The time counts per image
+and from the edit that made it Outdated. Further edits don't prolong it, and an image that is grey
+stays grey.
 
 ``WaveView`` is one view: its header strip (``view_header.py``) above the plot (``scene_plot.py``,
 which also draws the Scene overlays and reports clicks). A Frame brings its value range along, so
@@ -22,11 +27,13 @@ Scene's size and overlays, its Display settings, and Frames of it. The overlays 
 present Scene's, also over an Outdated Frame.
 """
 
+import math
+import time
 from dataclasses import replace
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QGraphicsRectItem, QSplitter, QVBoxLayout, QWidget
 
@@ -37,9 +44,12 @@ from wave_dojo.app import (
     FrameRequest,
     NewNodeDrag,
     NodePath,
-    PrecomputeRun,
+    PreviewViews,
+    SimulationInputs,
     ViewRequest,
+    WaveOrigin,
     colormap_of,
+    held_range,
     middle_of_view,
     scale_unit,
     value_range_of,
@@ -51,13 +61,14 @@ from wave_dojo.gui.scene_plot import ScenePlot
 from wave_dojo.gui.view_header import ViewHeader
 from wave_dojo.model import DisplaySettings, Project
 from wave_dojo.solver import Quantity
-from wave_dojo.solver.rendering import RenderedImage
+from wave_dojo.solver.rendering import AutomaticRange, RenderedImage
 
 SCENE_OUTLINE = QColor(110, 110, 110)  # below the overlays, so it shows when they are hidden
 MINIMUM_VIEW_CELLS = 8  # [cells] the deepest zoom shows this many cells across
 FIT_PADDING = 0.02  # [-] space around a fitted Scene, per side, in Scene sizes
 LEFT_AXIS_WIDTH = 52  # [px] fixed, so that the plots keep their width while zooming
 MINIMUM_VIEW_HEIGHT = 150  # [px] a view can't be dragged smaller; the View menu hides it
+OUTDATED_DELAY = 0.2  # [s] that an Outdated Frame may stay in colour (SPEC §4.1)
 OUTDATED_GREYS = (88, 168)  # [-] of 255: what black and white become in an Outdated Frame
 OUTDATED_STRIPE = QColor(38, 38, 38, 90)
 OUTDATED_STRIPE_PERIOD = 72  # [px] along x and y, far wider than the waves on screen usually are
@@ -240,7 +251,10 @@ class WaveView(QWidget):
         # No pan limits: with the aspect ratio locked, they would keep a wide view from zooming
         # out far enough to show the Scene's full height.
         self.frame_item = FrameItem()
-        self.frame_run: PrecomputeRun | None = None  # where the image came from
+        self.frame_origin: WaveOrigin | None = None  # what the image was computed from
+        # [s] when the image became Outdated. None: it isn't. −∞: it has been greyed out
+        self.outdated_since: float | None = None
+        self._largest: float | None = None  # [-] |value| in the last image with the auto scale
         self.view_box.addItem(self.frame_item)
         self.plot_widget.frame_item = self.frame_item
         self._outline = QGraphicsRectItem()
@@ -292,9 +306,14 @@ class WaveView(QWidget):
             padding=0.0,
         )
 
-    def view_request(self, project: Project) -> ViewRequest | None:
+    def view_request(self, project: Project, on_the_way: bool = False) -> ViewRequest | None:
         """What to render for the view as it is on screen now, in device pixels, with the
-        Project's Display settings. None while it has no area (hidden or collapsed)."""
+        Project's Display settings. None while it has no area (hidden or collapsed).
+
+        Args:
+            project: what the waves were computed from, with the Display settings to use.
+            on_the_way: whether it is for waves on their way to the moment shown. Then the auto
+                scale keeps the range of the last Frame (``held_range``)."""
         if not self.isVisible():
             return None
         size = self.view_box.size()  # [px] logical
@@ -304,13 +323,17 @@ class WaveView(QWidget):
         if width < 1 or height < 1:
             return None
         (x_min, x_max), (y_min, y_max) = self.view_box.viewRange()  # [µm]
+        unit = scale_unit(project, self.quantity)  # [u] or [u²]
+        value_range = value_range_of(project, self.quantity)
+        if on_the_way:
+            value_range = held_range(value_range, unit, self._largest)
         return ViewRequest(
             quantity=self.quantity,
             view=(x_min * MICROMETRE, y_min * MICROMETRE, x_max * MICROMETRE, y_max * MICROMETRE),
             output_size=(width, height),
             colormap=colormap_of(project.display, self.quantity),
-            value_range=value_range_of(project, self.quantity),
-            scale_unit=scale_unit(project, self.quantity),
+            value_range=value_range,
+            scale_unit=unit,
         )
 
     def show_display(self, display: DisplaySettings) -> None:
@@ -321,12 +344,18 @@ class WaveView(QWidget):
             self.header.colour_bar.show_range(colormap_of(display, self.quantity), None)
 
     def show_frame(
-        self, image: RenderedImage, request: ViewRequest, run: PrecomputeRun | None
+        self, image: RenderedImage, request: ViewRequest, origin: WaveOrigin | None
     ) -> None:
-        """Show a rendered image of a run and the value range it was coloured with."""
-        self.frame_run = run
-        if run is not None:
-            scene = run.project.scene
+        """Show a rendered image, computed from ``origin``, and the value range it was coloured
+        with."""
+        if not self.computed_from(None if origin is None else origin.inputs):
+            self.outdated_since = -math.inf  # it gets no time in colour unless it is valid
+        self.frame_origin = origin
+        if isinstance(request.value_range, AutomaticRange):
+            high = image.value_range[1] * request.value_range.divisor  # [u] or [u²]
+            self._largest = high / request.scale_unit
+        if origin is not None:
+            scene = origin.project.scene
             self.frame_item.scene_rectangle = QRectF(
                 0.0, 0.0, scene.width / MICROMETRE, scene.height / MICROMETRE
             )
@@ -336,8 +365,15 @@ class WaveView(QWidget):
 
     def clear(self) -> None:
         """Remove the image."""
-        self.frame_run = None
+        self.frame_origin = None
+        self.outdated_since = None
+        self._largest = None
         self.frame_item.clear()
+
+    def computed_from(self, inputs: SimulationInputs | None) -> bool:
+        """Whether the image was computed from exactly these inputs."""
+        own = None if self.frame_origin is None else self.frame_origin.inputs
+        return own is inputs or own == inputs
 
 
 class LinkedViews(QSplitter):
@@ -364,7 +400,12 @@ class LinkedViews(QSplitter):
         super().__init__(Qt.Orientation.Vertical)
         self.setChildrenCollapsible(False)
         self._project = project
-        self._current_run: PrecomputeRun | None = None
+        self._valid_inputs: SimulationInputs | None = None
+        self._waves_expected = False
+        self._grey_timer = QTimer(self)  # for images whose time in colour runs out
+        self._grey_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._grey_timer.setSingleShot(True)
+        self._grey_timer.timeout.connect(self._grey_out)
         scene = project.scene
         self.overlays = SceneOverlays(project)
         self.dragging = NodeDragging(project, self.overlays)
@@ -461,30 +502,71 @@ class LinkedViews(QSplitter):
             computed_project: what the Checkpoints were computed from, default: the Project shown.
                 The value range follows from its Sources, with the present Display settings.
         """
+        views = self._view_requests(computed_project)
+        return FrameRequest(step_number=step_number, views=views) if views else None
+
+    def preview_views(self, computed_project: Project) -> PreviewViews:
+        """What the visible views need of a running Precompute of a Project, as they are on screen
+        now."""
+        return PreviewViews(
+            at_the_moment=self._view_requests(computed_project),
+            on_the_way=self._view_requests(computed_project, on_the_way=True),
+        )
+
+    def _view_requests(
+        self, computed_project: Project | None, on_the_way: bool = False
+    ) -> tuple[ViewRequest, ...]:
+        """One per visible view. The arguments are those of ``frame_request`` and
+        ``WaveView.view_request``."""
         project = self._project
         if computed_project is not None and computed_project is not project:
             project = replace(computed_project, display=project.display)
-        requests = [view.view_request(project) for view in self.views]
-        views = tuple(request for request in requests if request is not None)
-        return FrameRequest(step_number=step_number, views=views) if views else None
+        requests = (view.view_request(project, on_the_way) for view in self.views)
+        return tuple(request for request in requests if request is not None)
 
-    def show_frame(self, frame: Frame, run: PrecomputeRun | None = None) -> None:
-        """Show a Frame computed from a run's Checkpoints."""
+    def show_frame(self, frame: Frame, origin: WaveOrigin | None = None) -> None:
+        """Show a Frame, and remember what it was computed from: a run, or the Precompute under
+        way."""
         view_of = {view.quantity: view for view in self.views}
         for image, request in zip(frame.images, frame.request.views, strict=True):
-            view_of[request.quantity].show_frame(image, request, run)
+            view_of[request.quantity].show_frame(image, request, origin)
         self._grey_out()
         self.dragging.follow_frame()
 
-    def set_current_run(self, run: PrecomputeRun | None) -> None:
-        """Say which run is the present Scene's, if any. The images of all others are greyed out,
-        now and when they arrive."""
-        self._current_run = run
+    def set_valid_inputs(self, inputs: SimulationInputs | None, waves_expected: bool) -> None:
+        """Say what an image must have been computed from to show the present Scene's waves. All
+        others are Outdated, those on screen and those that still arrive.
+
+        Args:
+            inputs: None: there are no such waves.
+            waves_expected: whether Frames of the present Scene will follow by themselves. Only
+                then may an Outdated image keep its colours for OUTDATED_DELAY."""
+        self._valid_inputs = inputs
+        self._waves_expected = waves_expected
         self._grey_out()
 
     def _grey_out(self) -> None:
+        """Grey out the Outdated images whose time in colour is over, and come back for the
+        others."""
+        now = time.perf_counter()  # [s]
+        times_left = []  # [s]
         for view in self.views:
-            view.frame_item.set_outdated(view.frame_run is not self._current_run)
+            if view.frame_item.is_empty or view.computed_from(self._valid_inputs):
+                view.outdated_since = None
+                view.frame_item.set_outdated(False)
+                continue
+            if view.outdated_since is None:
+                view.outdated_since = now
+            time_left = view.outdated_since + OUTDATED_DELAY - now  # [s]
+            if self._waves_expected and time_left > 0:
+                times_left.append(time_left)
+            else:
+                view.outdated_since = -math.inf
+                view.frame_item.set_outdated(True)
+        if times_left:
+            self._grey_timer.start(math.ceil(1000 * min(times_left)))  # [ms]
+        else:
+            self._grey_timer.stop()
 
     def clear(self) -> None:
         """Remove the Frames, leaving the empty Scene."""

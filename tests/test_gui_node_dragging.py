@@ -894,13 +894,13 @@ def test_no_precompute_starts_during_a_drag_and_one_after_its_end(window, cancel
     window.document.apply(place_node(window.document.project, CIRCLE_PATH, Pose(61e-6, 15e-6)))
     window.document.select(LENS_PATH)  # that Edit's Precompute is waiting
     view, point = begin(window)
-    wait(1.4 * EDIT_DELAY)
+    wait(EDIT_DELAY + 0.1)
     assert len(jobs) == 1 and window.precomputes.phase is PrecomputePhase.SETTLING
     if cancelled:
         QTest.keyClick(view.plot_widget, Key.Key_Escape)
     release(view, point)
     assert len(jobs) == (2 if cancelled else 1)
-    wait(1.2 * EDIT_DELAY)
+    wait(EDIT_DELAY + 0.1)
     assert len(jobs) == 2 and jobs[1].project.scene == window.document.project.scene
 
 

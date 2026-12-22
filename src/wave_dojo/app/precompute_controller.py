@@ -10,6 +10,16 @@ was computed from. ``current_run`` is the kept run only while they equal those o
 So names, Probes and Display settings change nothing, and an undo that leads back to the kept
 Checkpoints makes them count again, whatever happened in between.
 
+``valid_inputs`` says the same of the waves on screen: an image counts as the present Scene's only
+if it was computed from these inputs. It is None when nothing stands behind such an image, neither a
+run that can be played nor a Precompute under way.
+
+**Previews.** A running Precompute already delivers Frames (``previews.py``). Each comes with the
+``_Job`` it was drawn for, and is passed on to the ``PreviewScreen`` only while that is the running
+Precompute, and not cancelled. An edit, a failure, Cancel or another Project end that at once, on
+the same thread on which the Preview would be shown. So whatever is still on its way from the
+worker by then is dropped, however late it arrives.
+
 **The kept run** is the one whose Checkpoints the worker holds. The worker drops them when the next
 Precompute starts, and so does the controller. Until then an Outdated run can still be shown (greyed
 out) and be brought back by undo.
@@ -50,6 +60,7 @@ the worker holds its complete Checkpoints. A part of a run is kept only when it 
 hand, because only then did the user ask for a part.
 """
 
+import time
 from collections.abc import Callable
 from concurrent.futures import Future
 from dataclasses import dataclass
@@ -59,11 +70,13 @@ from typing import Protocol
 from wave_dojo.app.calibration import MachineCalibration
 from wave_dojo.app.estimates import PrecomputeEstimate, estimate_precompute, gpu_memory_estimate
 from wave_dojo.app.gpu_memory import NotEnoughGpuMemoryError
+from wave_dojo.app.playback import Frame
+from wave_dojo.app.previews import PREVIEW_DELAY, Previews
 from wave_dojo.app.simulation import PrecomputeResult, SimulationInputs, simulation_inputs
 from wave_dojo.app.worker import SimulationWorker
 from wave_dojo.model import Project
 
-EDIT_DELAY = 0.5  # [s] from the last edit to the automatic Precompute (SPEC §4.1)
+EDIT_DELAY = 0.05  # [s] from the last edit to the automatic Precompute (SPEC §4.1)
 AUTOMATIC_TIME_LIMIT = 10.0  # [s] a longer Precompute waits for the button (SPEC §4.1)
 
 
@@ -75,6 +88,38 @@ class EventLoop(Protocol):
 
     def call_later(self, delay: float, function: Callable[[], None]) -> None:
         """Run a function on the controller's thread after a delay [s]."""
+
+
+@dataclass(frozen=True, kw_only=True, eq=False)
+class WaveOrigin:
+    """What waves on screen or in Checkpoints were computed from."""
+
+    project: Project  # its Display settings are those of that moment
+    inputs: SimulationInputs
+
+
+@dataclass(frozen=True, kw_only=True, eq=False)
+class PrecomputeRun(WaveOrigin):
+    """A Precompute whose Checkpoints the worker holds."""
+
+    result: PrecomputeResult
+
+
+class PreviewScreen(Protocol):
+    """Where Previews are shown: the Player."""
+
+    def begin_previews(
+        self, project: Project, on_the_way_from: float, deliver: Callable[[Frame], None]
+    ) -> Previews:
+        """A Precompute of the Project begins. Returns its Previews, which show what is on screen
+        now, and keeps them up to date with the views until ``end_previews``. The other arguments
+        are those of ``Previews``."""
+
+    def end_previews(self) -> None:
+        """No more Previews are wanted. Does nothing if none are."""
+
+    def show_preview(self, frame: Frame, origin: WaveOrigin) -> None:
+        """Show a Preview."""
 
 
 class PrecomputePhase(Enum):
@@ -93,21 +138,11 @@ class PrecomputePhase(Enum):
     FAILED = auto()
 
 
-@dataclass(frozen=True, kw_only=True, eq=False)
-class PrecomputeRun:
-    """A Precompute whose Checkpoints the worker holds."""
-
-    project: Project  # what it was computed from; its Display settings are those of that moment
-    inputs: SimulationInputs
-    result: PrecomputeResult
-
-
 @dataclass(eq=False)
 class _Job:
     """A Precompute the worker was asked for and hasn't reported on yet."""
 
-    project: Project
-    inputs: SimulationInputs
+    origin: WaveOrigin
     cancelled_by_hand: bool = False
     of_another_document: bool = False  # New or Open came after it
 
@@ -119,6 +154,8 @@ class PrecomputeController:
         worker: runs the Precomputes. None only in tests that never call ``open``.
         event_loop: the GUI's.
         on_change: called after everything that changed a public attribute, progress included.
+        preview_screen: shows the Previews. None: there are none.
+        clock: returns wall-clock time [s], the same as the Previews' own; replaceable for tests.
     """
 
     def __init__(
@@ -126,16 +163,22 @@ class PrecomputeController:
         worker: SimulationWorker | None,
         event_loop: EventLoop,
         on_change: Callable[[], None],
+        preview_screen: PreviewScreen | None = None,
+        clock: Callable[[], float] = time.perf_counter,
     ) -> None:
         self._worker = worker
         self._event_loop = event_loop
         self._on_change = on_change
+        self._preview_screen = preview_screen
+        self._clock = clock
         self._project: Project | None = None
         self._inputs: SimulationInputs | None = None
         self._run: PrecomputeRun | None = None
         self._job: _Job | None = None  # not reported yet, whether it is still wanted or not
         self._measuring = False
         self._requested = False  # with the button, for the present inputs
+        self._asked_at = 0.0  # [s] by the clock: when the user last did what leads to a Precompute
+        self._starts_by_itself = False  # after the delay, as far as is known at the edit
         self._settling_number = 0  # [-] only the newest delay counts
         self._held = False  # a drag is under way
         self._overdue = False  # there was something to evaluate since then
@@ -161,6 +204,23 @@ class PrecomputeController:
         if self._run is None or self._run.inputs != self._inputs:
             return None
         return self._run
+
+    @property
+    def valid_inputs(self) -> SimulationInputs | None:
+        """What an image must have been computed from to count as the present Scene's waves. None:
+        every image is Outdated."""
+        if self.current_run is not None:
+            return self._run.inputs  # equal to the present ones, and quicker to compare
+        return self._inputs if self.phase is PrecomputePhase.RUNNING else None
+
+    @property
+    def waves_expected(self) -> bool:
+        """Whether Frames of the present Scene will follow without the user doing anything."""
+        if self.phase is PrecomputePhase.SETTLING:
+            return self._starts_by_itself
+        if self.phase is PrecomputePhase.RUNNING:
+            return not self.cancelling
+        return self.phase in (PrecomputePhase.MEASURING, PrecomputePhase.READY)
 
     @property
     def measuring(self) -> bool:
@@ -201,7 +261,7 @@ class PrecomputeController:
         )
 
     def estimate(self) -> PrecomputeEstimate:
-        """The estimate for the open Project. Computed once per Scene: 1.5 to 5 ms for usual Scenes,
+        """The estimate for the open Project. Computed once per Scene: under 1 ms for usual Scenes,
         50 ms for 37,600 × 13,600 cells. The Precompute makes its own, which differs if there is
         more or less memory for Checkpoints by then. Its times are None until this machine's speeds
         are measured. Raises MemoryError for absurdly many steps."""
@@ -238,6 +298,7 @@ class PrecomputeController:
             self._reconsider(delay=EDIT_DELAY)
         elif project.simulation.auto_precompute != previous.simulation.auto_precompute:
             if self.phase in (PrecomputePhase.MANUAL, PrecomputePhase.TOO_LONG):
+                self._asked_at = self._clock()
                 self._evaluate()
         else:
             return
@@ -256,10 +317,16 @@ class PrecomputeController:
         self._project = project
         self._inputs = simulation_inputs(project)
         self._requested = False
+        self._asked_at = self._clock()
 
     def _stop_job(self) -> None:
         if self._worker is not None:
             self._worker.cancel_precompute()  # does nothing if none is running
+        self._end_previews()
+
+    def _end_previews(self) -> None:
+        if self._preview_screen is not None:
+            self._preview_screen.end_previews()
 
     def _stop_waiting(self) -> None:
         """Forget every evaluation that is still to come."""
@@ -280,6 +347,7 @@ class PrecomputeController:
         self._held = False
         if self._overdue:
             self._overdue = False
+            self._asked_at = self._clock()
             self._evaluate()
             self._on_change()
 
@@ -291,6 +359,7 @@ class PrecomputeController:
         """The Precompute button: start without waiting, however long it takes."""
         if self.can_precompute:
             self._requested = True
+            self._asked_at = self._clock()
             self._evaluate()
             self._on_change()
 
@@ -314,10 +383,12 @@ class PrecomputeController:
             self.phase = PrecomputePhase.NO_SOURCE
         elif delay > 0:
             self.phase = PrecomputePhase.SETTLING
+            self._starts_by_itself = self._would_start()
             number = self._settling_number
             self._event_loop.call_later(delay, lambda: self._on_settled(number))
         else:
             self.phase = PrecomputePhase.SETTLING  # only seen while a drag holds everything
+            self._starts_by_itself = True
             self._evaluate()
 
     def _on_settled(self, number: int) -> None:
@@ -339,6 +410,14 @@ class PrecomputeController:
         except Exception as error:  # for example a duration with more steps than fit the RAM
             self._fail(error)
 
+    def _would_start(self) -> bool:
+        """Whether an evaluation now would lead to a Precompute. The one after the delay may still
+        find otherwise. Most of its time is the estimate, which that one then uses again."""
+        try:
+            return self._next_phase() in (PrecomputePhase.RUNNING, PrecomputePhase.MEASURING)
+        except Exception:  # reported by the evaluation itself
+            return False
+
     def _next_phase(self) -> PrecomputePhase:
         if self._job is None and not self._measuring:
             needed = gpu_memory_estimate(self._project.scene)  # [byte]
@@ -359,11 +438,19 @@ class PrecomputeController:
         return PrecomputePhase.RUNNING
 
     def _start(self) -> None:
-        job = _Job(self._project, self._inputs)
+        job = _Job(WaveOrigin(project=self._project, inputs=self._inputs))
         call_soon = self._event_loop.call_soon
+        previews = None
+        if self._preview_screen is not None:
+            previews = self._preview_screen.begin_previews(
+                self._project,
+                self._asked_at + PREVIEW_DELAY,
+                lambda frame: call_soon(lambda: self._on_preview(job, frame)),
+            )
         handle = self._worker.start_precompute(
-            job.project,
+            self._project,
             lambda done, total: call_soon(lambda: self._on_progress(job, done, total)),
+            previews,
         )
         self._job = job
         self._run = None  # the worker drops its Checkpoints
@@ -375,6 +462,7 @@ class PrecomputeController:
     def _fail(self, error: BaseException) -> None:
         self.failure = str(error) or type(error).__name__
         self.phase = PrecomputePhase.FAILED
+        self._end_previews()
 
     def _measure(self) -> None:
         """Measure this machine's speeds, unless that is already under way."""
@@ -407,10 +495,15 @@ class PrecomputeController:
             self.progress = (steps_done, total_steps)
             self._on_change()
 
+    def _on_preview(self, job: _Job, frame: Frame) -> None:
+        if job is self._job and self.can_cancel:  # it runs, and nobody has cancelled it
+            self._preview_screen.show_preview(frame, job.origin)
+
     def _on_result(self, job: _Job, future: Future) -> None:
         if job is not self._job:
             return  # a newer one was started, or the window is closed
         self._job = None
+        self._end_previews()
         wanted = self.phase is PrecomputePhase.RUNNING
         error = future.exception()
         result: PrecomputeResult | None = None if error is not None else future.result()
@@ -418,7 +511,8 @@ class PrecomputeController:
             result.completed or (job.cancelled_by_hand and result.last_step > 0)
         )
         if usable and not job.of_another_document:
-            self._run = PrecomputeRun(project=job.project, inputs=job.inputs, result=result)
+            origin = job.origin
+            self._run = PrecomputeRun(project=origin.project, inputs=origin.inputs, result=result)
         if self.current_run is not None:
             self._stop_waiting()
             self.phase = PrecomputePhase.READY

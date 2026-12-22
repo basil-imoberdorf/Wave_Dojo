@@ -16,6 +16,7 @@ from wave_dojo.app import (
     ViewRequest,
     steps_per_period,
 )
+from wave_dojo.app.playback import step_at
 from wave_dojo.model import FieldColormap
 from wave_dojo.model.project_json import load_project
 from wave_dojo.solver import Quantity
@@ -37,6 +38,14 @@ class FakeTime:
 # ============================================
 # CLOCK
 # ============================================
+
+
+@pytest.mark.parametrize(
+    ("moment", "step_number"),
+    [(0.0, 0), (2.4e-16, 2), (2.6e-16, 3), (9.99e-14, 999), (1e-13, 1000), (5e-13, 1000)],
+)
+def test_a_moment_is_shown_by_the_nearest_step_or_by_the_end(moment, step_number):
+    assert step_at(moment, time_step=1e-16, last_step=1000) == step_number  # [s], [s], [-]
 
 
 def test_the_clock_advances_with_wall_clock_time_at_the_set_speed():

@@ -82,6 +82,7 @@ from wave_dojo.app.display_scale import (
     colormap_of,
     fixed_value_range,
     gain_of,
+    held_range,
     maximum_source_amplitude,
     scale_mode_of,
     scale_unit,
@@ -178,7 +179,9 @@ from wave_dojo.app.precompute_controller import (
     PrecomputeController,
     PrecomputePhase,
     PrecomputeRun,
+    WaveOrigin,
 )
+from wave_dojo.app.previews import PREVIEW_DELAY, PREVIEW_INTERVAL, Previews, PreviewViews
 from wave_dojo.app.project_files import ProjectFiles
 from wave_dojo.app.project_tree import (
     TreeEntry,
@@ -206,6 +209,8 @@ __all__ = [
     "DISPLAY_PATH",
     "EDIT_DELAY",
     "MINIMUM_CELLS_PER_WAVELENGTH",
+    "PREVIEW_DELAY",
+    "PREVIEW_INTERVAL",
     "ROTATION_HANDLE_RADIUS",
     "SCENE_PATH",
     "SEEK_TIME_LIMIT",
@@ -247,6 +252,8 @@ __all__ = [
     "PrecomputePhase",
     "PrecomputeResult",
     "PrecomputeRun",
+    "PreviewViews",
+    "Previews",
     "ProjectFiles",
     "PropertyEditor",
     "RecoveryCopy",
@@ -257,6 +264,7 @@ __all__ = [
     "TreeEntry",
     "UserSettings",
     "ViewRequest",
+    "WaveOrigin",
     "absorption_length_from_damping",
     "add_node",
     "axis_entry_at",
@@ -286,6 +294,7 @@ __all__ = [
     "gpu_memory_limit",
     "grip_at",
     "handles",
+    "held_range",
     "load_calibration",
     "maximum_refractive_index",
     "maximum_source_amplitude",

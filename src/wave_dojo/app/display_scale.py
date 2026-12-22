@@ -12,6 +12,10 @@ square. With A_max the largest Source amplitude:
 - fixed scale: ±A_max / Gain [u] and [0, (A_max / Gain)²] [u²],
 - auto scale: ±max|u| / Gain and [0, max I / Gain²], with the maxima of the image itself. Only the
   solver knows them, so ``value_range_of`` returns an ``AutomaticRange`` for it to fill in.
+
+**While a Precompute shows the waves on their way** (SPEC §4.1), the auto scale keeps the maximum
+of the image before the edit (``held_range``). It would otherwise follow the first weak waves of the
+new run, and change with every Preview until they have arrived.
 """
 
 import math
@@ -122,3 +126,22 @@ def value_range_of(project: Project, quantity: Quantity) -> ValueRange:
         return fixed
     divisor = gain if quantity is Quantity.FIELD else gain * gain  # [-]
     return AutomaticRange(fallback=fixed, divisor=divisor)
+
+
+def held_range(
+    value_range: ValueRange, scale_unit: float, largest: float | None
+) -> tuple[float, float]:
+    """A range that doesn't depend on the image it colours. A fixed one stays as it is.
+
+    Args:
+        value_range: from ``value_range_of``.
+        scale_unit: of the same Project and view, from ``scale_unit`` [u] or [u²].
+        largest: the largest |value| of an earlier image, in its own scale units [-], so that it
+            also fits after a change of the Source amplitudes. None: there is none, so the range
+            is that of the fixed scale.
+    """
+    if not isinstance(value_range, AutomaticRange):
+        return value_range
+    if largest is None:
+        return value_range.fallback
+    return value_range.range_up_to(largest * scale_unit / value_range.divisor)

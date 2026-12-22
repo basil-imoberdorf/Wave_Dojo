@@ -28,4 +28,10 @@ class QtEventLoop(QObject):
 
     def call_later(self, delay: float, function: Callable[[], None]) -> None:
         """Run a function after a delay [s]. Only from the GUI thread."""
-        QTimer.singleShot(round(delay * 1000), self, function)
+        timer = QTimer(self)
+        # Qt's default kind may be some 10 ms late on Windows, a good part of the delay of an edit
+        timer.setTimerType(Qt.TimerType.PreciseTimer)
+        timer.setSingleShot(True)
+        timer.timeout.connect(function)
+        timer.timeout.connect(timer.deleteLater)
+        timer.start(round(delay * 1000))
