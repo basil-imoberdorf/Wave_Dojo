@@ -2,7 +2,7 @@
 the Sponge Layer, where wavelengths differ.
 
 The waves are plane ones in a strip that is periodic along y, a few cells high, so that the float64
-reference (``scheme.reference_step``) runs in about a second. One test then checks the GPU kernel
+reference (``solver_checks.ReferenceRun``) runs in about a second. One test then checks the solver
 against that reference, with both wavelengths at once.
 """
 
@@ -12,6 +12,7 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+from solver_checks import ReferenceRun
 
 from wave_dojo.model import (
     SPEED_OF_LIGHT,
@@ -32,9 +33,9 @@ from wave_dojo.model import (
     period,
 )
 from wave_dojo.raster import rasterize
-from wave_dojo.solver import Medium, SolverState, reference_step
+from wave_dojo.solver import Medium, SolverState
 from wave_dojo.solver.scheme import intensity_time_constant
-from wave_dojo.solver.sources import grid_source, grid_wavenumber, source_increment
+from wave_dojo.solver.sources import grid_source, grid_wavenumber
 
 DESIGN_WAVELENGTH = 550e-9  # [m]
 BLUE, RED = 450e-9, 650e-9  # [m]
@@ -84,28 +85,23 @@ def medium_of(scene: Scene) -> Medium:
     return Medium.from_rasterized(rasterize(scene), scene.design_wavelength, scene.sources)
 
 
-class ReferenceRun:
-    """The float64 reference of a strip: u and I in one row of cells, at every step."""
+class StripRun:
+    """The float64 reference of a strip: u and I in one row of cells, at every step, and its
+    state at the end."""
 
     def __init__(self, scene: Scene, periods: float) -> None:
         self.medium = medium_of(scene)
         self.sources = [
             grid_source(source, self.medium, scene.design_wavelength) for source in scene.sources
         ]
-        shape = self.medium.shape
-        coefficient, damping = self.medium.step_coefficient(), self.medium.half_damping()
-        rate = self.medium.intensity_rate()  # [-]
-        field, previous, intensity = (np.zeros(shape) for _ in range(3))
+        self.end = ReferenceRun(self.medium, self.sources)
         self.step_count = round(periods * PERIOD / self.medium.time_step)
-        self.field = np.empty((self.step_count, shape[0]))  # [u] u^n for n = 1 …
-        self.intensity = np.empty((self.step_count, shape[0]))  # [u²]
+        self.field = np.empty((self.step_count, self.medium.shape[0]))  # [u] u^n for n = 1 …
+        self.intensity = np.empty((self.step_count, self.medium.shape[0]))  # [u²]
         for step in range(self.step_count):
-            increment = source_increment(self.sources, step, shape)
-            field, previous, intensity = reference_step(
-                field, previous, intensity, coefficient, damping, rate, increment, step_number=step
-            )
-            self.field[step], self.intensity[step] = field[:, 4], intensity[:, 4]
-        self.state = (field, previous, intensity)
+            self.end.step()
+            self.field[step] = self.end.field[:, 4]
+            self.intensity[step] = self.end.intensity[:, 4]
 
     def cell(self, x: float) -> int:
         """The column of cells at a position [m] in the Scene."""
@@ -138,8 +134,8 @@ def test_two_sources_each_give_the_wave_they_give_alone(refractive_index):
     sources = (BLUE_SOURCE, RED_SOURCE)
     periods = 60 * refractive_index
     scene = strip_scene(*sources, refractive_index=refractive_index)
-    together = ReferenceRun(scene, periods)
-    alone = [ReferenceRun(replace(scene, sources=(source,)), periods) for source in sources]
+    together = StripRun(scene, periods)
+    alone = [StripRun(replace(scene, sources=(source,)), periods) for source in sources]
     difference = together.field - alone[0].field - alone[1].field  # [u]
     assert np.abs(difference).max() < 1e-12
 
@@ -190,9 +186,7 @@ def test_an_own_wavelength_is_injected_as_if_it_were_the_design_wavelength(shape
     assert other.phase_per_step != own.phase_per_step
 
 
-def test_the_kernel_agrees_with_the_reference_for_two_wavelengths(taichi_gpu):
-    from wave_dojo.solver.taichi_solver import TaichiSolver
-
+def test_the_kernel_agrees_with_the_reference_for_two_wavelengths(solver_class):
     sources = (
         BLUE_SOURCE,
         RED_SOURCE,
@@ -200,18 +194,18 @@ def test_the_kernel_agrees_with_the_reference_for_two_wavelengths(taichi_gpu):
         strip_source(None, 6.03e-6, 0.3, WavePacket),  # in the same cells as the first
     )
     scene = strip_scene(*sources, refractive_index=1.3, width=9e-6)
-    reference = ReferenceRun(scene, 40)
-    with TaichiSolver(medium_of(scene)) as solver:
+    reference = StripRun(scene, 40)
+    with solver_class(medium_of(scene)) as solver:
         solver.load_sources(scene.sources, scene.design_wavelength)
         solver.step(reference.step_count)
         state = solver.get_state()
         solver.set_state(SolverState.zeros(solver.shape))
         solver.step(reference.step_count)
         assert solver.get_state().is_identical_to(state)  # deterministic
-    field, previous, intensity = reference.state
-    np.testing.assert_allclose(state.field, field, atol=3e-5)
-    np.testing.assert_allclose(state.previous_field, previous, atol=3e-5)
-    np.testing.assert_allclose(state.intensity, intensity, atol=3e-5)
+    end = reference.end
+    np.testing.assert_allclose(state.field, end.field, atol=3e-5)
+    np.testing.assert_allclose(state.previous_field, end.previous_field, atol=3e-5)
+    np.testing.assert_allclose(state.intensity, end.intensity, atol=3e-5)
 
 
 # ============================================

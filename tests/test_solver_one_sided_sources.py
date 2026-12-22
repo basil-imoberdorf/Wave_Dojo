@@ -1,4 +1,4 @@
-"""One-sided Sources in the TaichiSolver (WP2.5a): what they emit forwards and backwards.
+"""One-sided Sources in a solver (WP2.5a): what they emit forwards and backwards.
 
 A one-sided Source is compared with the two-sided one in the same place, which emits the same wave
 both ways. The amplitudes come from maps over the whole Scene: of a Continuous Wave's steady state.
@@ -119,12 +119,14 @@ def local_coordinates(solver, pose: Pose) -> tuple[np.ndarray, np.ndarray]:
 class EmittedWaves:
     """The amplitude maps of a one-sided and a two-sided Source of the same shape."""
 
-    def __init__(self, shape_class, parameters, signal, size, periods, **placement) -> None:
+    def __init__(
+        self, solver_class, shape_class, parameters, signal, size, periods, **placement
+    ) -> None:
         self.maps = {}
         for one_sided in (False, True):
             shape = shape_class(**parameters, one_sided=one_sided)
             scene = beam_scene(shape, signal, size, **placement)
-            with loaded_solver(scene) as solver:
+            with loaded_solver(solver_class, scene) as solver:
                 self.maps[one_sided] = amplitude_map(solver, periods)
                 along, across = local_coordinates(solver, scene.sources[0].pose)
         reach = size / 2 - 6  # [λ] leaves out the Edges, also for a rotated Source
@@ -151,9 +153,10 @@ BACKWARD_LIMITS = {"Continuous Wave": 0.002, "Pulse": 0.004, "Wave Packet": 0.05
 
 @pytest.mark.parametrize("refractive_index", [1.0, 1.5])
 @pytest.mark.parametrize("angle_degrees", [0.0, 30.0])
-def test_a_wide_continuous_beam_leaves_forwards_only(taichi_gpu, angle_degrees, refractive_index):
+def test_a_wide_continuous_beam_leaves_forwards_only(solver_class, angle_degrees, refractive_index):
     """w₀ = 6 λ. The limit of WP2.5a is 1% backwards."""
     waves = EmittedWaves(
+        solver_class,
         GaussianBeam,
         {"waist": 6 * WAVELENGTH},
         continuous_wave(),
@@ -178,7 +181,7 @@ def test_a_wide_continuous_beam_leaves_forwards_only(taichi_gpu, angle_degrees, 
 @pytest.mark.parametrize("refractive_index", [1.0, 1.5])
 @pytest.mark.parametrize("angle_degrees", [0.0, 30.0])
 def test_a_wide_beam_of_another_signal_leaves_mostly_forwards(
-    taichi_gpu, angle_degrees, refractive_index, signal_name
+    solver_class, angle_degrees, refractive_index, signal_name
 ):
     """These signals hold more than one frequency, and the cancellation is exact only at the
     Source's own. The two-sided beam emits the same both ways."""
@@ -203,7 +206,7 @@ def test_a_wide_beam_of_another_signal_leaves_mostly_forwards(
             line((-14, 0), (6, 0)),  # the axis, 40 points per λ
             line((-2.5, -12), (-2.5, 12)),
         ]
-        with loaded_solver(scene) as solver:
+        with loaded_solver(solver_class, scene) as solver:
             axis, across = largest_along_lines(solver, 14 + 15 * refractive_index, lines)
         ahead, behind = axis[16 * 40 :], axis[: 12 * 40]  # 2 to 6 λ ahead, 2 to 14 λ behind
         largest[one_sided] = ahead.mean(), max(behind.max(), across.max())
@@ -219,7 +222,7 @@ def test_a_wide_beam_of_another_signal_leaves_mostly_forwards(
 
 @pytest.mark.parametrize("cells_per_wavelength", [6, 10, 20])
 @pytest.mark.parametrize("offset_cells", [0.0, 0.25, 0.5])
-def test_a_plane_wave_cancels_at_any_resolution(taichi_gpu, cells_per_wavelength, offset_cells):
+def test_a_plane_wave_cancels_at_any_resolution(solver_class, cells_per_wavelength, offset_cells):
     """An infinite one-sided Line Source, wherever it sits relative to the cell centres."""
     cell_size = WAVELENGTH / cells_per_wavelength  # [m]
     centre_cell = 15 * cells_per_wavelength
@@ -231,7 +234,7 @@ def test_a_plane_wave_cancels_at_any_resolution(taichi_gpu, cells_per_wavelength
     )
     edges = Edges(periodic_y=True, left=EdgeKind.REFLECTIVE, right=EdgeKind.REFLECTIVE)
     scene = scene_with([source], 30 * WAVELENGTH, 2 * WAVELENGTH, cell_size, edges)
-    with loaded_solver(scene) as solver:
+    with loaded_solver(solver_class, scene) as solver:
         amplitude = amplitude_map(solver, periods=12)[:, 3]
     distance = 3 * cells_per_wavelength
     forward = amplitude[centre_cell + distance] / 1.7  # [-]
@@ -244,7 +247,7 @@ def test_a_plane_wave_cancels_at_any_resolution(taichi_gpu, cells_per_wavelength
 @pytest.mark.parametrize("signal_name", ["Pulse", "Wave Packet"])
 @pytest.mark.parametrize("refractive_index", [1.0, 1.5])
 def test_the_forward_signal_is_as_accurate_as_a_two_sided_one(
-    taichi_gpu, refractive_index, signal_name
+    solver_class, refractive_index, signal_name
 ):
     """max |u − A s(t − x/c)| one wavelength ahead of an infinite Line Source, at the default
     resolution. (``test_line_source_emits_the_time_signal_itself`` holds both kinds of Source to
@@ -268,7 +271,7 @@ def test_the_forward_signal_is_as_accurate_as_a_two_sided_one(
             optical_elements=glass_everywhere(width, WAVELENGTH, refractive_index),
             sources=(source,),
         )
-        with loaded_solver(scene) as solver:
+        with loaded_solver(solver_class, scene) as solver:
             loaded = solver.sources[0]
             step_count = loaded.active_steps()[1] + round(4 * math.pi / loaded.phase_per_step)
             trace = np.empty(step_count)
@@ -303,8 +306,9 @@ def test_the_forward_signal_is_as_accurate_as_a_two_sided_one(
     # measured, SPEC §3.5: 0.7%, 0.7% and 0.3% of the focus
     [(4, 8, 0.0, 0.01), (4, 8, 30.0, 0.01), (4, 16, 0.0, 0.005)],
 )
-def test_a_focused_beam_leaves_little_backwards(taichi_gpu, waist, focus, angle_degrees, limit):
+def test_a_focused_beam_leaves_little_backwards(solver_class, waist, focus, angle_degrees, limit):
     waves = EmittedWaves(
+        solver_class,
         GaussianBeam,
         {"waist": waist * WAVELENGTH, "focus_distance": focus * WAVELENGTH},
         continuous_wave(),
@@ -333,10 +337,12 @@ def test_a_focused_beam_leaves_little_backwards(taichi_gpu, waist, focus, angle_
         pytest.param(GaussianBeam, {"waist": 3 * WAVELENGTH}, 0.004, id="beam"),
     ],
 )
-def test_what_a_collimated_source_leaves_backwards(taichi_gpu, shape_class, parameters, limit):
+def test_what_a_collimated_source_leaves_backwards(solver_class, shape_class, parameters, limit):
     """The ends of a Line Source and a narrow beam radiate at large angles, where the
     cancellation is incomplete."""
-    waves = EmittedWaves(shape_class, parameters, continuous_wave(), size=44, periods=40)
+    waves = EmittedWaves(
+        solver_class, shape_class, parameters, continuous_wave(), size=44, periods=40
+    )
     backward = waves.largest(waves.behind)  # [u]
     one = waves.maps[True]
     power = np.sum(one[waves.behind] ** 2) / np.sum(one[waves.ahead] ** 2)  # [-]
@@ -349,7 +355,7 @@ def test_what_a_collimated_source_leaves_backwards(taichi_gpu, shape_class, para
 # ============================================
 
 
-def test_the_wave_from_a_curved_mirror_passes_back_through_the_source(taichi_gpu):
+def test_the_wave_from_a_curved_mirror_passes_back_through_the_source(solver_class):
     """Behind a one-sided Source, only the wave that the Curved Mirror throws back is left. It must
     equal the reflected wave alone, which is what the mirror adds to a two-sided Source's field."""
     size = 40 * WAVELENGTH  # [m]
@@ -380,7 +386,7 @@ def test_the_wave_from_a_curved_mirror_passes_back_through_the_source(taichi_gpu
 
     fields = {}
     for one_sided, with_mirror in ((True, True), (False, True), (False, False)):
-        with loaded_solver(scene(one_sided, with_mirror)) as solver:
+        with loaded_solver(solver_class, scene(one_sided, with_mirror)) as solver:
             steps_per_period = 2 * math.pi / solver.sources[0].phase_per_step  # [-]
             solver.step(round(70 * steps_per_period))  # the light arrives after about 45 Periods
             fields[one_sided, with_mirror] = solver.get_state().field.astype(np.float64)

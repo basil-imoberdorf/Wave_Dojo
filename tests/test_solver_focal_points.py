@@ -36,8 +36,7 @@ from wave_dojo.model import (
     surface_sag,
 )
 from wave_dojo.raster import rasterize
-from wave_dojo.solver import Medium
-from wave_dojo.solver.taichi_solver import TaichiSolver
+from wave_dojo.solver import Medium, Solver
 
 WAVELENGTH = 1e-6  # [m]
 CELLS_PER_WAVELENGTH = 12  # [-]
@@ -62,6 +61,7 @@ def lens(radius_1: float, radius_2: float, half_aperture: float) -> Lens:
 
 
 def axial_wave(
+    solver_class: type[Solver],
     element: Lens | CurvedMirror | None,
     size: tuple[float, float],
     source_x: float,
@@ -99,7 +99,7 @@ def axial_wave(
         ],
     )
     medium = Medium.from_rasterized(rasterize(scene), WAVELENGTH)
-    with TaichiSolver(medium) as solver:
+    with solver_class(medium) as solver:
         solver.load_sources(scene.sources, WAVELENGTH)
         row = math.floor((size[1] / 2 - medium.origin[1]) / cell_size)
         y = medium.origin[1] + (row + 0.5) * cell_size  # [m]
@@ -127,7 +127,9 @@ def brightest(x: np.ndarray, wave: np.ndarray) -> float:
     return x[peak] + 0.5 * (left - right) / (left - 2 * middle + right) * (x[1] - x[0])
 
 
-def compare_lens(element: Lens, cells_per_wavelength: float) -> tuple[float, float, float]:
+def compare_lens(
+    solver_class: type[Solver], element: Lens, cells_per_wavelength: float
+) -> tuple[float, float, float]:
     """(textbook, expected, simulated) distance [m] of the focus behind a Lens for light along
     +x."""
     behind = focal_points(element, WAVELENGTH)[0]
@@ -139,6 +141,7 @@ def compare_lens(element: Lens, cells_per_wavelength: float) -> tuple[float, flo
     height = element.clear_aperture + 2 * SIDE_MARGIN  # [m]
     placed = _at(element, (front + rear) / 2, height / 2)
     x, wave = axial_wave(
+        solver_class,
         placed,
         (width, height),
         2 * WAVELENGTH,
@@ -149,7 +152,7 @@ def compare_lens(element: Lens, cells_per_wavelength: float) -> tuple[float, flo
     return behind.distance, behind.expected_distance, brightest(x, wave) - rear
 
 
-def compare_mirror(element: CurvedMirror, cells_per_wavelength: float):
+def compare_mirror(solver_class: type[Solver], element: CurvedMirror, cells_per_wavelength: float):
     """The same for a concave mirror. The incident wave is taken away, by a run without the mirror.
     With it, there are fringes half a wavelength apart, and the brightest one can be beside the
     focus."""
@@ -163,7 +166,7 @@ def compare_mirror(element: CurvedMirror, cells_per_wavelength: float):
     placed = _at(element, vertex + element.thickness / 2, size[1] / 2)
     ends = (source_x + WAVELENGTH, vertex - WAVELENGTH)  # [m]
     (x, wave), (_, incident) = (
-        axial_wave(each, size, source_x, size[1], ends, cells_per_wavelength)
+        axial_wave(solver_class, each, size, source_x, size[1], ends, cells_per_wavelength)
         for each in (placed, None)
     )
     return focus.distance, focus.expected_distance, vertex - brightest(x, wave - incident)
@@ -200,13 +203,13 @@ def check(textbook: float, expected: float, simulated: float, focal_length: floa
 
 
 @pytest.mark.parametrize("name", LENSES)
-def test_a_lens_is_brightest_at_the_expected_focus(taichi_gpu, name):
+def test_a_lens_is_brightest_at_the_expected_focus(solver_class, name):
     element = LENSES[name]
     focal_length = focal_points(element, WAVELENGTH)[0].focal_length  # [m]
-    distances = compare_lens(element, CELLS_PER_WAVELENGTH)
+    distances = compare_lens(solver_class, element, CELLS_PER_WAVELENGTH)
     check(*distances, focal_length, ALLOWED * LENS_GRID_ERROR)
 
 
-def test_a_concave_mirror_is_brightest_at_the_expected_focus(taichi_gpu):
-    distances = compare_mirror(MIRROR, CELLS_PER_WAVELENGTH)
+def test_a_concave_mirror_is_brightest_at_the_expected_focus(solver_class):
+    distances = compare_mirror(solver_class, MIRROR, CELLS_PER_WAVELENGTH)
     check(*distances, abs(MIRROR.radius) / 2, ALLOWED * MIRROR_GRID_ERROR)

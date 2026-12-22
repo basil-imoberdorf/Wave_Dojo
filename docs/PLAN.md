@@ -105,7 +105,7 @@ The package in brackets has the details in `docs/plan/M2.md`.
 
 **Tests**
 - `pytest.approx` allows an absolute 1e-12 by default: give `abs=0` when comparing times or lengths in SI units (WP2.9).
-- **The whole suite takes 6 minutes:** seven parallel groups without `performance` (under 3 minutes), then `pytest -m performance` alone on an idle GPU. The groups: `test_examples`, `_app_simulation`, `_app_worker`, `_solver_focal_points` | `_solver_validation`, `_source_wavelengths` | `_solver_taichi`, `_solver_sources` | `_solver_one_sided_sources` | `_solver_active_region` | `test_gui_*` | everything else.
+- **The whole suite takes 6 minutes:** seven parallel groups without `performance` (under 3 minutes), then `pytest -m performance` alone on an idle GPU. The groups: `test_examples`, `_app_simulation`, `_app_worker`, `_solver_focal_points` | `_solver_validation`, `_source_wavelengths`, `_solver_reference` | `_solver_taichi`, `_solver_sources` | `_solver_one_sided_sources` | `_solver_active_region`, `_solver_stepping` | `test_gui_*` | everything else.
 - The playback tests can miss their 0.25 s stall limit right after the kernels' source has changed, because they compile then. Run them again (WP2.9).
 
 **Open, small**
@@ -139,7 +139,7 @@ The package in brackets has the details in `docs/plan/M2.md`.
 - Timings count only on an idle GPU, one at a time.
 
 ### WP3.1: Tests that fit any solver
-- [ ] **Status**: open
+- [x] **Status**: done (2026-12-22)
 - **Depends on:** M2
 - **Why:** ADR 0007 asks for a float64 reference before Taichi goes. **It exists already:** `scheme.reference_step` with `sources.source_increment`, and `rendering.render_reference`, all compared with Taichi in the tests. What is missing are tests that don't depend on `TaichiSolver`, and a comparison over a longer run of a whole Scene.
 - **Deliverables:**
@@ -151,6 +151,41 @@ The package in brackets has the details in `docs/plan/M2.md`.
   - All tests pass on `TaichiSolver`, and no check was lost on the way (list what moved in the notes).
   - Field and Intensity stay within 5·10⁻⁵ of their largest value over the 500 steps.
   - The new tests fail for deliberate errors in a wrapped solver: a Source one step late, the Intensity updated on odd steps, a neglected Sponge Layer, and the ±2 neighbour read across a thin reflective layer (SPEC §3.3).
+- **Notes:**
+  - **To add a solver, add one line to `SOLVERS` in `tests/conftest.py`:** its class and the fixture that starts what it runs on. Every test with the fixture `solver_class` then runs on it too: 199 tests in 13 files. Among them are the examples and the small Precomputes and seeks, through `Simulation(solver_factory=solver_class)`.
+    - **Still on the application's own solver:** the `performance` tests at 2048² in `test_app_simulation.py`, because their estimates come from the Taichi calibration (WP3.4), and the scenarios in a fresh process (`app_scenarios.py`, `gui_scenarios.py`). Those take the class from the running `Simulation`, so they follow when the application changes over (WP3.3).
+  - **The new comparison** is `tests/test_solver_reference.py`, and SPEC §7 has the criterion. `ReferenceRun` moved to `tests/solver_checks.py`, together with the random grids. The Scene has 15 Sources (five shapes with three signals), glass, an absorber, and two plates one cell thick, one along each axis. States are compared after 1 to 13 steps at a time.
+  - **Measured**, largest difference over the 500 steps as a fraction of the largest value. The limit is 5·10⁻⁵:
+
+    | Grid | Field | Intensity |
+    |---|---|---|
+    | 161 × 145, closed (4 × 2 inner parts and one cell more) | 1.8·10⁻⁶ | 1.6·10⁻⁶ |
+    | 161 × 145, periodic along y | 3.1·10⁻⁶ | 1.0·10⁻⁶ |
+    | 63 × 170, narrower than a tile, periodic along x | 3.8·10⁻⁶ | 1.3·10⁻⁶ |
+    | 130 × 50, lower than a tile, periodic along y | 5.1·10⁻⁶ | 2.7·10⁻⁶ |
+    | 40 × 72, exactly one inner part, both axes periodic | 7.6·10⁻⁶ | 4.6·10⁻⁶ |
+    | 23 × 31, several times in one tile, both axes periodic | 5.0·10⁻⁶ | 2.9·10⁻⁶ |
+
+  - **The deliberate errors** on the second grid: a Source one step late 0.60 / 0.018 (Field / Intensity), Intensity on odd steps 3·10⁻⁶ / 0.016, no Sponge Layer 0.49 / 0.28, ±2 across thin layers 0.026 / 0.002. Tried once on all six grids, and with a leak along one axis only: the smallest is 0.006 / 2·10⁻⁴, still above the limit. Each error only changes what goes into the solver, so the test works for any.
+  - **No check was lost.** All other tests kept their names. What changed:
+
+    | Before | Now |
+    |---|---|
+    | `test_solver_taichi.py` | `test_solver_stepping.py`, for every solver. The old name now holds what concerns Taichi alone, and goes with it (WP3.6) |
+    | `_reads_damping` forced on | Through the interface: a Material with σ = 10⁻³⁰ 1/s counts as absorbing, but its d_m is 0 in float32 |
+    | `_active_box` set to the whole grid | Through the interface: −0.0 in two corners of u^(n−1), which counts as a value and changes no later bit (`step_whole_grid`) |
+    | `_active_box` against the estimate | The estimate is compared with a box computed in the test, and no state may reach outside that box. That Taichi's own box is the same is checked in `test_solver_taichi.py` |
+    | Skipped cells, instances of `_render`, `_allocate` failing | `test_solver_taichi.py`. That rendering keeps the state, and a failing `load_medium`, are also tested for every solver |
+
+  - **The interface has one more property, `sources`:** the tests used it, but `Solver` didn't promise it. Closing a solver twice is allowed.
+  - **Checked that the shared tests need nothing else:** they also pass on a wrapper that offers only the interface (tried once, not kept).
+  - **For WP3.2:**
+    - **At most 1,000 different 1/n² in the random grids now**, so that the limit of 4,096 material values fits. Before, every cell had its own, also in the throughput test.
+    - `step_whole_grid` proves something only if the solver takes −0.0 for a value, as `nonzero_box` does. Give the CUDA solver a test like `test_stepping_the_whole_grid_really_does`, and one that it skips tiles.
+    - A whole-Scene run takes about 4.5 s, of which the reference needs 0.5 s. Most of the rest is Taichi compiling for each new grid.
+    - pytest runs the tests of one solver together, but tests with `taichi_gpu` can come in between. So the CUDA context has to be set per call, not once in the fixture.
+  - **Final test run**, on an idle GPU: all 1,858 tests pass, 1,836 without `performance` in seven parallel groups (3 minutes, `_solver_stepping` was still in the slowest one) and the 22 `performance` tests alone (2.6 minutes). Throughput as before: 16.2 G cell-updates/s with an absorbing Material and 19.4 without, at 2048² and 4096².
+  - **Dimensional check:** one step later = `start_time` [s] + Δt [s]. Differences are divided by the largest value in the same unit, [u]/[u] and [u²]/[u²]. Damping 10⁻³⁰ [1/s] · Δt/2 [s] = [–].
 
 ### WP3.2: The CUDA solver
 - [ ] **Status**: open

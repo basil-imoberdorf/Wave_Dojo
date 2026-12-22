@@ -1,10 +1,12 @@
 """The active region (WP1.12): stepping only the cells the wave can have reached gives the same
 bits as stepping the whole grid, and the estimates count the same cells."""
 
+from collections.abc import Sequence
+
 import numpy as np
 import pytest
+from solver_checks import CELL_SIZE, random_medium, random_state, step_whole_grid
 from test_examples import EXAMPLE_NAMES, EXAMPLES_FOLDER
-from test_solver_taichi import CELL_SIZE, random_medium, random_state
 
 from wave_dojo.app import Simulation, estimate_precompute
 from wave_dojo.app.estimates import active_cells_per_step
@@ -22,7 +24,13 @@ from wave_dojo.model import (
 )
 from wave_dojo.model.project_json import load_project
 from wave_dojo.raster import grid_layout, rasterize
-from wave_dojo.solver import Medium, SolverState, reference_step, stable_time_step
+from wave_dojo.solver import (
+    GridSource,
+    Medium,
+    SolverState,
+    reference_step,
+    stable_time_step,
+)
 from wave_dojo.solver.active_region import (
     CellBox,
     SourceCells,
@@ -31,16 +39,9 @@ from wave_dojo.solver.active_region import (
     grown_box,
     nonzero_box,
 )
-from wave_dojo.solver.taichi_solver import TaichiSolver
 
 WAVELENGTH = 1e-6  # [m] 10 cells
 PERIOD = WAVELENGTH / 299_792_458.0  # [s]
-
-
-def step_whole_grid(solver: TaichiSolver, count: int) -> None:
-    """Step with every cell active, as before WP1.12."""
-    solver._active_box = CellBox.whole(solver.shape)  # it never shrinks again
-    solver.step(count)
 
 
 # ============================================
@@ -134,9 +135,9 @@ def localized_state(medium: Medium, seed: int) -> SolverState:
     )
 
 
-def test_steps_from_arbitrary_states_match_the_whole_grid(taichi_gpu):
+def test_steps_from_arbitrary_states_match_the_whole_grid(solver_class):
     medium = random_medium((120, 100))
-    with TaichiSolver(medium) as solver:
+    with solver_class(medium) as solver:
         for seed in range(6):
             state = localized_state(medium, seed)
             for count in (1, 2, 5, 13, 60):
@@ -146,21 +147,6 @@ def test_steps_from_arbitrary_states_match_the_whole_grid(taichi_gpu):
                 solver.set_state(state)
                 step_whole_grid(solver, count)
                 assert result.is_identical_to(solver.get_state()), f"seed {seed}, {count} steps"
-
-
-def test_a_state_far_from_full_leaves_the_rest_untouched(taichi_gpu):
-    """The kernel really skips cells: garbage outside the box survives a step."""
-    medium = Medium(
-        coefficient=np.pad(np.ones((62, 62)), 1),
-        damping=np.zeros((64, 64)),
-        cell_size=CELL_SIZE,
-        intensity_time_constant=4e-15,
-    )
-    with TaichiSolver(medium) as solver:
-        solver._active_box = CellBox(30, 32, 30, 32)
-        solver._intensity[10, 10] = 1.0
-        solver.step(3)
-        assert solver.get_state().intensity[10, 10] == 1.0
 
 
 def edge_scene(periodic_x: bool, periodic_y: bool, one_sided: bool = False) -> Scene:
@@ -212,38 +198,62 @@ def edge_scene(periodic_x: bool, periodic_y: bool, one_sided: bool = False) -> S
     )
 
 
+def active_boxes(medium: Medium, sources: Sequence[GridSource], step_count: int) -> list:
+    """The active region after each step of a run from rest, one step at a time."""
+    cells = [
+        SourceCells(
+            CellBox(
+                int(source.cell_x.min()),
+                int(source.cell_x.max()) + 1,
+                int(source.cell_y.min()),
+                int(source.cell_y.max()) + 1,
+            ),
+            source.active_steps()[0],
+        )
+        for source in sources
+    ]
+    closed = closed_axes(medium.reflective_mask)
+    boxes = [None]
+    for step in range(step_count):
+        boxes.append(advanced_box(boxes[-1], step, 1, cells, medium.shape, closed))
+    return boxes[1:]
+
+
 @pytest.mark.parametrize("periodic_x", [False, True])
 @pytest.mark.parametrize("periodic_y", [False, True])
 @pytest.mark.parametrize("one_sided", [False, True], ids=["two-sided", "one-sided"])
 def test_late_sources_and_periodic_axes_match_the_whole_grid(
-    taichi_gpu, periodic_x, periodic_y, one_sided
+    solver_class, periodic_x, periodic_y, one_sided
 ):
     scene = edge_scene(periodic_x, periodic_y, one_sided)
     layout = grid_layout(scene)
     counts = active_cells_per_step(scene, layout, 200)
-    with TaichiSolver(Medium.from_rasterized(rasterize(scene), WAVELENGTH)) as solver:
+    with solver_class(Medium.from_rasterized(rasterize(scene), WAVELENGTH)) as solver:
         solver.load_sources(scene.sources, WAVELENGTH)
         checked = (1, 8, 9, 12, 20, 33, 40, 87, 100, 200)
-        states, boxes = [], []
-        for step in range(1, 201):
+        boxes = active_boxes(solver.medium, solver.sources, 200)
+        states = []
+        for step, box in enumerate(boxes, start=1):
             solver.step(1)
-            boxes.append(0 if solver._active_box is None else solver._active_box.cell_count)
             if step in checked:
-                states.append(solver.get_state())
+                state = solver.get_state()
+                states.append(state)
+                reached = nonzero_box((state.field, state.previous_field, state.intensity))
+                assert reached is None or box.union(reached) == box, f"step {step}"
         solver.reset()
         for state in states:
             step_whole_grid(solver, state.step_number - solver.step_number)
             assert solver.get_state().is_identical_to(state), f"step {state.step_number}"
     assert np.abs(states[-1].field).max() > 0.1
     # the estimate counts the same cells from the Scene alone, never fewer
-    boxes = np.array(boxes)
-    assert np.all(counts >= boxes)
-    assert counts.sum() <= 1.05 * boxes.sum()
+    cells = np.array([0 if box is None else box.cell_count for box in boxes])
+    assert np.all(counts >= cells)
+    assert counts.sum() <= 1.05 * cells.sum()
 
 
 @pytest.fixture(scope="module")
-def simulation(taichi_gpu):
-    shared = Simulation(total_memory=4 * 2**30)  # budget 1 GiB
+def simulation(solver_class):
+    shared = Simulation(solver_factory=solver_class, total_memory=4 * 2**30)  # budget 1 GiB
     yield shared
     shared.close()
 

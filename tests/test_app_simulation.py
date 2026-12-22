@@ -1,7 +1,8 @@
 """Precompute and seek with the Simulation on the GPU (SPEC §4.1, WP1.8).
 
-The Simulation runs on the test's main thread, which initialized Taichi (``taichi_gpu``). The
-worker thread is tested in test_app_worker.py, in a fresh process.
+The Simulation runs on the test's main thread, on every solver (``solver_class``). Only the tests
+at 2048² run on the application's own one, because the estimates are made for that. The worker
+thread is tested in test_app_worker.py, in a fresh process.
 
 Acceptance criteria tested here:
 - seeking to step m gives the same state, bit for bit, as running straight to m,
@@ -47,8 +48,7 @@ from wave_dojo.model import (
     Source,
 )
 from wave_dojo.raster import grid_layout, rasterize
-from wave_dojo.solver import Medium, stable_time_step
-from wave_dojo.solver.taichi_solver import TaichiSolver
+from wave_dojo.solver import Medium, Solver, stable_time_step
 
 WAVELENGTH = 1e-6  # [m]
 PERIOD = WAVELENGTH / 299_792_458.0  # [s]
@@ -114,12 +114,12 @@ def small_project(duration_steps: int = 600, checkpoints_in_budget: int = 5) -> 
     )
 
 
-def straight_run_states(project: Project, steps: list[int]):
+def straight_run_states(solver_class: type[Solver], project: Project, steps: list[int]):
     """States at the given steps from a fresh solver run straight from rest."""
     scene = project.scene
     states = {}
     medium = Medium.from_rasterized(rasterize(scene), WAVELENGTH, scene.sources)
-    with TaichiSolver(medium) as solver:
+    with solver_class(medium) as solver:
         solver.load_sources(scene.sources, WAVELENGTH)
         for step_number in sorted(set(steps)):
             solver.step(step_number - solver.step_number)
@@ -128,13 +128,14 @@ def straight_run_states(project: Project, steps: list[int]):
 
 
 @pytest.fixture(scope="module")
-def small_simulation(taichi_gpu):
-    simulation = Simulation(total_memory=16 * GIB)  # no calibration: interval from the budget
+def small_simulation(solver_class):
+    # no calibration: the interval follows from the budget
+    simulation = Simulation(solver_factory=solver_class, total_memory=16 * GIB)
     yield simulation
     simulation.close()
 
 
-def test_seeking_gives_the_same_bits_as_running_straight(small_simulation):
+def test_seeking_gives_the_same_bits_as_running_straight(solver_class, small_simulation):
     project = small_project()
     result = small_simulation.precompute(project)
     plan = result.estimate.checkpoint_plan
@@ -143,7 +144,7 @@ def test_seeking_gives_the_same_bits_as_running_straight(small_simulation):
     assert plan.interval == 120 and result.checkpoint_count == 5
     # forward and backward, on, before and after Checkpoints, from rest, to the end
     targets = [600, 0, 359, 360, 361, 1, 119, 120, 599, 250, 251, 480, 480, 17]
-    reference = straight_run_states(project, targets)
+    reference = straight_run_states(solver_class, project, targets)
     assert np.abs(reference[600].field).max() > 0.1
     for step_number in targets:
         small_simulation.seek(step_number)
@@ -151,7 +152,9 @@ def test_seeking_gives_the_same_bits_as_running_straight(small_simulation):
         assert state.is_identical_to(reference[step_number]), f"seek to {step_number}"
 
 
-def test_sources_with_wavelengths_of_their_own_are_precomputed_and_sought(small_simulation):
+def test_sources_with_wavelengths_of_their_own_are_precomputed_and_sought(
+    solver_class, small_simulation
+):
     """Continuous Waves of 1 and 1.3 µm beat, so the Intensity is averaged over a longer time."""
     project = small_project()
     first, second = project.scene.sources
@@ -163,7 +166,7 @@ def test_sources_with_wavelengths_of_their_own_are_precomputed_and_sought(small_
     # T_b = 1 / (1 − 1 / 1.3) = 4.33 Periods, and 4 of them are above the limit of 10 Periods
     medium = small_simulation.solver.medium
     assert medium.intensity_time_constant == pytest.approx(10 * PERIOD, rel=1e-12, abs=0)
-    reference = straight_run_states(different, [600, 250])
+    reference = straight_run_states(solver_class, different, [600, 250])
     for step_number in (600, 250):
         small_simulation.seek(step_number)
         assert small_simulation.solver.get_state().is_identical_to(reference[step_number])
@@ -183,7 +186,7 @@ def test_the_precompute_follows_the_estimated_plan(small_simulation):
     assert result.overlaps == ()
 
 
-def test_a_cancelled_precompute_keeps_what_it_computed(small_simulation):
+def test_a_cancelled_precompute_keeps_what_it_computed(solver_class, small_simulation):
     project = small_project()
     cancel = threading.Event()
 
@@ -195,7 +198,7 @@ def test_a_cancelled_precompute_keeps_what_it_computed(small_simulation):
     assert not result.completed
     assert 250 <= result.last_step < 600
     assert result.checkpoint_count == result.last_step // 120
-    reference = straight_run_states(project, [result.last_step, 130])
+    reference = straight_run_states(solver_class, project, [result.last_step, 130])
     small_simulation.seek(130)
     assert small_simulation.solver.get_state().is_identical_to(reference[130])
     small_simulation.seek(result.last_step)
@@ -212,11 +215,9 @@ def test_a_new_precompute_reuses_the_solver(small_simulation):
     assert small_simulation.result.last_step == 60
 
 
-@pytest.mark.parametrize("method", ["_allocate", "load_sources", "get_state"])
-def test_after_a_failed_precompute_the_next_one_works(taichi_gpu, monkeypatch, method):
-    """The solver may have lost its fields (``_allocate`` runs after the old ones are freed), so
-    the Simulation starts again with a new one."""
-    simulation = Simulation(total_memory=16 * GIB)
+def check_a_failed_precompute(solver_class: type[Solver], monkeypatch, method: str) -> None:
+    """A Precompute on a new grid during which a method of the solver fails, then the next one."""
+    simulation = Simulation(solver_factory=solver_class, total_memory=16 * GIB)
     try:
         simulation.precompute(small_project(duration_steps=50))
         project = small_project()
@@ -224,10 +225,12 @@ def test_after_a_failed_precompute_the_next_one_works(taichi_gpu, monkeypatch, m
         project = replace(project, scene=larger)
         with monkeypatch.context() as patch:
 
-            def fail(*arguments):
+            def fail(solver, *arguments):
+                if method == "load_medium":  # the old fields are freed before the new ones fail
+                    solver.close()
                 raise RuntimeError("no GPU memory left")
 
-            patch.setattr(TaichiSolver, method, fail)
+            patch.setattr(solver_class, method, fail)
             with pytest.raises(RuntimeError, match="no GPU memory left"):
                 simulation.precompute(project)
         assert simulation.result is None and simulation.gpu_memory == 0
@@ -235,15 +238,21 @@ def test_after_a_failed_precompute_the_next_one_works(taichi_gpu, monkeypatch, m
             simulation.seek(0)
         assert simulation.precompute(project).completed
         simulation.seek(130)
-        reference = straight_run_states(project, [130])
+        reference = straight_run_states(solver_class, project, [130])
         assert simulation.solver.get_state().is_identical_to(reference[130])
     finally:
         simulation.close()
 
 
-def test_seeking_needs_a_precompute(taichi_gpu):
+@pytest.mark.parametrize("method", ["load_medium", "load_sources", "get_state"])
+def test_after_a_failed_precompute_the_next_one_works(solver_class, monkeypatch, method):
+    """The solver may have lost its fields, so the Simulation starts again with a new one."""
+    check_a_failed_precompute(solver_class, monkeypatch, method)
+
+
+def test_seeking_needs_a_precompute(solver_class):
     with pytest.raises(RuntimeError):
-        Simulation(total_memory=16 * GIB).seek(0)
+        Simulation(solver_factory=solver_class, total_memory=16 * GIB).seek(0)
 
 
 # ============================================

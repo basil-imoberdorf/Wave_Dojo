@@ -16,7 +16,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Self
+from typing import TYPE_CHECKING, Self
 
 import numpy as np
 
@@ -35,6 +35,9 @@ from wave_dojo.solver.scheme import (
     intensity_time_constant,
     stable_time_step,
 )
+
+if TYPE_CHECKING:  # ``sources`` imports this module
+    from wave_dojo.solver.sources import GridSource
 
 
 class Quantity(StrEnum):
@@ -268,9 +271,13 @@ class SolverState:
 class Solver(ABC):
     """A wave solver for SPEC §3.3 on one grid. Implementations: ``TaichiSolver``.
 
-    A solver holds one Medium and one state. It knows nothing of Scenes, Optical Elements or Qt.
-    All calls must come from one thread (SPEC §4). Call ``close`` to free its memory, or use it
-    as a context manager.
+    A solver is made from a Medium, ``SomeSolver(medium)``, and is then at rest at step 0. It holds
+    one Medium and one state. It knows nothing of Scenes, Optical Elements or Qt. All calls must
+    come from one thread (SPEC §4). Call ``close`` to free its memory, or use it as a context
+    manager.
+
+    Every implementation has to pass the tests that use the fixture ``solver_class``
+    (``tests/conftest.py``).
     """
 
     @property
@@ -309,6 +316,11 @@ class Solver(ABC):
         without a wavelength of their own emit the vacuum Design Wavelength [m]. The state is kept.
         ``load_medium`` removes all Sources, because their normalization depends on the Medium:
         load them again afterwards."""
+
+    @property
+    @abstractmethod
+    def sources(self) -> "tuple[GridSource, ...]":
+        """The loaded Sources as rasterized onto the grid, in the order they were given."""
 
     @abstractmethod
     def reset(self) -> None:
@@ -388,7 +400,8 @@ class Solver(ABC):
 
     @abstractmethod
     def close(self) -> None:
-        """Free the solver's memory. The solver can't be used afterwards."""
+        """Free the solver's memory. The solver can't be used afterwards, except that closing it
+        again does nothing."""
 
     def __enter__(self) -> Self:
         return self

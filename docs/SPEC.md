@@ -179,7 +179,7 @@ app services                        Precompute, playback clock, estimates, docum
 - **CPU hot paths use Numba** where a profile shows they need it, and keep a NumPy reference implementation for tests. Taichi stays the only GPU runtime ([ADR 0004](adr/0004-numba-for-cpu-hot-paths.md)).
 - **The solver interface** ([ADR 0001](adr/0001-pyside6-pyqtgraph-gui-with-headless-taichi-solver.md)) takes rasterized fields plus Source descriptions and provides:
   - allocate and load the medium
-  - load the Sources (model Source descriptions plus the Design Wavelength, for those without their own), rasterized and normalized by the solver package
+  - load the Sources (model Source descriptions plus the Design Wavelength, for those without their own), rasterized and normalized by the solver package, and list them in that form
   - set and get state (Checkpoint). Setting a state with u ≠ 0 in a reflective cell is an error.
   - step n times
   - `render(view rectangle, output size, field or intensity, colormap, range)`, returning an RGBA uint8 image the size of the screen view. The view rectangle is in Scene coordinates and the colormap is a lookup table, so the solver knows nothing of Qt. Image rows run upward like the Scene's y axis (row 0 at the bottom). Pixels outside the visible Scene are transparent, which keeps the Sponge Layer hidden. Each pixel averages s × s bilinear samples, with s = cells per pixel rounded up and at most 4, so a zoomed-out view averages unresolved fringes instead of aliasing them. Values are scaled linearly from the range and clamped. For the auto scale (§6) the range may instead be automatic: the largest |u| or I among the image's own pixels, divided by a given number, with a fixed range to fall back on where they are all 0. The range used is returned with the image. Only the display uses it, so it doesn't touch the determinism of the time step.
@@ -438,6 +438,8 @@ These automated tests must pass before M1 is complete. Scenes are built in code,
 | V4 | Sponge Layer | Reflected amplitude of a Pulse < 2% at normal incidence and < 5% at 45° |
 | V5 | Energy | Closed reflective box with reflective elements, some one cell thick, no damping: the scheme's discrete energy (with L as the kernel applies it, §3.3) drifts < 10⁻³ (relative) over 10,000 steps |
 | V6 | Determinism | Two runs from the same Checkpoint are bit-for-bit identical after 1,000 steps |
+
+**Against the float64 reference** (WP3.1, `tests/test_solver_reference.py`). A whole Scene with every kind of Material, Edge, Source shape and time signal runs for 500 steps on a solver and with a plain NumPy version of the same scheme in float64. Field and Intensity stay within 5·10⁻⁵ of their largest value. The `TaichiSolver` stays within 8·10⁻⁶ on all six grid shapes. V1–V6 check the physics, this one the arithmetic: every solver has to pass both.
 
 ## 8. Performance targets (RTX 2070 SUPER, 8 GB VRAM, 16 GB RAM)
 

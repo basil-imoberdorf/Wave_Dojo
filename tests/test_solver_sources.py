@@ -1,4 +1,4 @@
-"""Sources in the TaichiSolver (WP1.6): the injection kernel against the float64 reference,
+"""Sources in a solver (WP1.6): the injection kernel against the float64 reference,
 determinism with Sources, and the acceptance criteria for amplitudes and focus (SPEC §3.5).
 
 Amplitudes are measured by a least-squares fit of a cos ωt + b sin ωt + c to two Periods of a
@@ -26,14 +26,13 @@ from wave_dojo.model import (
     WavePacket,
 )
 from wave_dojo.raster import rasterize
-from wave_dojo.solver import Medium, SolverState, reference_step
+from wave_dojo.solver import Medium, Solver, SolverState, reference_step
 from wave_dojo.solver.sources import (
     POINT_SOURCE_HANKEL,
     hankel_zero_magnitude,
     signal_value,
     source_increment,
 )
-from wave_dojo.solver.taichi_solver import TaichiSolver
 
 WAVELENGTH = 1e-6  # [m]
 REFLECTIVE_EDGES = Edges.uniform(EdgeKind.REFLECTIVE)
@@ -54,13 +53,13 @@ def scene_with(sources, width, height, cell_size, edges=REFLECTIVE_EDGES) -> Sce
     )
 
 
-def loaded_solver(scene: Scene) -> TaichiSolver:
-    solver = TaichiSolver(Medium.from_rasterized(rasterize(scene), WAVELENGTH))
+def loaded_solver(solver_class: type[Solver], scene: Scene) -> Solver:
+    solver = solver_class(Medium.from_rasterized(rasterize(scene), WAVELENGTH))
     solver.load_sources(scene.sources, WAVELENGTH)
     return solver
 
 
-def cell_values(solver: TaichiSolver, cells) -> np.ndarray:
+def cell_values(solver: Solver, cells) -> np.ndarray:
     """u [u] at the centres of the given cells (ix, iy), where ``sample_line`` is exact. Much
     cheaper than copying the whole state."""
     medium = solver.medium
@@ -74,7 +73,7 @@ def cell_values(solver: TaichiSolver, cells) -> np.ndarray:
     return values
 
 
-def steady_amplitude(solver: TaichiSolver, cells, settle_periods: float, read=None) -> np.ndarray:
+def steady_amplitude(solver: Solver, cells, settle_periods: float, read=None) -> np.ndarray:
     """Amplitude [u] of the Continuous Wave at the given cells: run settle_periods from the
     start, then fit two Periods of samples. ``read(solver)`` may replace ``cell_values`` with a
     faster way of reading the same cells."""
@@ -94,7 +93,7 @@ def steady_amplitude(solver: TaichiSolver, cells, settle_periods: float, read=No
     return np.hypot(coefficients[0], coefficients[1])
 
 
-def cell_of(solver: TaichiSolver, point) -> tuple[int, int]:
+def cell_of(solver: Solver, point) -> tuple[int, int]:
     medium = solver.medium
     return (
         math.floor((point[0] - medium.origin[0]) / medium.cell_size),
@@ -157,8 +156,8 @@ def one_sided(request) -> bool:
 
 
 @pytest.fixture(scope="module")
-def mixed_solver(taichi_gpu, one_sided):
-    with loaded_solver(mixed_scene(one_sided)) as solver:
+def mixed_solver(solver_class, one_sided):
+    with loaded_solver(solver_class, mixed_scene(one_sided)) as solver:
         yield solver
 
 
@@ -213,7 +212,7 @@ def test_sources_never_touch_reflective_cells(mixed_solver):
 
 
 def test_split_runs_and_checkpoints_with_sources_give_the_same_bits(
-    taichi_gpu, mixed_solver, one_sided
+    solver_class, mixed_solver, one_sided
 ):
     """V6 with Sources: injection depends only on the step number, so a run split at an odd
     step, resumed from a Checkpoint, or repeated on a fresh solver gives the same bits."""
@@ -230,7 +229,7 @@ def test_split_runs_and_checkpoints_with_sources_give_the_same_bits(
     solver.set_state(checkpoint)
     solver.step(323)
     resumed = solver.get_state()
-    with loaded_solver(scene) as fresh_solver:
+    with loaded_solver(solver_class, scene) as fresh_solver:
         fresh_solver.set_state(checkpoint)
         fresh_solver.step(323)
         fresh = fresh_solver.get_state()
@@ -240,9 +239,9 @@ def test_split_runs_and_checkpoints_with_sources_give_the_same_bits(
     assert straight.is_identical_to(fresh)
 
 
-def test_load_medium_removes_sources_and_load_sources_keeps_the_state(taichi_gpu):
+def test_load_medium_removes_sources_and_load_sources_keeps_the_state(solver_class):
     scene = mixed_scene()
-    with loaded_solver(scene) as solver:
+    with loaded_solver(solver_class, scene) as solver:
         solver.step(50)
         state = solver.get_state()
         solver.load_sources(scene.sources[:1], WAVELENGTH)
@@ -258,7 +257,7 @@ def test_load_medium_removes_sources_and_load_sources_keeps_the_state(taichi_gpu
         assert not np.any(solver.get_state().field)
 
 
-def test_more_sources_than_the_initial_capacity(taichi_gpu):
+def test_more_sources_than_the_initial_capacity(solver_class):
     """Nine Point Sources outgrow the initial capacity of eight; the buffer grows."""
     cell_size = WAVELENGTH / 10  # [m]
     sources = [
@@ -271,7 +270,7 @@ def test_more_sources_than_the_initial_capacity(taichi_gpu):
         for index in range(9)
     ]
     scene = scene_with(sources, 32 * cell_size, 32 * cell_size, cell_size)
-    with loaded_solver(scene) as solver:
+    with loaded_solver(solver_class, scene) as solver:
         solver.step(40)
         field = solver.get_state().field
         medium = solver.medium
@@ -299,7 +298,7 @@ def test_more_sources_than_the_initial_capacity(taichi_gpu):
 @pytest.mark.parametrize("cells_per_wavelength", [6, 10, 20])
 @pytest.mark.parametrize("offset_cells", [0.0, 0.25, 0.5])
 def test_line_source_emits_a_plane_wave_of_amplitude_a(
-    taichi_gpu, cells_per_wavelength, offset_cells
+    solver_class, cells_per_wavelength, offset_cells
 ):
     """An infinite Line Source (full height of a periodic axis) emits plane waves of amplitude A
     in both directions, within 2%, wherever it sits relative to the cell centres."""
@@ -314,7 +313,9 @@ def test_line_source_emits_a_plane_wave_of_amplitude_a(
         time_signal=continuous_wave(),
     )
     edges = Edges(periodic_y=True, left=EdgeKind.REFLECTIVE, right=EdgeKind.REFLECTIVE)
-    with loaded_solver(scene_with([source], width, height, cell_size, edges)) as solver:
+    with loaded_solver(
+        solver_class, scene_with([source], width, height, cell_size, edges)
+    ) as solver:
         cells = [
             cell_of(solver, (source_x + distance, height * fraction))
             for distance in (-3 * WAVELENGTH, 3 * WAVELENGTH, 6 * WAVELENGTH)
@@ -326,7 +327,7 @@ def test_line_source_emits_a_plane_wave_of_amplitude_a(
 
 
 @pytest.mark.parametrize("angle_degrees", [0.0, 30.0, 45.0, 117.0])
-def test_rotated_line_source_emits_amplitude_a_in_its_centre_region(taichi_gpu, angle_degrees):
+def test_rotated_line_source_emits_amplitude_a_in_its_centre_region(solver_class, angle_degrees):
     """A long finite Line Source at any rotation: plane wave of amplitude A within 2% near its
     centre, 3 wavelengths in front of it, 10 cells per wavelength (the default)."""
     cell_size = WAVELENGTH / 10  # [m]
@@ -342,7 +343,7 @@ def test_rotated_line_source_emits_amplitude_a_in_its_centre_region(taichi_gpu, 
         shape=LineSource(length=36 * WAVELENGTH),
         time_signal=continuous_wave(),
     )
-    with loaded_solver(scene_with([source], size, size, cell_size)) as solver:
+    with loaded_solver(solver_class, scene_with([source], size, size, cell_size)) as solver:
         cells = [
             cell_of(solver, pose.to_scene(3 * WAVELENGTH, along))
             for along in np.linspace(-4 * WAVELENGTH, 4 * WAVELENGTH, 9)
@@ -353,7 +354,7 @@ def test_rotated_line_source_emits_amplitude_a_in_its_centre_region(taichi_gpu, 
 
 
 @pytest.mark.parametrize("cells_per_wavelength", [6, 10, 20])
-def test_point_source_gives_amplitude_a_at_one_wavelength(taichi_gpu, cells_per_wavelength):
+def test_point_source_gives_amplitude_a_at_one_wavelength(solver_class, cells_per_wavelength):
     """Amplitude A at r = λ within 5% (SPEC §3.5), and the 2D Green's function's |H₀(kr)| decay
     further out, read at cells whose exact distance is used."""
     cell_size = WAVELENGTH / cells_per_wavelength  # [m]
@@ -364,7 +365,7 @@ def test_point_source_gives_amplitude_a_at_one_wavelength(taichi_gpu, cells_per_
         shape=PointSource(),
         time_signal=continuous_wave(),
     )
-    with loaded_solver(scene_with([source], size, size, cell_size)) as solver:
+    with loaded_solver(solver_class, scene_with([source], size, size, cell_size)) as solver:
         centre_x = int(solver.sources[0].cell_x[0])
         centre_y = int(solver.sources[0].cell_y[0])
         cells = []
@@ -402,7 +403,7 @@ def test_point_source_gives_amplitude_a_at_one_wavelength(taichi_gpu, cells_per_
 )
 @pytest.mark.parametrize("is_one_sided", [False, True], ids=["two-sided", "one-sided"])
 def test_line_source_emits_the_time_signal_itself(
-    taichi_gpu, signal, cells_per_wavelength, travel_wavelengths, is_one_sided
+    solver_class, signal, cells_per_wavelength, travel_wavelengths, is_one_sided
 ):
     """The source term is ds/dt, so a Line Source's wave is A s(t − x/c): the signal arrives
     with its own shape (within 2% of A) and leaves no static offset behind. The walls are far
@@ -418,7 +419,9 @@ def test_line_source_emits_the_time_signal_itself(
         shape=LineSource(length=height, one_sided=is_one_sided),
         time_signal=signal,
     )
-    with loaded_solver(scene_with([source], width, height, cell_size, edges)) as solver:
+    with loaded_solver(
+        solver_class, scene_with([source], width, height, cell_size, edges)
+    ) as solver:
         grid_source_ = solver.sources[0]
         probe = cell_of(solver, (source_x + travel_wavelengths * WAVELENGTH, height / 2))
         _, last_active = grid_source_.active_steps()
@@ -454,7 +457,7 @@ EXACT_PEAK_WAVELENGTHS = {20.0: 19.64, 30.0: 29.02}
 
 @pytest.mark.parametrize("focus_wavelengths", [20.0, 30.0])
 def test_focused_gaussian_beam_peaks_within_10_percent_of_the_focus_distance(
-    taichi_gpu, focus_wavelengths
+    solver_class, focus_wavelengths
 ):
     """w₀ = 8λ and 6 cells per wavelength (the resolution warning threshold, the worst case).
 
@@ -479,7 +482,9 @@ def test_focused_gaussian_beam_peaks_within_10_percent_of_the_focus_distance(
         time_signal=continuous_wave(),
     )
     edges = Edges.uniform(EdgeKind.ABSORBING)
-    with loaded_solver(scene_with([source], width, height, cell_size, edges)) as solver:
+    with loaded_solver(
+        solver_class, scene_with([source], width, height, cell_size, edges)
+    ) as solver:
         # one row of cells along the axis, read in one call (exact at the centres)
         medium = solver.medium
         first_x, row = cell_of(solver, (source_x + 2 * WAVELENGTH, height / 2))
@@ -520,7 +525,7 @@ def test_focused_gaussian_beam_peaks_within_10_percent_of_the_focus_distance(
 # measured 2026-12-21: largest step difference 3.17% at 6, 1.63% at 10 cells per wavelength
 @pytest.mark.parametrize(("cells_per_wavelength", "step_limit"), [(6, 0.04), (10, 0.02)])
 def test_intensity_every_second_step_matches_the_every_step_moving_average(
-    taichi_gpu, cells_per_wavelength, step_limit
+    solver_class, cells_per_wavelength, step_limit
 ):
     """A steady Continuous Wave plane wave: the solver's Intensity, updated every second step
     with twice the weight (SPEC §3.6), against the every-step moving average I ← I + (Δt/τ_I)
@@ -543,7 +548,9 @@ def test_intensity_every_second_step_matches_the_every_step_moving_average(
         time_signal=continuous_wave(),
     )
     edges = Edges(periodic_y=True, left=EdgeKind.ABSORBING, right=EdgeKind.ABSORBING)
-    with loaded_solver(scene_with([source], width, height, cell_size, edges)) as solver:
+    with loaded_solver(
+        solver_class, scene_with([source], width, height, cell_size, edges)
+    ) as solver:
         cells_x = np.array(
             [
                 cell_of(solver, (source_x + distance * WAVELENGTH, 0.3 * height))[0]

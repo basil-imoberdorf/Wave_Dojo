@@ -86,11 +86,10 @@ def worker() -> None:
     def straight_state(simulation, step_number):
         from wave_dojo.raster import rasterize
         from wave_dojo.solver import Medium
-        from wave_dojo.solver.taichi_solver import TaichiSolver
 
         scene = project.scene
         medium = Medium.from_rasterized(rasterize(scene), scene.design_wavelength)
-        with TaichiSolver(medium) as solver:
+        with type(simulation.solver)(medium) as solver:
             solver.load_sources(scene.sources, scene.design_wavelength)
             solver.step(step_number)
             return solver.get_state()

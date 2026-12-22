@@ -30,11 +30,11 @@ from wave_dojo.raster import rasterize
 from wave_dojo.solver import (
     COURANT_SQUARED,
     Medium,
+    Solver,
     SolverState,
     discrete_angular_frequency,
     discrete_energy,
 )
-from wave_dojo.solver.taichi_solver import TaichiSolver
 
 CELL_SIZE = 100e-9  # [m]
 DESIGN_WAVELENGTH = 1e-6  # [m] 10 cells per vacuum wavelength
@@ -107,7 +107,7 @@ def gaussian_state(medium: Medium, centre_cells, width_cells, shift_cells=0.0) -
     ],
 )
 def test_v1_plane_wave_travels_at_the_discrete_phase_velocity(
-    taichi_gpu, cells_x, cells_y, modes_x, modes_y, refractive_index
+    solver_class, cells_x, cells_y, modes_x, modes_y, refractive_index
 ):
     """A plane wave on a periodic grid, started with the *continuous* speed c₀/n, must travel at
     the scheme's own discrete phase velocity within 0.1% (SPEC §7 V1). 10 cells per vacuum
@@ -139,7 +139,7 @@ def test_v1_plane_wave_travels_at_the_discrete_phase_velocity(
     sample_count = 400  # about 50 Periods in vacuum
     sample_steps = np.arange(sample_count) * steps_per_sample
     measured_phase = np.empty(sample_count)  # [rad]
-    with TaichiSolver(medium) as solver:
+    with solver_class(medium) as solver:
         solver.set_state(state)
         for sample in range(sample_count):
             if sample:
@@ -202,7 +202,7 @@ def beam_wavevector_angle(amplitude, columns, rows, cell_size) -> float:
     return math.atan2(wavenumber_y, wavenumber_x)
 
 
-def test_v2_gaussian_beam_refracts_at_snells_angle(taichi_gpu):
+def test_v2_gaussian_beam_refracts_at_snells_angle(solver_class):
     """A collimated Gaussian Beam at 30° onto a flat n = 1.5 half-space refracts at
     asin(sin 30° / 1.5) = 19.47° within 1° (SPEC §7 V2).
 
@@ -251,7 +251,7 @@ def test_v2_gaussian_beam_refracts_at_snells_angle(taichi_gpu):
     medium = Medium.from_rasterized(rasterize(scene), wavelength)
     centres_x = medium.origin[0] + (np.arange(medium.shape[0]) + 0.5) * cell_size  # [m]
     centres_y = medium.origin[1] + (np.arange(medium.shape[1]) + 0.5) * cell_size  # [m]
-    with TaichiSolver(medium) as solver:
+    with solver_class(medium) as solver:
         solver.load_sources(scene.sources, wavelength)
         phase_per_step = solver.sources[0].phase_per_step  # [rad]
         steps_per_period = 2 * math.pi / phase_per_step  # [-]
@@ -317,7 +317,7 @@ def thick_lens_focus(
 
 
 def test_v3_plano_convex_lens_focuses_within_10_percent_of_the_thick_lens_focal_length(
-    taichi_gpu,
+    solver_class,
 ):
     """A plane wave through a plano-convex Lens, n = 1.5, curved side first: the intensity peak
     on the axis lies within 10% of f from the thick-lens focus (SPEC §7 V3).
@@ -377,7 +377,7 @@ def test_v3_plano_convex_lens_focuses_within_10_percent_of_the_thick_lens_focal_
         sources=[plane_wave],
     )
     medium = Medium.from_rasterized(rasterize(scene), wavelength)
-    with TaichiSolver(medium) as solver:
+    with solver_class(medium) as solver:
         solver.load_sources(scene.sources, wavelength)
         # the row of cells along the axis, from 2 λ behind the Lens to 3 λ before the Edge,
         # read in one sample_line call through the cell centres (exact there)
@@ -430,6 +430,7 @@ V4_EXTENSION_WAVELENGTHS = 24.0  # [-] the reference Scene is this much wider
 
 
 def pulse_reflection(
+    solver_class: type[Solver],
     angle: float,
     cells_per_wavelength: float,
     waist_wavelengths: float = 4.0,
@@ -462,7 +463,7 @@ def pulse_reflection(
     )
     absorbing = Edges.uniform(EdgeKind.ABSORBING)
 
-    def solver_for(width: float) -> TaichiSolver:
+    def solver_for(width: float) -> Solver:
         scene = Scene(
             width=width,
             height=size,
@@ -472,7 +473,7 @@ def pulse_reflection(
             sources=(source,),
         )
         rasterized = rasterize(scene, sponge_damping_max)
-        solver = TaichiSolver(Medium.from_rasterized(rasterized, DESIGN_WAVELENGTH))
+        solver = solver_class(Medium.from_rasterized(rasterized, DESIGN_WAVELENGTH))
         solver.load_sources(scene.sources, DESIGN_WAVELENGTH)
         return solver
 
@@ -514,14 +515,14 @@ def pulse_reflection(
     ("angle_degrees", "limit"),
     [pytest.param(0.0, 0.02, id="normal incidence"), pytest.param(45.0, 0.05, id="45 degrees")],
 )
-def test_v4_sponge_layer_reflects_less_than_the_limit(taichi_gpu, angle_degrees, limit):
+def test_v4_sponge_layer_reflects_less_than_the_limit(solver_class, angle_degrees, limit):
     """SPEC §7 V4 with the default σ_max = ω, at 6 cells per wavelength (the resolution warning
     threshold, SPEC §3.3). The exact discrete reflection coefficient at the Design Wavelength
     (frequency domain, ``studies/sponge_layer_reflection.py``) is 7.9e-4 at 0° and 8.8e-4 at
     45° there (5.3e-4 and 8.2e-4 at 10 cells per wavelength). The beam spreads by a few degrees
     around its axis.
     """
-    reflection = pulse_reflection(math.radians(angle_degrees), cells_per_wavelength=6)
+    reflection = pulse_reflection(solver_class, math.radians(angle_degrees), cells_per_wavelength=6)
     print(f"V4 at {angle_degrees:.0f}°: reflected amplitude {reflection:.2e} of the incident")
     assert reflection < limit
     assert reflection < 2e-3  # regression guard: the layer works far better than V4 requires
@@ -532,7 +533,7 @@ def test_v4_sponge_layer_reflects_less_than_the_limit(taichi_gpu, angle_degrees,
 # ============================================
 
 
-def test_v5_discrete_energy_drifts_less_than_1e_3_over_10000_steps(taichi_gpu):
+def test_v5_discrete_energy_drifts_less_than_1e_3_over_10000_steps(solver_class):
     """Closed reflective box with a Lens, a mirror, a glass block, a reflective circle and two
     reflective plates one cell thick (along y, and at 45° as a staircase), where the stencil
     leaves out ±2 neighbours (SPEC §3.3), no damping: the scheme's discrete energy stays within
@@ -568,7 +569,7 @@ def test_v5_discrete_energy_drifts_less_than_1e_3_over_10000_steps(taichi_gpu):
     step_coefficient = medium.step_coefficient()
 
     energies = []
-    with TaichiSolver(medium) as solver:
+    with solver_class(medium) as solver:
         solver.set_state(state)
         for _ in range(10):
             solver.step(1000)
@@ -607,11 +608,11 @@ def damped_medium() -> Medium:
     return medium
 
 
-def test_v6_two_runs_from_the_same_checkpoint_are_bit_identical(taichi_gpu, damped_medium):
+def test_v6_two_runs_from_the_same_checkpoint_are_bit_identical(solver_class, damped_medium):
     checkpoint = gaussian_state(
         damped_medium, centre_cells=(70, 80), width_cells=3.0, shift_cells=0.5
     )
-    with TaichiSolver(damped_medium) as solver:
+    with solver_class(damped_medium) as solver:
         solver.set_state(checkpoint)
         solver.step(1000)
         first = solver.get_state()
@@ -623,13 +624,13 @@ def test_v6_two_runs_from_the_same_checkpoint_are_bit_identical(taichi_gpu, damp
     assert first.is_identical_to(second)
 
 
-def test_v6_split_runs_and_a_fresh_solver_give_the_same_bits(taichi_gpu, damped_medium):
+def test_v6_split_runs_and_a_fresh_solver_give_the_same_bits(solver_class, damped_medium):
     """Stopping at an odd step, or taking a Checkpoint there, changes nothing (needed by WP1.8's
     seek). A new solver instance gives the same result too."""
     checkpoint = gaussian_state(
         damped_medium, centre_cells=(70, 80), width_cells=3.0, shift_cells=0.5
     )
-    with TaichiSolver(damped_medium) as solver:
+    with solver_class(damped_medium) as solver:
         solver.set_state(checkpoint)
         solver.step(1000)
         straight = solver.get_state()
@@ -645,7 +646,7 @@ def test_v6_split_runs_and_a_fresh_solver_give_the_same_bits(taichi_gpu, damped_
         solver.set_state(intermediate)
         solver.step(623)
         resumed = solver.get_state()
-    with TaichiSolver(damped_medium) as fresh_solver:
+    with solver_class(damped_medium) as fresh_solver:
         fresh_solver.set_state(checkpoint)
         fresh_solver.step(1000)
         fresh = fresh_solver.get_state()

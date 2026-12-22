@@ -593,7 +593,6 @@ def run_edits(user_folder: Path) -> dict:
     from wave_dojo.app.precompute_controller import PrecomputePhase
     from wave_dojo.model.sources import period
     from wave_dojo.solver import stable_time_step
-    from wave_dojo.solver.taichi_solver import TaichiSolver
 
     calibration_path = user_folder / "calibration.json"
     if default_calibration_path().exists():
@@ -606,6 +605,7 @@ def run_edits(user_folder: Path) -> dict:
         window.start()
         desk.wait_until(desk.shows_the_present_scene)
         report["plays_after_open"] = player.playing
+        solver_class = desk.worker.submit(lambda simulation: type(simulation.solver)).result(30)
 
         # ---- edits that keep the grid shape: how long until the new Frame ----
         times, stalls = [], []
@@ -705,13 +705,14 @@ def run_edits(user_folder: Path) -> dict:
         report["button_started"] = len(desk.started) - count
 
         # ---- a failure on the worker, in the middle of changing the grid ----
-        allocate = TaichiSolver._allocate
+        load_medium = solver_class.load_medium
 
-        def fail(self, shape):
-            TaichiSolver._allocate = allocate
+        def fail(self, medium):
+            solver_class.load_medium = load_medium
+            self.close()  # the old fields are freed before the new ones fail
             raise RuntimeError("no GPU memory left")
 
-        TaichiSolver._allocate = fail
+        solver_class.load_medium = fail
         desk.set_resolution(11)
         desk.wait_until(lambda: controller.phase is PrecomputePhase.FAILED)
         report["failure"] = window.status_label.text()

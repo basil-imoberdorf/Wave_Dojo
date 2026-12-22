@@ -170,7 +170,7 @@ def test_display_settings_survive_saving_and_loading(tmp_path, linked):
 
 
 @pytest.fixture(scope="module")
-def plane_wave(taichi_gpu):
+def plane_wave(solver_class):
     """A steady plane wave of amplitude A/10 beside a Source of amplitude A that never starts:
     (Simulation, Project)."""
     wavelength = 500e-9  # [m]
@@ -199,7 +199,7 @@ def plane_wave(taichi_gpu):
         simulation=SimulationSettings(duration=duration),
         display=DisplaySettings(gain=10.0),
     )
-    simulation = Simulation(total_memory=4 * 2**30)
+    simulation = Simulation(solver_factory=solver_class, total_memory=4 * 2**30)
     assert simulation.precompute(project).completed
     yield simulation, project
     simulation.close()

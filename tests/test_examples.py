@@ -63,11 +63,11 @@ def test_example_file_matches_its_generator(name):
 
 
 @pytest.fixture(scope="module")
-def simulation(taichi_gpu):
+def simulation(solver_class):
     """One Simulation for all examples: all but the 2048² Lens share the grid shape, so the
     fields and kernels are reused. A fixed system RAM (budget 1 GiB) keeps the Checkpoint plan the
     same on every machine."""
-    shared = Simulation(total_memory=4 * 2**30)
+    shared = Simulation(solver_factory=solver_class, total_memory=4 * 2**30)
     yield shared
     shared.close()
 

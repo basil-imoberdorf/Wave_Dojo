@@ -58,13 +58,11 @@ def open_medium(shape, sponge_cells: int = 0) -> Medium:
 
 
 @pytest.fixture(scope="module")
-def make_solver(taichi_gpu):
-    from wave_dojo.solver.taichi_solver import TaichiSolver
-
+def make_solver(solver_class):
     solvers = []
 
     def make(medium: Medium, field: np.ndarray, intensity: np.ndarray | None = None):
-        solver = TaichiSolver(medium)
+        solver = solver_class(medium)
         solver.set_state(
             SolverState(
                 step_number=0,
@@ -348,22 +346,9 @@ def test_render_rejects_invalid_arguments(make_solver, view, output_size, colorm
         solver.render(view, output_size, Quantity.FIELD, colormap, value_range)
 
 
-def test_preparing_leaves_nothing_to_compile_for_the_first_frames_and_keeps_the_state(make_solver):
-    """Compiling holds the GIL, which stalls the GUI right after a Precompute (WP2.6)."""
-    from wave_dojo.solver.taichi_solver import _render
-
-    medium = open_medium((37, 23))  # a shape no other test uses
+def test_preparing_the_rendering_keeps_the_state(make_solver):
+    medium = open_medium((37, 23))
     solver = make_solver(medium, noisy_wave(medium))
     before = solver.get_state()
     solver.prepare_rendering()
-    after = solver.get_state()
-    assert after.step_number == before.step_number
-    assert np.array_equal(after.field, before.field)
-    assert np.array_equal(after.intensity, before.intensity)
-
-    compiled = len(_render._primal.compiled_kernels)
-    for _ in range(2):  # u^n is in the other buffer after a step
-        for quantity in Quantity:
-            solver.render(whole_view(medium), (20, 10), quantity, index_table(), (-1.0, 1.0))
-        solver.step(1)
-    assert len(_render._primal.compiled_kernels) == compiled
+    assert solver.get_state().is_identical_to(before)

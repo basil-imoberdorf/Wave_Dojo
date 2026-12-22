@@ -12,11 +12,10 @@ import time
 
 import numpy as np
 import pytest
-import taichi as ti
+from solver_checks import RANDOM_VALUES
 
 from wave_dojo.model import ContinuousWave, GaussianBeam, PointSource, Pose, Source
 from wave_dojo.solver import Medium, SolverState
-from wave_dojo.solver.taichi_solver import TaichiSolver
 
 TIMED_STEPS = 500  # [-] per run
 RUNS = 3  # [-] the median is compared, as WP1.1 recommends
@@ -56,11 +55,12 @@ def always_active_sources(grid_cells: int) -> list[Source]:
 )
 @pytest.mark.parametrize("grid_cells", [2048, 4096])
 def test_full_medium_reaches_12_g_cell_updates_per_second(
-    taichi_gpu, grid_cells, with_sources, absorbing
+    solver_class, grid_cells, with_sources, absorbing
 ):
     shape = (grid_cells, grid_cells)
     generator = np.random.default_rng(0)
-    coefficient = generator.uniform(0.3, 1.0, shape)  # [-] every cell reads its own 1/n²
+    # [-] neighbours differ, so every cell has to read its own 1/n²
+    coefficient = generator.choice(np.linspace(0.3, 1.0, RANDOM_VALUES), shape)
     coefficient[[0, -1], :] = 0.0  # reflective outer rows, as the rasterizer makes them
     coefficient[:, [0, -1]] = 0.0
     coefficient[1200, 200:1800] = 0.0  # a reflective plate one cell thick (the stencil's rule)
@@ -74,7 +74,7 @@ def test_full_medium_reaches_12_g_cell_updates_per_second(
         cell_size=CELL_SIZE,
         intensity_time_constant=6.7e-15,
     )
-    with TaichiSolver(medium) as solver:
+    with solver_class(medium) as solver:
         state = SolverState.zeros(shape)
         field = state.field.copy()
         field[1000:1048, 1000:1048] = 1.0
@@ -86,12 +86,12 @@ def test_full_medium_reaches_12_g_cell_updates_per_second(
         if with_sources:
             solver.load_sources(always_active_sources(grid_cells), DESIGN_WAVELENGTH)
         solver.step(300)  # compile both ping-pong instances and let the GPU clocks ramp up
-        ti.sync()
+        solver.synchronize()
         rates = []
         for _ in range(RUNS):
             start = time.perf_counter()  # [s]
             solver.step(TIMED_STEPS)
-            ti.sync()
+            solver.synchronize()
             rates.append(grid_cells**2 * TIMED_STEPS / (time.perf_counter() - start))  # [1/s]
     median_rate = statistics.median(rates)  # [1/s]
     label = ("with Sources" if with_sources else "no Sources") + (
