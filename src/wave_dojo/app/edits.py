@@ -309,12 +309,10 @@ def _node_with_a_pose(project: Project, path: NodePath) -> ListedNode:
     return node_at(project, path)
 
 
-def place_node(project: Project, path: NodePath, pose: Pose, verb: str = "Move") -> Edit:
+def place_node(project: Project, path: NodePath, pose: Pose) -> Edit:
     """Give a node another Pose. An Optical Axis takes everything on it along."""
     node = _node_with_a_pose(project, path)
-    return replace_node(
-        project, path, replace(node, pose=pose), label=f"{verb} {display_name(node)}"
-    )
+    return replace_node(project, path, replace(node, pose=pose), label=f"Move {display_name(node)}")
 
 
 def shift_node(project: Project, path: NodePath, steps_x: int, steps_y: int) -> Edit:

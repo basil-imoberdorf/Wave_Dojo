@@ -154,8 +154,15 @@ The horizontal line through the middle of the Scene, which attracts dragged and 
 _Avoid_: Optical Axis (that is something else), midline, snap line
 
 **Handle**:
-The round grip beside the selected node that rotates it when dragged.
+A small mark on or beside the selected node that changes one thing about it when dragged. Every Handle is either the rotation handle or a shape handle.
 _Avoid_: Knob, anchor, control point
+
+**Rotation handle**:
+The Handle that rotates the node: an arrow bent into a circle, beside the node.
+
+**Shape handle**:
+A Handle that changes one size of the node and leaves its Pose alone: a square for a length or a Polygon's vertex, a round one for a surface radius.
+_Avoid_: Resize handle, grip
 
 **Recovery copy**:
 A copy of the open Project, written after every Edit and offered at the next start after a crash.

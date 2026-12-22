@@ -39,7 +39,9 @@ While the new waves are being computed, the old ones are shown in grey with stri
 | Add something | drag it from the Builder onto a view, or double-click it |
 | Select | click it in a view or in the Project tree |
 | Move | drag the selected item, or use the arrow keys |
-| Rotate | drag the round handle beside the selected item |
+| Rotate | drag the bent arrow beside the selected item. It stops by itself at 0°, 90°, 180° and −90° |
+| Change a size | drag one of the small white squares on the selected item: the width and height of a rectangle, the radius of a circle, the corners of a polygon, the aperture and thickness of a Lens, the length of a Line Source |
+| Bend a Lens or mirror surface | drag the small white circle on it to the left or right. In between it becomes flat |
 | Move straight, or rotate in steps of 15° | hold Shift while dragging |
 | Drag without rounding and snapping | hold Alt while dragging |
 | Cancel a drag, or deselect | Esc |
@@ -52,6 +54,8 @@ While the new waves are being computed, the old ones are shown in grey with stri
 | Play, pause | Space |
 | Jump to a moment | click on the time slider or drag it |
 | Fullscreen | F11 |
+
+On an item that looks small, some or all of the white handles are missing, so that they don't get in the way. Zoom in to see them.
 
 Every panel and either view can be closed. The View menu brings them back.
 

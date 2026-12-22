@@ -34,7 +34,8 @@ when they start.
 - ``derived_values``: the values and warnings below the fields (``derived_values``).
 - ``scene_outlines``, ``node_outlines`` and ``node_at_point``: what is drawn over the waves for each
   node, and which node is at a point (``overlays``).
-- ``grip_at``, ``rotation_handle`` and ``NodeDrag``: moving and rotating a node with the mouse,
+- ``grip_at``, ``handles`` and ``NodeDrag``: moving, rotating and
+  reshaping a node with the mouse (the sizes in ``shape_handles.py``),
   ``NewNodeDrag`` and ``middle_of_view``: adding one from the Builder, and
   ``resting_point``: where a dragged position is rounded to (``node_dragging``).
 - ``tree_entries`` and ``tree_names``: what the Project tree lists (``project_tree``).
@@ -128,12 +129,13 @@ from wave_dojo.app.estimates import (
 )
 from wave_dojo.app.gpu_memory import NotEnoughGpuMemoryError, free_gpu_memory
 from wave_dojo.app.node_dragging import (
-    HANDLE_RADIUS,
+    ROTATION_HANDLE_RADIUS,
     Grip,
     NewNodeDrag,
     NodeDrag,
     Placement,
     grip_at,
+    handles,
     middle_of_view,
     resting_point,
     rotation_handle,
@@ -176,6 +178,7 @@ from wave_dojo.app.project_tree import (
 )
 from wave_dojo.app.property_editor import PropertyEditor
 from wave_dojo.app.recovery import Leftover, RecoveryCopy
+from wave_dojo.app.shape_handles import ShapeHandle
 from wave_dojo.app.simulation import (
     PrecomputeResult,
     Simulation,
@@ -192,8 +195,8 @@ __all__ = [
     "COLORMAP_NAMES",
     "DISPLAY_PATH",
     "EDIT_DELAY",
-    "HANDLE_RADIUS",
     "MINIMUM_CELLS_PER_WAVELENGTH",
+    "ROTATION_HANDLE_RADIUS",
     "SCENE_PATH",
     "SEEK_TIME_LIMIT",
     "SIMULATION_PATH",
@@ -234,6 +237,7 @@ __all__ = [
     "ProjectFiles",
     "PropertyEditor",
     "RecoveryCopy",
+    "ShapeHandle",
     "Simulation",
     "SimulationInputs",
     "SimulationWorker",
@@ -265,6 +269,7 @@ __all__ = [
     "gain_of",
     "gpu_memory_estimate",
     "grip_at",
+    "handles",
     "load_calibration",
     "maximum_refractive_index",
     "maximum_source_amplitude",

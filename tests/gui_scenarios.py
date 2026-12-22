@@ -8,7 +8,7 @@ folder.
 Usage:
     python tests/gui_scenarios.py [--project PATH] [--play-seconds SECONDS] [--screenshot PNG]
                                   [--size WIDTH HEIGHT] [--fullscreen] [--scale-mode MODE]
-                                  [--drag INTERVAL] [--offscreen]
+                                  [--drag INTERVAL [--reshape SIZE]] [--offscreen]
     python tests/gui_scenarios.py --application [--offscreen]
     python tests/gui_scenarios.py --edits [--offscreen]
     python tests/gui_scenarios.py --new-machine [--offscreen]
@@ -22,6 +22,8 @@ Arguments:
     --scale-mode    fixed or auto (str), for both views, default: what the Project file says
     --drag          drag the first Optical Element while playback is measured, with a mouse move
                     every so many milliseconds [ms] (int): 8 is a usual mouse, 1 a gaming mouse
+    --reshape       with --drag: drag the handle for this size instead (str), such as radius_1 or
+                    clear_aperture, up to its limits and back
     --offscreen     use Qt's offscreen platform: no window appears
     --application   run the application itself instead of measuring (see below)
     --edits         edit during and after Precomputes instead (see below)
@@ -72,6 +74,7 @@ def main() -> None:
     parser.add_argument("--fullscreen", action="store_true")
     parser.add_argument("--scale-mode", choices=("fixed", "auto"), default=None)
     parser.add_argument("--drag", type=int, default=None)
+    parser.add_argument("--reshape", default=None)
     parser.add_argument("--offscreen", action="store_true")
     parser.add_argument("--application", action="store_true")
     parser.add_argument("--edits", action="store_true")
@@ -91,18 +94,27 @@ def main() -> None:
     print(json.dumps(report))
 
 
-def start_drag(window, interval: int):
+def start_drag(window, interval: int, size: str | None):
     """Drag the first Optical Element in a circle about its place, across the Scene's centre line,
-    with a mouse move every interval [ms]. Returns a function that cancels the drag and says how
-    many moves there were."""
+    or its handle for a size, such as "radius_1", with a mouse move every interval [ms]. Returns a
+    function that cancels the drag and says how many moves there were."""
     from gui_mouse import LENS_PATH, move, position, press, release, settle
     from PySide6.QtCore import QPointF, Qt, QTimer
+
+    from wave_dojo.app import handles
 
     view = window.views.field_view
     window.document.select(LENS_PATH)
     settle()
     pose = window.document.project.scene.optical_elements[0].pose
-    start = position(view, pose.x, pose.y)  # [px]
+    start, radius = position(view, pose.x, pose.y), 120  # [px]
+    if size is not None:
+        viewport = view.plot_widget._viewport()[0]
+        _, shapes = handles(
+            window.document.project, LENS_PATH, viewport.rectangle(0.0), viewport.pixel_size
+        )
+        handle = next(handle for handle in shapes if handle.quantity == size)
+        start, radius = position(view, handle.x, handle.y), 60  # [px]
     press(view, start)
     count = 0  # [-]
     timer = QTimer(window)
@@ -113,7 +125,7 @@ def start_drag(window, interval: int):
         nonlocal count
         count += 1
         angle = 2 * np.pi * time.perf_counter()  # [rad] once around per second
-        move(view, start + QPointF(120 * np.cos(angle), 120 * np.sin(angle)))
+        move(view, start + QPointF(radius * np.cos(angle), radius * np.sin(angle)))
 
     timer.timeout.connect(step)
     timer.start()
@@ -203,7 +215,7 @@ def measure(arguments: argparse.Namespace, user_folder: Path) -> dict:
         wait_until(lambda: player.frames_shown > 0, 5)
         wait_until(lambda: False, 0.5)  # past the first Frames
         if arguments.drag is not None:
-            stop_drag = start_drag(window, arguments.drag)
+            stop_drag = start_drag(window, arguments.drag, arguments.reshape)
             wait_until(lambda: window.views.dragging.active, 5)
         frames_before = player.frames_shown
         paints_before = window.views.field_view.frame_item.paint_count

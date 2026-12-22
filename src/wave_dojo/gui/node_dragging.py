@@ -2,7 +2,7 @@
 selected node, or of a new one that comes from the Builder.
 
 ``ScenePlot`` and the ``Builder`` turn mouse and key events into calls of this class,
-``app/node_dragging.py`` knows which Pose follows, and ``MovingOutline`` draws it. Only the
+``app/node_dragging.py`` knows what becomes of the node, and ``MovingOutline`` draws it. Only the
 outline moves. The Project stays as it is until ``drop``, so nothing is computed or redrawn on the
 way, and a cancelled drag leaves no trace.
 
@@ -30,6 +30,7 @@ from wave_dojo.app import (
     NodeDrag,
     NodePath,
     Placement,
+    ShapeHandle,
     grip_at,
 )
 from wave_dojo.gui.overlays import MovingOutline, SceneOverlays, Viewport
@@ -48,8 +49,8 @@ class NodeDragging(QObject):
     """
 
     began = Signal()
-    moved = Signal(str)  # the new position or angle for the status bar; "" when the outline goes
-    dropped = Signal(object)  # the Edit that puts the node where its outline is
+    moved = Signal(str)  # the new position, angle or size for the status bar; "" at the end
+    dropped = Signal(object)  # the Edit that makes the node what its outline shows
     added = Signal(object)  # instead of ``dropped`` for a new node: the Edit that adds it
     ended = Signal()  # dropped or cancelled
     refused = Signal(object)  # the NodePath of a node on an Optical Axis that was to be dragged
@@ -79,14 +80,14 @@ class NodeDragging(QObject):
             self.cancel()  # its node may be another one now
         self._project = project
 
-    def grip_at(self, x: float, y: float, viewport: Viewport) -> Grip | None:
+    def grip_at(self, x: float, y: float, viewport: Viewport) -> Grip | ShapeHandle | None:
         """What a drag from a point [m] in a view would do. None: pan."""
         if not self._overlays.visible:
             return None  # what can't be seen can't be meant
         path, view = self._overlays.selection, viewport.rectangle(0.0)
         return grip_at(self._project, path, x, y, view, viewport.pixel_size)
 
-    def begin(self, grip: Grip, x: float, y: float) -> None:
+    def begin(self, grip: Grip | ShapeHandle, x: float, y: float) -> None:
         """Drag the selected node from a point [m] on."""
         path: NodePath | None = self._overlays.selection
         if path is None or path.index is None:
@@ -140,13 +141,13 @@ class NodeDragging(QObject):
             self._timer.start(REPAINT_INTERVAL_MS)
 
     def drop(self) -> None:
-        """The button was released: the node goes where its outline is."""
+        """The button was released: the node becomes what its outline shows."""
         drag, placement = self._drag, self._placement
         if drag is not None:
             self._clear()
             if placement is not None:
                 signal = self.added if isinstance(drag, NewNodeDrag) else self.dropped
-                signal.emit(drag.edit(placement.node.pose))
+                signal.emit(drag.edit(placement))
             self.ended.emit()
 
     def cancel(self) -> None:

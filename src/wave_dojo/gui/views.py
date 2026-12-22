@@ -527,7 +527,7 @@ class LinkedViews(QSplitter):
         shown = tuple(value * MICROMETRE for value in (x_min, y_min, x_max, y_max))  # [m]
         drag = NewNodeDrag(self._project, item)
         point = middle_of_view(self._project.scene, shown)  # [m]
-        return drag.edit(drag.placed_at(*point, view.plot_widget.pixel_size()).node.pose)
+        return drag.edit(drag.placed_at(*point, view.plot_widget.pixel_size()))
 
     # --------------------------------------------
     # Zoom

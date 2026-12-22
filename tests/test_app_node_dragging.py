@@ -1,5 +1,6 @@
 """Moving and rotating nodes without Qt (SPEC §6, WP2.7): where the selected node can be taken hold
-of, where its handle is, and which Pose follows from the cursor and the modifier keys.
+of, where its rotation handle is, and which Pose follows from the cursor and the modifier keys. The
+shape handles are in ``test_app_shape_handles.py``.
 """
 
 import math
@@ -29,9 +30,9 @@ from wave_dojo.app import (
 )
 from wave_dojo.app.node_dragging import (
     CENTRE_LINE_REACH,
-    HANDLE_GAP,
-    HANDLE_MARGIN,
-    HANDLE_RADIUS,
+    ROTATION_HANDLE_GAP,
+    ROTATION_HANDLE_MARGIN,
+    ROTATION_HANDLE_RADIUS,
     grip_at,
     rotation_handle,
 )
@@ -184,8 +185,8 @@ def test_moving_a_source_changes_no_other_number(wavelength):
     source = replace(item(BuilderItem.GAUSSIAN_BEAM), wavelength=wavelength)
     project = project_with(source)
     moved = NodeDrag(project, SOURCE, Grip.MOVE, 0.0, 0.0)
-    pose = moved.placed_at(3.21e-6, -4.56e-6, FAR).node.pose
-    edit = moved.edit(pose)
+    placement = moved.placed_at(3.21e-6, -4.56e-6, FAR)
+    pose, edit = placement.node.pose, moved.edit(placement)
     scene = edit.project.scene
     assert scene.cell_size == project.scene.cell_size
     assert cells_per_vacuum_wavelength(scene) == cells_per_vacuum_wavelength(project.scene)
@@ -211,19 +212,45 @@ def test_a_rotation_follows_the_angle_of_the_cursor_about_the_position():
     angle = drag(end=odd, exact=True, **turn).node.pose.angle
     assert math.degrees(angle) == pytest.approx(43.4)
     # the handle stays under the cursor, up to the rounding
-    x, y = drag(end=odd, exact=True, **turn).handle
+    x, y = drag(end=odd, exact=True, **turn).rotation_handle
     assert (x, y) == pytest.approx((odd[0] * 1e-6, odd[1] * 1e-6))
 
 
 def test_angles_stay_between_minus_and_plus_180_degrees():
     project = project_with(rectangle(5e-6, 10e-6, 30e-6, 10e-6, math.radians(170)))
-    for turned, expected in ((10, "180"), (11, "-179"), (180, "-10"), (-170, "0"), (-171, "-1")):
+    for turned, expected in ((10, "180"), (15, "-175"), (180, "-10"), (-170, "0"), (-175, "-5")):
         end = [c + 5 * f(math.radians(turned)) for c, f in ((30, math.cos), (10, math.sin))]
         placed = drag(project, ELEMENT, (35.0, 10.0), end, grip=Grip.ROTATE)
         assert shown(placed.node.pose)[2] == expected
     assert drag(project, ELEMENT, (35, 10), (30, 10), grip=Grip.ROTATE).node.pose.angle == (
         pytest.approx(math.radians(170))
     )
+
+
+@pytest.mark.parametrize("start_angle", [0.0, 37.4, -120.0])  # [°]
+def test_a_rotation_snaps_to_the_right_angles(start_angle):
+    pose = Pose(30e-6, 10e-6, math.radians(start_angle))
+    project = project_with(rectangle(5e-6, 10e-6, pose.x, pose.y, pose.angle))
+
+    def turned_to(angle, **modifiers):  # [°]
+        end = math.radians(angle - start_angle)  # [rad] from where the drag begins
+        point = (30 + 8 * math.cos(end), 10 + 8 * math.sin(end))
+        placed = drag(project, ELEMENT, (35, 10), point, grip=Grip.ROTATE, **modifiers)
+        return placed.node.pose.angle
+
+    for right_angle, stored in ((0, 0), (90, 90), (180, 180), (270, -90), (-90, -90), (-180, 180)):
+        for offset in (-3.0, -2.6, -0.4, 0.0, 1.2, 3.0):  # [°]
+            assert turned_to(right_angle + offset) == math.radians(stored)
+            exact = turned_to(right_angle + offset, exact=True)
+            away = math.remainder(exact - math.radians(right_angle + offset), 2 * math.pi)
+            assert away == pytest.approx(0.0, abs=1e-9)
+        for offset in (-4.0, -3.6, 3.6, 4.0):  # the next ones that can be reached
+            expected = math.radians(stored + math.copysign(4.0, offset))
+            away = math.remainder(turned_to(right_angle + offset) - expected, 2 * math.pi)
+            assert away == pytest.approx(0.0, abs=1e-9)
+    assert turned_to(48.7) == math.radians(49.0)  # nothing else attracts
+    assert turned_to(86.0, straight=True) == math.radians(90.0)
+    assert turned_to(80.0, straight=True) == math.radians(75.0)
 
 
 # ============================================
@@ -263,8 +290,8 @@ def test_the_handle_never_covers_its_node(size, angle):
     x, y = handle_of(project)
     (outline,) = node_outlines(node_at(project, ELEMENT), ELEMENT, FAR, project.scene)
     distance = outline.lines[0].distance_to(x, y) / FAR  # [px]
-    assert HANDLE_GAP - 0.5 <= distance <= HANDLE_GAP * math.sqrt(2) + 1
-    assert distance > HANDLE_RADIUS
+    assert ROTATION_HANDLE_GAP - 0.5 <= distance <= ROTATION_HANDLE_GAP * math.sqrt(2) + 1
+    assert distance > ROTATION_HANDLE_RADIUS
     view = view_around(49.5e-6, 16.5e-6, FAR)
     assert grip_at(project, ELEMENT, 50e-6, 16.5e-6, view, FAR) is Grip.MOVE
     assert grip_at(project, ELEMENT, x, y, view, FAR) is Grip.ROTATE
@@ -292,9 +319,10 @@ def test_the_handle_can_be_reached_wherever_a_part_of_the_node_is_in_view():
                         y = pose.y + along_y * height * pixel_size
                         view = view_around(x, y, pixel_size, height=height)
                         handle = rotation_handle(project, ELEMENT, view, pixel_size)
-                        assert inside(view, handle, 0.999 * HANDLE_MARGIN * pixel_size)
+                        assert inside(view, handle, 0.999 * ROTATION_HANDLE_MARGIN * pixel_size)
                         assert (
-                            math.dist(handle, (pose.x, pose.y)) >= 0.999 * HANDLE_GAP * pixel_size
+                            math.dist(handle, (pose.x, pose.y))
+                            >= 0.999 * ROTATION_HANDLE_GAP * pixel_size
                         )
                         assert grip_at(project, ELEMENT, *handle, view, pixel_size) is Grip.ROTATE
                         count += 1
@@ -305,7 +333,7 @@ def test_a_node_near_the_border_has_its_handle_on_the_other_side():
     project = project_with(rectangle(2e-6, 4e-6, 50e-6, 32.5e-6))
     view = (0.0, 0.0, 99e-6, 33e-6)
     x, y = rotation_handle(project, ELEMENT, view, FAR)
-    assert (x, y) == pytest.approx((50e-6, 30.5e-6 - HANDLE_GAP * FAR))
+    assert (x, y) == pytest.approx((50e-6, 30.5e-6 - ROTATION_HANDLE_GAP * FAR))
 
 
 def test_no_handle_for_a_node_outside_the_view():
@@ -329,7 +357,7 @@ def test_the_selected_node_is_taken_also_where_another_one_covers_it():
     assert node_at_point(project, *centre, FAR) == SOURCE  # what a click selects
     for path in (ELEMENT, NodePath(NodeGroup.OPTICAL_ELEMENTS, 1), SOURCE):
         assert grip_at(project, path, *centre, view, FAR) is Grip.MOVE
-    assert grip_at(project, ELEMENT, 34.9e-6, 16.5e-6, view, FAR) is Grip.MOVE
+    assert grip_at(project, ELEMENT, 34.9e-6, 12e-6, view, FAR) is Grip.MOVE
     assert grip_at(project, SOURCE, 34.9e-6, 16.5e-6, view, FAR) is None  # beside its line
     assert grip_at(project, None, *centre, view, FAR) is None
     assert grip_at(project, NodePath(NodeGroup.SCENE), *centre, view, FAR) is None
@@ -390,7 +418,7 @@ def test_a_new_node_goes_to_the_resting_point_with_its_defaults(kind):
             place = resting_point(scene, x, y, pixel_size, exact)
             assert placement.node == builder_node(kind, scene, *place)
             assert placement.on_centre_line == (place[1] == scene.height / 2)
-            edit = drag.edit(placement.node.pose)
+            edit = drag.edit(placement)
             assert edit.selection == drag.path
             assert node_at(edit.project, drag.path) == placement.node
             assert edit.project.scene.cell_size == scene.cell_size

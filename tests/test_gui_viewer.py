@@ -207,10 +207,12 @@ def test_a_new_machine_is_measured_first_and_the_status_bar_says_so():
 
 
 @pytest.mark.performance
-def test_dragging_a_node_over_a_playing_scene_keeps_60_frames_per_second():
-    """WP2.7's acceptance at 2048², offscreen, with a mouse that reports 125 times per second."""
+@pytest.mark.parametrize("reshape", [(), ("--reshape", "radius_1")])
+def test_dragging_a_node_over_a_playing_scene_keeps_60_frames_per_second(reshape):
+    """WP2.7's and WP2.10's acceptance at 2048², offscreen, with a mouse that reports 125 times per
+    second: a Lens is moved, or its front surface bent through flat and up to its limits."""
     project = str(ROOT / "examples" / "plano_convex_lens_2048.json")
-    report = run_scenario("--project", project, "--play-seconds", "3", "--drag", "8")
+    report = run_scenario("--project", project, "--play-seconds", "3", "--drag", "8", *reshape)
     assert report["drag_left_the_project"] and report["drag_move_rate"] > 100
     assert report["frame_rate"] >= 57.0
     assert report["frame_interval_95th_percentile"] < 0.025  # [s] evenly, not in bursts

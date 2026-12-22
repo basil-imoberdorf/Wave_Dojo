@@ -87,7 +87,7 @@ The packages build on each other: do them in order, one at a time.
 | WP2.7 Mouse editing | done | WP2.6 |
 | WP2.8 Builder | done | WP2.7 |
 | WP2.9 Acceptance and polish | open | all |
-| WP2.10 Handles for rotation and shape | open | WP2.8 |
+| WP2.10 Handles for rotation and shape | done | WP2.8 |
 | WP2.11 Focal points | open | WP2.10 |
 
 **For every M2 package**
@@ -500,7 +500,7 @@ The packages build on each other: do them in order, one at a time.
 
 ### WP2.10 Handles for rotation and shape
 
-- [ ] **Status**
+- [x] **Status**: done 2026-12-22
 - **Goal:** the main sizes of a selected node can be dragged in the views, and rotating it finds the right angles by itself. Asked for by the user on 2026-12-22, brought forward from M3.
 - **Deliverables:**
   1. **Rotation:** the result snaps to 0°, 90°, 180° and −90° within ±3°. Otherwise 1° steps as before, Shift 15°, and Alt switches off rounding and snapping.
@@ -515,6 +515,32 @@ The packages build on each other: do them in order, one at a time.
 - **Handles must not get in the way:** a small node on the screen can still be moved. Handles that would lie on each other or cover the node aren't shown until the user zooms in.
 - **Not here:** elements on an Optical Axis (M3), snapping sizes to other elements, handles for the Scene.
 - **Acceptance:** every handle has a test of its arithmetic without Qt (also for a rotated node, with its limits, and for a Lens surface from convex through flat to concave), and each kind of node one through the window. 60 Frames per second while a Lens is reshaped. Screenshots of every kind of node with its handles, on a light and on a dark colormap. Dimensional check.
+- **Notes:**
+  - **Built.** Without Qt: `app/shape_handles.py` (where the shape handles are, which are shown, and what dragging one does) and the right angles in `app/node_dragging.py`. `handles` there gives everything a view shows. In the GUI: both kinds of handle are drawn in `gui/overlays.py`, and `gui/scene_plot.py` only got new cursors. Behaviour and numbers are in SPEC §6, *Mouse and keyboard* and *Editing*.
+  - **One path for every drag.** `grip_at` returns a `Grip` or the `ShapeHandle` itself, and `NodeDrag` takes either. `drag.edit(placement)` replaces `edit(pose)`: it takes over the whole node, so moving, rotating, reshaping and adding use the same `drop`. Esc, focus loss, the Precompute delay and the rhythm of the Frames needed no new code.
+  - **The model decides what is valid.** `shape_handles.py` has no copy of the model's rules: beyond a limit it searches (50 halvings) for the last value that the model accepts. For a vertex it looks at the places where an edge can meet another one. The result depends on the present cursor alone.
+  - **Decided here** (suggestions in the task, tried on screenshots of all five Presets):
+    - Radii at 0.7 of half the aperture instead of 0.5: the sag is twice as large there, so a pixel changes the radius half as much. For the biconvex Preset with the whole Scene in view that is still about 8% per pixel. Finer: zoom in, or type.
+    - The thickness handle of a thin Lens, mirror or wall floats beside it. On the surface it would lie 5 to 10 px from the middle, where one takes hold of the node.
+    - The waist handle is at w₀, so it shows what the number means.
+    - Undo calls a drag what the panel calls the same change: "Change Front radius R₁ of Lens 1".
+  - **Beyond the deliverables, small:** the opposite side as a second place, "(limit)" in the status bar, Shift for a vertex.
+  - **Not obvious:** a dragged radius is rounded even if it comes back to where it was (34.2 → 34 µm), like a position off the tidy step.
+  - **60 Frames per second: met.** 2048² Lens example, both views, all panels, offscreen window of 1800 × 1000, idle GPU (6 to 10%, 300 MHz just before), one run of 3 s, front surface bent through flat and up to both limits with 125 mouse moves per second: 62.3 Frames/s, 95% of the intervals at most 17.8 ms, the longest 19.5 ms. Not measured in a real fullscreen window. As a test: `test_dragging_a_node_over_a_playing_scene_keeps_60_frames_per_second`, now also with `--reshape radius_1` (marked `performance`, not run as a test).
+  - **Cost of one mouse move:** 0.14 ms for a radius, 0.7 ms at a limit, 2 to 6 ms for a Polygon with 50 vertices. Looking for a grip below the cursor: 0.1 to 0.2 ms.
+  - **Dimensional check:** cursor [px] → plot [µm] · 10⁻⁶ [m/µm] = [m]. Shift [m] · unit vector [–] · growth 1 or 2 [–] = change of a length [m]. Sag s = h² / (R (1 + √(1 − h²/R²))): [m²]/[m] = [m]. R = (s² + h²) / (2 s): [m²]/[m] = [m]. Rounding of R: |dR/ds| = |s² − h²| / (2 s²) [–] · pixel size [m/px] · 1 px = [m]. Reaches, gaps and distances: [px] · [m/px] = [m]. Fractions of a vertex's way: [m²]/[m²] = [–]. Angles: [rad] · 180/π = [°] for snapping, and back. Text: [m] · 10⁶ = [µm]. The tests compute the expected sizes by hand in µm.
+  - **No ADR:** nothing here is hard to change.
+  - **For WP2.11:**
+    - While a node is dragged, `Placement.node` is the node as it would become, for a move, a rotation and a reshape alike, and `MovingOutline` draws it. Focal points that follow belong there: a function from a node to its marks, used by `MovingOutline.paint` and `SceneOverlays`. **`MovingOutline.areas` must report every pixel that is drawn**, or traces stay: `test_only_what_the_outline_covers_is_painted_again` checks it. A focus is far from the outline, so give it an area of its own.
+    - The radius of a surface can now change its sign or become infinite in the middle of a drag, so the focal length passes through infinity.
+    - Handles are drawn last and above everything. A mark must not look like a white square, a white dot, or a cyan one (Point Source), and it isn't hit by the mouse.
+    - The calculated values of the panel only change at the drop, as the Project does.
+    - The pictures in `docs/images/` still show the old round handle. Take new ones when the focal points are in, from a real window (offscreen has no letters).
+  - **For M3:** a Probe needs one line in `_places` (like a Line Source) and its length in `_longer_side`. Elements on an Optical Axis have no handles: a size also moves the ones behind them.
+  - **By hand, look at:** whether the bent arrow and the small handles are easy to hit, and whether bending feels right. Everything was tried with simulated events only.
+  - **Tests:** new `test_app_shape_handles.py` (3 s), and new ones in `test_app_node_dragging.py` and `test_gui_node_dragging.py`. Run and passed, without `performance`: these, and `test_app_edits`, `_conversions`, `test_model_imports`, `test_gui_overlays`, `_builder`, `_scenario`, `_editor_window`, `_viewer` (which opens and plays all examples): 455.
+    - **Changed expectations:** two rotations that ended 1° beside a right angle now snap to it, and a grab at the middle of a rectangle's side is its width handle.
+    - **Not run:** all other files, and everything marked `performance`.
 
 ### WP2.11 Focal points
 
@@ -526,7 +552,7 @@ The packages build on each other: do them in order, one at a time.
 
 ## M3: Optical design convenience (outline)
 
-- Shape handles and focal points came with M2 (WP2.10, WP2.11). What is left of them: handles for elements on an Optical Axis.
+- Shape handles and focal points came with M2 (WP2.10, WP2.11). What is left of them: handles for elements on an Optical Axis, and for a Probe.
 - Optical Axis in the interface: add one from the Builder, attach and detach elements, drag Gaps, move or rotate the whole axis. Reordering by dragging in the Project tree.
 - Snap to grid and to other elements (the centre line is in M2), and overlap warning icons in the views.
 - Probes: placement from the Builder, the Probe strip with profile plots. On a 1440 px high screen two views already fill the height, so decide what gives way.

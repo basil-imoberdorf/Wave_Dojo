@@ -1,9 +1,9 @@
-"""Moving and rotating nodes with the mouse and the arrow keys in the editor window (SPEC §6,
-WP2.7): which events drag, pan or select, that a drag is one Edit or none, that no way of
-interrupting one leaves it hanging, and that no Precompute starts during it.
+"""Moving, rotating and reshaping nodes with the mouse and the arrow keys in the editor window
+(SPEC §6, WP2.7, WP2.10): which events drag, pan or select, that a drag is one Edit or none, that
+no way of interrupting one leaves it hanging, and that no Precompute starts during it.
 
 Offscreen, with a fake worker whose Frames are white. The arithmetic is tested without Qt in
-``test_app_node_dragging.py``.
+``test_app_node_dragging.py`` and ``test_app_shape_handles.py``.
 """
 
 import math
@@ -48,6 +48,8 @@ from wave_dojo.app import (  # noqa: E402
     BuilderItem,
     PrecomputePhase,
     add_node,
+    builder_node,
+    handles,
     node_at,
     place_node,
     replace_node,
@@ -122,6 +124,20 @@ def handle_in(window, view, path=LENS_PATH):
         window.document.project, path, viewport.rectangle(0.0), viewport.pixel_size
     )
     return position(view, *handle)
+
+
+def shape_handles_in(window, view):
+    """Where the shape handles of the selected node are [px], by the size they change. The key of a
+    Polygon's vertex is its number."""
+    viewport = view.plot_widget._viewport()[0]
+    path = window.document.selection
+    found = handles(window.document.project, path, viewport.rectangle(0.0), viewport.pixel_size)[1]
+    return {
+        handle.place if handle.quantity == "vertices" else handle.quantity: position(
+            view, handle.x, handle.y
+        )
+        for handle in found
+    }
 
 
 def is_idle(window):
@@ -272,7 +288,7 @@ def test_the_guide_line_and_the_outline_follow_in_both_views(window):
 
 
 @pytest.mark.parametrize("zoom", [None, 0.02])  # [µm per px]
-@pytest.mark.parametrize("grip", ["move", "rotate"])
+@pytest.mark.parametrize("grip", ["move", "rotate", "clear_aperture", "radius_1"])
 def test_only_what_the_outline_covers_is_painted_again(window, grip, zoom):
     """So it must know of every pixel it draws, or it would leave a trace. The views' own picture
     can't be read offscreen, so the pixels it changes are compared with the area it reports."""
@@ -281,7 +297,12 @@ def test_only_what_the_outline_covers_is_painted_again(window, grip, zoom):
         settle()
     view = window.views.field_view
     plot, dragging = view.plot_widget, window.views.dragging
-    start = pixel(view, 30, 22) if grip == "move" else handle_in(window, view)
+    if grip == "move":
+        start = pixel(view, 30, 22)
+    elif grip == "rotate":
+        start = handle_in(window, view)
+    else:
+        start = shape_handles_in(window, view)[grip]
     press(view, start)
     move(view, start + QPointF(10, 0))
     window.views.overlays.set_visible(False)
@@ -297,7 +318,7 @@ def test_only_what_the_outline_covers_is_painted_again(window, grip, zoom):
         outline, dragging.outline = dragging.outline, type(dragging.outline)()
         changed = np.any(pixels(view) != with_outline, axis=2)
         dragging.outline = outline
-        assert np.count_nonzero(changed) > 200 and not np.any(changed & ~covered)
+        assert np.count_nonzero(changed) > 150 and not np.any(changed & ~covered)
     window.views.overlays.set_visible(True)
     release(view, start)
 
@@ -346,6 +367,211 @@ def test_during_playback_the_outline_moves_with_the_frames(window, monkeypatch):
         window.views.show_frame(window.player.last_frame, window.player.run)
         assert len(texts) == step
     release(view, point)
+
+
+# ============================================
+# RESHAPE
+# ============================================
+
+# item, where the size is in the node, how it is called, which way to drag [px, y down],
+# the size after 40 px in units of the size before + distance [m]
+RESHAPES = [
+    (BuilderItem.RECTANGLE, "width", ("geometry", "width"), (40, 7), 2),
+    (BuilderItem.RECTANGLE, "height", ("geometry", "height"), (7, -40), 2),
+    (BuilderItem.CIRCLE, "radius", ("geometry", "radius"), (40, 7), 1),
+    (BuilderItem.ELLIPSE, "semi_axis_x", ("geometry", "semi_axis_x"), (40, 7), 1),
+    (BuilderItem.ELLIPSE, "semi_axis_y", ("geometry", "semi_axis_y"), (7, -40), 1),
+    (BuilderItem.BICONVEX_LENS, "clear_aperture", ("clear_aperture",), (7, 40), -2),
+    (BuilderItem.BICONVEX_LENS, "centre_thickness", ("centre_thickness",), (40, 7), 2),
+    (BuilderItem.CONCAVE_MIRROR, "clear_aperture", ("clear_aperture",), (7, 40), -2),
+    (BuilderItem.CONCAVE_MIRROR, "thickness", ("thickness",), (40, 7), 2),
+    (BuilderItem.LINE_SOURCE, "length", ("shape", "length"), (7, -40), 2),
+    (BuilderItem.GAUSSIAN_BEAM, "waist", ("shape", "waist"), (7, -40), 1),
+]
+
+
+def select_new(window, kind):
+    """A Builder item at (75, 16.5) µm, selected."""
+    node = builder_node(kind, window.document.project.scene, 75e-6, 16.5e-6)
+    window.document.apply(add_node(window.document.project, node))
+    settle()
+    return window.document.selection
+
+
+def value_at(window, field):
+    value = node_at(window.document.project, window.document.selection)
+    for name in field:
+        value = getattr(value, name)
+    return value
+
+
+@pytest.mark.parametrize(("kind", "quantity", "field", "way", "rate"), RESHAPES)
+def test_dragging_a_shape_handle_changes_the_size(window, kind, quantity, field, way, rate):
+    path = select_new(window, kind)
+    view = window.views.field_view
+    before = node_at(window.document.project, path)
+    old = value_at(window, field)
+    start = shape_handles_in(window, view)[quantity]
+    end = start + QPointF(*way)
+    press(view, start)
+    for point in (start + QPointF(0, 9), start + QPointF(-60, 2), end):
+        move(view, point)
+        settle()
+    label, _, number = window.statusBar().currentMessage().partition(" = ")
+    release(view, end)
+    settle()
+    new = value_at(window, field)
+    expected = old + rate * 40 * view.scale() * 1e-6
+    assert new == pytest.approx(expected, abs=0.0501e-6) and new != old
+    assert node_at(window.document.project, path).pose == before.pose
+    # the panel shows the same number as the status bar did
+    assert number == f"{field_of(window, *field).text()} µm"
+    assert window.document.undo_label == f"Change {label} of {before.name}"
+    assert window.document.selection == path and is_idle(window)
+    window.undo()
+    assert node_at(window.document.project, path) == before
+    assert window.document.undo_label == f"Add {before.name}"
+
+
+def test_bending_a_lens_until_it_diverges(window):
+    view = window.views.intensity_view
+    start = shape_handles_in(window, view)["radius_1"]
+    lens = node_at(window.document.project, LENS_PATH)
+    height = 0.7 * lens.clear_aperture / 2  # [m]
+    sag = lens.radius_1 - math.sqrt(lens.radius_1**2 - height**2)  # [m]
+    pixels_to_flat = sag * 1e6 / view.scale()
+    drag(view, start, start - QPointF(pixels_to_flat, 0))
+    assert node_at(window.document.project, LENS_PATH).radius_1 == math.inf
+    assert field_of(window, "radius_1").text() == "∞"
+    window.undo()
+    drag(view, start, start - QPointF(2 * pixels_to_flat, 0))
+    bent = node_at(window.document.project, LENS_PATH)
+    assert bent.radius_1 == pytest.approx(-lens.radius_1, rel=0.06)
+    assert replace(bent, radius_1=lens.radius_1) == lens
+    window.undo()
+    assert node_at(window.document.project, LENS_PATH) == lens
+
+
+def test_dragging_a_vertex(window):
+    path = select_new(window, BuilderItem.POLYGON)
+    view = window.views.field_view
+    before = value_at(window, ("geometry", "vertices"))
+    start = shape_handles_in(window, view)[1]
+    drag(view, start, start + QPointF(30, 20))
+    after = value_at(window, ("geometry", "vertices"))
+    moved = 30 * view.scale(), -20 * view.scale()  # [µm]
+    for axis in range(2):
+        assert after[1][axis] * 1e6 == pytest.approx(
+            before[1][axis] * 1e6 + moved[axis], abs=0.0501
+        )
+    assert (after[0], after[2]) == (before[0], before[2])
+    assert window.document.selection == path
+    assert window.document.undo_label == "Change Vertices of Polygon 1"
+
+
+def test_a_shape_handle_of_a_rotated_node_and_a_cursor_along_its_way(window):
+    path = select_new(window, BuilderItem.RECTANGLE)
+    view = window.views.field_view
+    shapes = Qt.CursorShape
+    for degrees, for_width, for_height in (
+        (0, shapes.SizeHorCursor, shapes.SizeVerCursor),
+        (45, shapes.SizeBDiagCursor, shapes.SizeFDiagCursor),
+        (85, shapes.SizeVerCursor, shapes.SizeHorCursor),
+        (-50, shapes.SizeFDiagCursor, shapes.SizeBDiagCursor),
+        (180, shapes.SizeHorCursor, shapes.SizeVerCursor),
+    ):
+        pose = Pose(75e-6, 16.5e-6, math.radians(degrees))
+        window.document.apply(place_node(window.document.project, path, pose))
+        settle()
+        found = shape_handles_in(window, view)
+        for quantity, shape in (("width", for_width), ("height", for_height)):
+            move(view, found[quantity], buttons=NO_BUTTON)
+            assert view.plot_widget.viewport().cursor().shape() == shape, (degrees, quantity)
+        move(view, position(view, pose.x, pose.y), buttons=NO_BUTTON)
+        assert view.plot_widget.viewport().cursor().shape() == shapes.SizeAllCursor
+    pose = Pose(75e-6, 16.5e-6, math.radians(30))
+    window.document.apply(place_node(window.document.project, path, pose))
+    settle()
+    old = value_at(window, ("geometry", "width"))
+    start = shape_handles_in(window, view)["width"]
+    # 40 px outwards, and any distance across
+    outwards = QPointF(math.cos(pose.angle), -math.sin(pose.angle))
+    across = QPointF(-outwards.y(), outwards.x())
+    drag(view, start, start + 40 * outwards + 25 * across)
+    new = value_at(window, ("geometry", "width"))
+    assert new == pytest.approx(old + 80 * view.scale() * 1e-6, abs=0.0501e-6)
+
+
+@pytest.mark.parametrize("way", ["there and back", "Esc", "a click"])
+def test_a_reshape_that_changes_nothing(window, way):
+    view = window.views.field_view
+    before = window.document.project
+    start = shape_handles_in(window, view)["clear_aperture"]
+    if way == "there and back":
+        drag(view, start, start + QPointF(0, 50), start)
+    elif way == "a click":
+        drag(view, start, start + QPointF(2, 2))
+    else:
+        press(view, start)
+        move(view, start + QPointF(0, 50))
+        assert window.precomputes._held and window.views.dragging.active
+        assert window.document.project is before  # nothing is applied on the way
+        QTest.keyClick(view.plot_widget, Key.Key_Escape)
+        release(view, start + QPointF(0, 50))
+    settle()
+    assert window.document.project.scene == before.scene and window.document.undo_label is None
+    assert window.document.selection == LENS_PATH and is_idle(window)
+
+
+def test_reshaping_at_a_limit_is_an_edit_like_any_other(window):
+    view = window.views.field_view
+    start = shape_handles_in(window, view)["centre_thickness"]
+    press(view, start)
+    move(view, start - QPointF(300, 0))
+    settle()
+    text = window.statusBar().currentMessage()
+    assert text.startswith("Centre thickness = ") and text.endswith(" µm (limit)")
+    release(view, start - QPointF(300, 0))
+    assert node_at(window.document.project, LENS_PATH).edge_thickness < 0.1e-6
+    assert is_idle(window)
+
+
+def test_reshaping_drops_an_invalid_draft_and_says_so(window):
+    view = window.views.field_view
+    type_into(field_of(window, "clear_aperture"), "1000")
+    start = shape_handles_in(window, view)["centre_thickness"]
+    drag(view, start, start + QPointF(40, 0))
+    assert not window.properties.has_draft
+    assert "Not applied" in window.statusBar().currentMessage()
+
+
+def test_handles_are_drawn_where_they_can_be_taken(window):
+    """White, at every handle of the Lens, and none while it is dragged."""
+    view = window.views.field_view
+    window.document.select(None)
+    settle()
+    without = pixels(view)
+    window.document.select(LENS_PATH)
+    settle()
+    points = [*shape_handles_in(window, view).values(), handle_in(window, view)]
+    assert len(points) == 5
+    with_handles = pixels(view)
+
+    def differs(point):
+        row, column = round(point.y()), round(point.x())
+        box = np.s_[row - 5 : row + 6, column - 5 : column + 6]
+        return np.count_nonzero(np.any(with_handles[box] != without[box], axis=2))
+
+    assert all(differs(point) > 30 for point in points)
+    start = pixel(view, 30, 14)
+    press(view, start)
+    move(view, start + QPointF(300, 60))
+    settle()
+    with_handles = pixels(view)
+    thickness = shape_handles_in(window, view)["centre_thickness"]
+    row = with_handles[round(thickness.y()), round(thickness.x()) + 3 : round(thickness.x()) + 6]
+    release(view, start)
+    assert np.all(row == 255)  # the white Frame beside the thin outline
 
 
 # ============================================

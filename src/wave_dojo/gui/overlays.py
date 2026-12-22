@@ -16,27 +16,31 @@ long as copying an image. So there are two caches, and a Frame only copies:
 
 **A dragged node** is drawn apart, by ``MovingOutline``, over everything else. It changes with every
 mouse move, and one outline is quickly drawn. Making the whole picture again costs about 10 ms.
-Below it, the picture shows the node where the waves still see it: thin, and without its handle.
+Below it, the picture shows the node where the waves still see it: thin, and without its handles.
+
+**Handles** come above all outlines, white with a dark border: an arrow bent into a circle on a dark
+disc for the rotation, small squares for sizes, and small round ones on the surfaces that they bend.
+They are smaller than a Point Source's dot, which is cyan.
 """
 
 import math
 from dataclasses import dataclass
 
 import numpy as np
-from PySide6.QtCore import QLineF, QPointF, QRect, QRectF, QSize, Qt
+from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QPolygonF
 
 from wave_dojo.app import (
-    HANDLE_RADIUS,
+    ROTATION_HANDLE_RADIUS,
     NodePath,
     Outline,
     OverlayStyle,
     Placement,
+    ShapeHandle,
     edge_outlines,
-    node_at,
+    handles,
     node_outlines,
     pieces_within,
-    rotation_handle,
     scene_outlines,
 )
 from wave_dojo.model import Project, Scene
@@ -59,10 +63,14 @@ ZOOM_TOLERANCE = 1e-6  # [-] relative: zooms this close share their outlines
 DASHES = (7.0, 5.0)  # [px] line and gap of an Optical Axis
 CLIP_MARGIN = 12.0  # [px] lines go on this far beyond the picture, so that no end shows
 TILE_SIZE = 64  # [px] device pixels
-MOVING_MARGIN = 10.0  # [px] around the points of a dragged outline, for its lines and its handle
+MOVING_MARGIN = 14.0  # [px] around the points of a dragged outline, for its lines and its handle
 HANDLE_COLOUR = QColor(255, 255, 255)
-HANDLE_FILL = QColor(45, 110, 185)
-HANDLE_STEM = 14.0  # [px] a line from the handle towards the point it turns the node about
+ARROW_RADIUS = 6.0  # [px] of the arrow bent into a circle, on the rotation handle
+ARROW_START = 75.0  # [°] counter-clockwise from the right
+ARROW_SPAN = 270.0  # [°]
+ARROW_HEAD = 7.0  # [px] its length and width
+SIZE_HANDLE_WIDTH = 7.0  # [px] of the square
+BENDING_HANDLE_RADIUS = 4.0  # [px]
 GUIDE_COLOUR = QColor(110, 255, 140)  # the centre line, unlike everything else that is drawn
 GUIDE_WIDTH = 2.0  # [px]
 
@@ -114,15 +122,16 @@ class SceneOverlays:
             self.build_count += 1
         return self._outlines[1]
 
-    def draw_handle(self, painter: QPainter, viewport: "Viewport") -> None:
-        """Draw the handle of the selected node, if it has one in this view."""
+    def draw_handles(self, painter: QPainter, viewport: "Viewport") -> None:
+        """Draw the handles that the selected node has in this view."""
         if self.dragging or self.selection is None:
             return
         view, pixel_size = viewport.rectangle(0.0), viewport.pixel_size  # [m]
-        handle = rotation_handle(self._project, self.selection, view, pixel_size)
-        if handle is not None:
-            pose = node_at(self._project, self.selection).pose
-            _draw_handle(painter, viewport, handle, (pose.x, pose.y))
+        rotation, shape_handles = handles(self._project, self.selection, view, pixel_size)
+        for handle in shape_handles:
+            _draw_shape_handle(painter, viewport, handle)
+        if rotation is not None:
+            _draw_rotation_handle(painter, viewport, rotation)
 
 
 @dataclass(frozen=True)
@@ -214,7 +223,7 @@ class OverlayImage:
         overlays = self._overlays
         selection = None if overlays.dragging else overlays.selection
         draw_outlines(painter, overlays.outlines(viewport.pixel_size), viewport, selection)
-        overlays.draw_handle(painter, viewport)
+        overlays.draw_handles(painter, viewport)
         painter.end()
         image.setDevicePixelRatio(1.0)  # from here on, only copied
         self._tiles = _tiles_in_use(image)
@@ -222,8 +231,9 @@ class OverlayImage:
 
 
 class MovingOutline:
-    """What is drawn while a node is dragged: its outline where it would go, its handle while it
-    turns, and the guide line while it is on the Scene's centre line. One for both views."""
+    """What is drawn while a node is dragged: its outline as it would become, the handle that is
+    dragged, if any, and the guide line while the node is on the Scene's centre line. One for both
+    views."""
 
     def __init__(self) -> None:
         self._moving: tuple[NodePath, Placement, Scene] | None = None
@@ -260,22 +270,25 @@ class MovingOutline:
                 painter.setPen(QPen(colour, width))
                 painter.drawPolyline(line)
         draw_outlines(painter, self._outlines_at(viewport.pixel_size), viewport, path)
-        if placement.handle is not None:
-            pose = placement.node.pose
-            _draw_handle(painter, viewport, placement.handle, (pose.x, pose.y))
+        if placement.shape_handle is not None:
+            _draw_shape_handle(painter, viewport, placement.shape_handle)
+        if placement.rotation_handle is not None:
+            _draw_rotation_handle(painter, viewport, placement.rotation_handle)
 
     def areas(self, viewport: Viewport) -> list[QRect]:
         """The parts of a view [px] that ``paint`` draws in."""
         if self._moving is None:
             return []
         _, placement, scene = self._moving
-        pose = placement.node.pose
         outlines = self._outlines_at(viewport.pixel_size)
         groups = [np.concatenate([line.points for each in outlines for line in each.lines])]
         if placement.on_centre_line:
             groups.append(_centre_line(scene))
-        if placement.handle is not None:
-            groups.append(np.array([placement.handle, (pose.x, pose.y)]))
+        if placement.shape_handle is not None:
+            handle = placement.shape_handle
+            groups.append(np.array([(handle.x, handle.y), handle.foot]))
+        if placement.rotation_handle is not None:
+            groups.append(np.array([placement.rotation_handle]))
         everything = QRect(0, 0, *viewport.size)
         return [viewport.bounds(points, MOVING_MARGIN) & everything for points in groups]
 
@@ -285,24 +298,58 @@ def _centre_line(scene: Scene) -> np.ndarray:
     return np.array([(0.0, scene.height / 2), (scene.width, scene.height / 2)])
 
 
-def _draw_handle(
-    painter: QPainter, viewport: Viewport, handle: tuple[float, float], centre: tuple[float, float]
+def _draw_rotation_handle(
+    painter: QPainter, viewport: Viewport, position: tuple[float, float]
 ) -> None:
-    """The round handle that turns a node about a centre, both [m]."""
-    position, middle = viewport.to_pixels(np.array([handle, centre]))  # [px]
-    towards = QLineF(position, middle)
-    towards.setLength(min(HANDLE_RADIUS + HANDLE_STEM, towards.length()))
-    shape = QPainterPath()
-    shape.moveTo(towards.p2())
-    shape.lineTo(position)
+    """An arrow bent into a circle around a position [m]."""
+    (centre,) = viewport.to_pixels(np.array([position]))  # [px]
     disc = QPainterPath()
-    disc.addEllipse(position, HANDLE_RADIUS, HANDLE_RADIUS)
-    both = QPainterPath(shape)
-    both.addPath(disc)
-    painter.strokePath(both, _pen(HALO_COLOUR, LINE_WIDTH + 2 * HALO_WIDTH))
-    painter.strokePath(shape, _pen(HANDLE_COLOUR, LINE_WIDTH))
-    painter.fillPath(disc, HANDLE_FILL)
-    painter.strokePath(disc, _pen(HANDLE_COLOUR, LINE_WIDTH))
+    disc.addEllipse(centre, ROTATION_HANDLE_RADIUS, ROTATION_HANDLE_RADIUS)
+    painter.fillPath(disc, HALO_COLOUR)
+    radius = ARROW_RADIUS  # [px]
+    ring = QRectF(centre.x() - radius, centre.y() - radius, 2 * radius, 2 * radius)
+    shaft = QPainterPath()
+    shaft.arcMoveTo(ring, ARROW_START)
+    shaft.arcTo(ring, ARROW_START, ARROW_SPAN)
+    pen = _pen(HANDLE_COLOUR, LINE_WIDTH)
+    pen.setCapStyle(Qt.PenCapStyle.FlatCap)
+    painter.strokePath(shaft, pen)
+    end = math.radians(ARROW_START + ARROW_SPAN)  # [rad] counter-clockwise, with y down
+    outwards = QPointF(math.cos(end), -math.sin(end))  # [-]
+    onwards = QPointF(-math.sin(end), -math.cos(end))  # [-] along the circle
+    neck = centre + radius * outwards  # [px]
+    half_width = ARROW_HEAD / 2 * outwards  # [px]
+    head = QPainterPath()
+    head.addPolygon(QPolygonF([neck + half_width, neck + ARROW_HEAD * onwards, neck - half_width]))
+    painter.fillPath(head, HANDLE_COLOUR)
+
+
+def _draw_shape_handle(painter: QPainter, viewport: Viewport, handle: ShapeHandle) -> None:
+    """A small square that turns with the node, or a round one on a surface to bend. A handle
+    beside its node has a line to it."""
+    centre, foot = viewport.to_pixels(np.array([(handle.x, handle.y), handle.foot]))  # [px]
+    if handle.gap:
+        stem = QPainterPath(foot)
+        stem.lineTo(centre)
+        for colour, width in (
+            (HALO_COLOUR, LINE_WIDTH + 2 * HALO_WIDTH),
+            (HANDLE_COLOUR, LINE_WIDTH),
+        ):
+            pen = _pen(colour, width)
+            pen.setCapStyle(Qt.PenCapStyle.FlatCap)  # it ends at the node's outline
+            painter.strokePath(stem, pen)
+    shape = QPainterPath()
+    if handle.bends:
+        shape.addEllipse(centre, BENDING_HANDLE_RADIUS, BENDING_HANDLE_RADIUS)
+    else:
+        x, y = handle.direction or (1.0, 0.0)  # [-] y up
+        along = SIZE_HANDLE_WIDTH / 2 * QPointF(x, -y)  # [px]
+        across = SIZE_HANDLE_WIDTH / 2 * QPointF(y, x)  # [px]
+        corners = (along + across, along - across, -along - across, -along + across)
+        shape.addPolygon(QPolygonF([centre + corner for corner in corners]))
+        shape.closeSubpath()
+    painter.strokePath(shape, _pen(HALO_COLOUR, 2 * HALO_WIDTH))
+    painter.fillPath(shape, HANDLE_COLOUR)
 
 
 @dataclass(frozen=True)

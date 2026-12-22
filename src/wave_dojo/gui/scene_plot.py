@@ -15,11 +15,11 @@ at the present zoom, also while the Frame below is still an older one, stretched
 The mouse has to move ``DRAG_DISTANCE`` before a press becomes a drag, however long it takes. By
 pyqtgraph's own rule, any movement half a second after the press counts as one.
 
-**Dragging a node (WP2.7).** Whether a drag moves the selected node or pans is decided where it
-begins. A press of the left button on the node or its handle never reaches pyqtgraph: from then on,
-until the button is released, every mouse event belongs to this class (``_Press``), which passes it
-on to ``NodeDragging``. Everything else goes to pyqtgraph as before, whose ``ViewBox`` pans. So the
-two can't get into each other's way, also with several buttons down.
+**Dragging a node (WP2.7).** Whether a drag acts on the selected node or pans is decided where it
+begins. A press of the left button on the node or one of its handles never reaches pyqtgraph: from
+then on, until the button is released, every mouse event belongs to this class (``_Press``), which
+passes it on to ``NodeDragging``. Everything else goes to pyqtgraph as before, whose ``ViewBox``
+pans. So the two can't get into each other's way, also with several buttons down.
 
 **A new node from the Builder** is dragged by the mouse events of its item (``gui/builder.py``), as
 that is where the button was pressed. ``point_below`` tells it where in the Scene the cursor is.
@@ -52,7 +52,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QApplication
 
-from wave_dojo.app import Grip
+from wave_dojo.app import Grip, ShapeHandle
 from wave_dojo.app.number_text import MICROMETRE
 from wave_dojo.gui.node_dragging import NodeDragging
 from wave_dojo.gui.overlays import OverlayImage, SceneOverlays, Viewport
@@ -80,13 +80,30 @@ _CURSORS = {
     Grip.ROTATE: Qt.CursorShape.PointingHandCursor,
     Grip.LOCKED: Qt.CursorShape.ForbiddenCursor,
 }
+_CURSORS_ALONG = (  # a line at 0°, 45°, 90° and 135°, counter-clockwise from the right
+    Qt.CursorShape.SizeHorCursor,
+    Qt.CursorShape.SizeBDiagCursor,
+    Qt.CursorShape.SizeVerCursor,
+    Qt.CursorShape.SizeFDiagCursor,
+)
+
+
+def _cursor_for(grip: Grip | ShapeHandle | None) -> Qt.CursorShape:
+    """The mouse cursor that says what a drag would do: for a size, the direction nearest to the
+    one that changes it."""
+    if not isinstance(grip, ShapeHandle):
+        return _CURSORS.get(grip, Qt.CursorShape.ArrowCursor)
+    if grip.direction is None:
+        return Qt.CursorShape.CrossCursor
+    angle = math.degrees(math.atan2(grip.direction[1], grip.direction[0]))  # [°]
+    return _CURSORS_ALONG[round(angle / 45.0) % 4]
 
 
 @dataclass
 class _Press:
     """The left button is down on the selected node."""
 
-    grip: Grip
+    grip: Grip | ShapeHandle
     position: QPointF  # [px] where it was pressed
     cursor: QPointF  # [px] where the mouse is now
     is_drag: bool = False  # it has moved by DRAG_DISTANCE, whatever became of the drag since
@@ -258,7 +275,7 @@ class ScenePlot(pg.PlotWidget):
         if event.button() == _LEFT and self._plot_area().contains(position):
             self.clicked.emit(*self._scene_point(position))
 
-    def _grip_at(self, position: QPointF) -> Grip | None:
+    def _grip_at(self, position: QPointF) -> Grip | ShapeHandle | None:
         """What a drag from a pixel does with the selected node. None: it pans."""
         if not self._plot_area().contains(position):
             return None
@@ -316,7 +333,7 @@ class ScenePlot(pg.PlotWidget):
         self._follow_cursor(event.modifiers())
 
     def _follow_cursor(self, modifiers: Qt.KeyboardModifier) -> None:
-        """Bring the dragged node to the cursor. Does nothing if none is dragged."""
+        """Let the drag follow the cursor. Does nothing if there is none."""
         if self._press is not None and self._dragging.active:
             x, y = self._scene_point(self._press.cursor)  # [m]
             straight, exact = bool(modifiers & _SHIFT), bool(modifiers & _ALT)
@@ -335,13 +352,13 @@ class ScenePlot(pg.PlotWidget):
         self._press = None
         if press.is_drag:
             self._dragging.drop()
-        elif press.grip is not Grip.ROTATE:  # a click on the handle does nothing
+        elif press.grip in (Grip.MOVE, Grip.LOCKED):  # a click on a handle does nothing
             self.clicked.emit(*self._scene_point(press.position))
         self._show_cursor(event.position())
 
     def _show_cursor(self, position: QPointF) -> None:
         """Let the cursor say what a drag from here would do."""
-        shape = _CURSORS.get(self._grip_at(position), Qt.CursorShape.ArrowCursor)
+        shape = _cursor_for(self._grip_at(position))
         if self.viewport().cursor().shape() != shape:
             self.viewport().setCursor(shape)
 

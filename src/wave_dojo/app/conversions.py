@@ -89,6 +89,15 @@ def round_to_step(value: float, step: float) -> float:
     return _without_float_noise(round(value / step) * step)
 
 
+def round_number_below(value: float) -> float:
+    """The largest number 1, 2 or 5 × 10ⁿ that is no larger than a value > 0, in the same unit."""
+    exponent = math.floor(math.log10(value))  # [-]
+    candidates = [
+        float(f"{digit}e{power}") for power in (exponent - 1, exponent) for digit in (1, 2, 5)
+    ]
+    return max(candidate for candidate in candidates if candidate <= value)
+
+
 # ============================================
 # TIMES OF A SOURCE
 # ============================================
