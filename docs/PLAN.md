@@ -83,7 +83,7 @@ The packages build on each other: do them in order, one at a time.
 | WP2.5 Project tree and Properties panel | done | WP2.4 |
 | WP2.5a One-sided Sources | done | WP2.5 |
 | WP2.5b A wavelength per Source | done | WP2.5a |
-| WP2.6 Scene overlays and selection | open | WP2.5b |
+| WP2.6 Scene overlays and selection | done | WP2.5b |
 | WP2.7 Mouse editing | open | WP2.6 |
 | WP2.8 Builder | open | WP2.7 |
 | WP2.9 Acceptance and polish | open | all |
@@ -319,7 +319,7 @@ The packages build on each other: do them in order, one at a time.
   - Changing between wavelength and frequency changes nothing in the Project, and tabbing through the fields doesn't either.
 - **Notes:**
   - **Final test run for WP2.5a and WP2.5b (2026-12-22, idle GPU):** all 1,310 tests not marked `performance` passed, in seven parallel groups in under 3 minutes. Of the 20 marked `performance`, 19 passed, among them the throughput tests, WP2.5a's last criterion. **One failed:** the 2048² playback test (fixed scale), with a GUI stall of 0.28 s during the Precompute (limit 0.25 s). It isn't new: in 5 alternating pairs of runs the longest stall had a median of 0.162 s and a maximum of 0.249 s with the code before WP2.5 (a1324a4), and 0.159 and 0.248 s now.
-  - **Open, for WP2.6** (which profiles the GUI thread anyway): the stalls above 0.2 s come at the very end of the Precompute, in about every third run, also on an idle GPU. Find out what holds the GUI thread there, and fix that instead of raising the limit.
+  - **Open, for WP2.6** (which profiles the GUI thread anyway): the stalls above 0.2 s come at the very end of the Precompute, in about every third run, also on an idle GPU. Find out what holds the GUI thread there, and fix that instead of raising the limit. **Done in WP2.6** (its notes).
   - **Built.** `Source.wavelength` (m, `None` follows the Design Wavelength; the key `wavelength` in the file, missing = `null`) and `Source.emitted_wavelength`. `Scene.shortest_wavelength` and `has_other_wavelengths`. `grid_source` takes the Source's own ω for everything, so the kernel didn't change. `Medium.from_rasterized` now also takes the Sources, for τ_I. `app/conversions.py` holds the rules for cell size and times. In the panel: wavelength, frequency, the switch *Type in* and the button *Design*. `DerivedValues.notes` is shown under *Please note*.
   - **Superposition, measured** (float64 reference, 450 nm at 1 A and 650 nm at 0.7 A, both one-sided, Design Wavelength 550 nm, 10 cells per 450 nm): the field of both together differs from the sum of the two alone by less than 10⁻¹² A. Amplitudes within 0.08% of the set ones in vacuum and 0.02% in glass (n = 1.5). Wavelengths 452.1 and 651.6 nm in vacuum: that is the grid's own error at this resolution, and matches its dispersion relation within 10⁻⁴. Backwards at most 0.08% of the Source's amplitude. The kernel agrees with the reference within 3·10⁻⁵ for four Sources of four wavelengths.
   - **Bit for bit:** hashes of u^n, u^(n−1) and I at four steps up to 2,001, in the five examples, equal to those of the commit before (eac8462). Compared by hand; no test keeps it, because the bits depend on the GPU.
@@ -339,7 +339,7 @@ The packages build on each other: do them in order, one at a time.
     - The panel was looked at in offscreen screenshots only, not in the running program.
 
 ### WP2.6: Scene overlays and selection
-- [ ] **Status**
+- [x] **Status**
 - **Depends on:** WP2.5b
 - **Deliverables:**
   1. **Overlays** in both views (SPEC §6) for Edges, Optical Elements, Sources, Probes and Optical Axes, with halo, selected state and the View menu switch. Overlap icons follow in M3.
@@ -354,6 +354,26 @@ The packages build on each other: do them in order, one at a time.
   - Clicking selects the right node where a Source lies over a Lens and where two elements overlap.
   - An element attached to an Optical Axis is drawn where it is rasterized, and can be selected.
   - 60 Frames per second at 2048² with overlays, in both views.
+- **Notes:**
+  - **Built.** Qt-free in `app/overlays.py`: `scene_outlines`, `edge_outlines`, `node_outlines`, `node_at_point`, and `pieces_within` for clipping. `raster/geometry.py` has `outline_points`, made from the same formulas as `contains`. In the GUI: `gui/overlays.py` (`SceneOverlays`, one for both views; `OverlayImage`, the picture per view; `draw_outlines`) and `gui/scene_plot.py` (`ScenePlot`: painting and clicks). The View menu has *Scene overlays*. What was decided about looks and clicks is in SPEC §6.
+  - **Caching.** Outlines are made again only for another Scene or zoom, and drawn again also after panning or selecting. A Frame only copies the finished picture, and only its tiles that aren't empty. `build_count` and `draw_count` prove it in the tests.
+  - **The stall at the end of a Precompute: found and fixed.** The first Frames compiled the render kernel three times back to back (u^n in either buffer, and I), 0.12 s each, holding the GIL. `Solver.prepare_rendering` now does it when a new grid is allocated, with 10 ms pauses. Six alternating pairs of runs on an idle GPU (2048², offscreen), longest stall *at the end*: 0.10 to 0.16 s before, and 0 in five of six runs now (0.07 s in the other). The longest stall *anywhere* stays at 0.14 to 0.17 s: that is one compilation of the step kernel. The 0.28 s of the final test run didn't occur in the runs before the fix (at most 0.24 s), so that this was its cause is inferred, not shown. A Precompute on a new grid takes 0.15 to 0.2 s longer, and the first Frames come that much sooner.
+  - **Frame cost on the GUI thread,** no GPU, real fullscreen window (two plots of 1806 × 605 px): 6.5 to 6.7 ms before, **3.8 to 4.0 ms now with overlays** for the square 2048² Lens example, of which the overlays are 0.2 to 0.4 ms. For a wide Scene that fills the views 6.5 to 7.4 before, 5.9 to 6.1 now. Gained by leaving out the background below the image, an opaque viewport, and repainting only the Scene's area for a Frame.
+  - **60 Frames per second: met.** 2048², real fullscreen window, both views, overlays shown and a node selected, idle GPU, 4 to 6 runs per scale mode, alternating with the old code: 62.2 to 62.7 Frames/s with either scale mode, the same as without this package. The 16 ms tick limits it to 62.5. Panels were at their default sizes.
+  - **Zooming** costs about 21 ms per wheel step in both views together in a fullscreen window (14 ms without overlays), panning or a changed selection about 10 ms.
+  - **Looked at** (offscreen screenshots with the real solver): double slit and Lens on Red-White-Blue, all eight colormaps, the deepest zoom, rotated elements, one- and two-sided Sources, the Outdated look. On white areas of Red-White-Blue it is the halo that shows a light outline. The window itself was only on screen for the measurements.
+  - **Dimensional check:** the plot counts in µm, the model and all outlines in m, sizes on screen in px. pixel size = view width [µm] · 10⁻⁶ [m/µm] / plot width [px] = [m/px]. Hit distance and arrows: [px] · [m/px] = [m]. Chord √(8 R s) for a deviation s: √([m][m]) = [m].
+  - **No ADR:** nothing here is hard to change.
+  - **For WP2.7:**
+    - `node_outlines(node, path, pixel_size, scene)` gives the outline at any Pose, also for a node that isn't in the Scene; for an Optical Axis it includes the attached elements. Draw it with `draw_outlines` in a second, small layer. Changing the document's overlays per mouse move would cost about 10 ms each time. `Pose.to_local` turns a cursor position into the node's frame.
+    - Handles belong above everything and are hit before `node_at_point`.
+    - Clicks come from pyqtgraph's scene as `ScenePlot.clicked` (at the point where the button was pressed), drags still go to its `ViewBox`. `DRAG_DISTANCE` is the 5 px. `ScenePlot` switches off pyqtgraph's rule that a long press is a drag.
+    - Esc is a window shortcut now (`EditorWindow._deselect`). A drag must accept Esc's `ShortcutOverride` event, or Esc deselects instead of cancelling the drag.
+    - Whatever draws outside the Scene's area must call `viewport().update()` itself: a Frame no longer repaints it. The viewport is opaque, so `ScenePlot.drawBackground` has to fill whatever the image doesn't cover.
+  - **For WP2.8:** `node_outlines` takes a node that isn't in the Scene yet, with any `NodePath`.
+  - **For WP2.9:** the tests marked `performance` were not run, among them the playback test with its 0.25 s stall limit. Measure again with all panels open.
+  - **Tests:** new `test_app_overlays.py` (2 s), `test_gui_overlays.py` (2 s), and one test in `test_solver_rendering.py`. Run and passed, without `performance`: these, and `test_gui_viewer`, `_editor_window`, `_properties`, `_precompute`, `_view_header`, `_transport`, `test_app_simulation`, `_worker`, `test_solver_interface`, `test_raster_shapes`, `test_model_imports`.
+    - **Not run:** all other files, and everything marked `performance`.
 
 ### WP2.7: Mouse editing
 - [ ] **Status**

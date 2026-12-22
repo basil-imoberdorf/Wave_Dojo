@@ -32,6 +32,8 @@ when they start.
   does, with the Draft (``property_editor``). The table of all fields with their units is in
   ``properties``, reading and writing numbers in ``number_text``.
 - ``derived_values``: the values and warnings below the fields (``derived_values``).
+- ``scene_outlines``, ``node_outlines`` and ``node_at_point``: what is drawn over the waves for each
+  node, and which node is at a point (``overlays``).
 - ``tree_entries`` and ``tree_names``: what the Project tree lists (``project_tree``).
 - Absorption length, tidy step and cells per vacuum wavelength (``conversions``).
 """
@@ -120,6 +122,16 @@ from wave_dojo.app.estimates import (
     total_steps,
 )
 from wave_dojo.app.gpu_memory import NotEnoughGpuMemoryError, free_gpu_memory
+from wave_dojo.app.overlays import (
+    Line,
+    Outline,
+    OverlayStyle,
+    edge_outlines,
+    node_at_point,
+    node_outlines,
+    pieces_within,
+    scene_outlines,
+)
 from wave_dojo.app.playback import (
     START_AND_PLAY,
     TARGET_FRAME_RATE,
@@ -183,11 +195,14 @@ __all__ = [
     "FramePipeline",
     "FrameRequest",
     "Leftover",
+    "Line",
     "MachineCalibration",
     "Moment",
     "NodeGroup",
     "NodePath",
     "NotEnoughGpuMemoryError",
+    "Outline",
+    "OverlayStyle",
     "PlaybackClock",
     "PrecomputeController",
     "PrecomputeEstimate",
@@ -222,6 +237,7 @@ __all__ = [
     "derived_values",
     "display_name",
     "duplicate_node",
+    "edge_outlines",
     "estimate_precompute",
     "fixed_value_range",
     "free_gpu_memory",
@@ -236,7 +252,10 @@ __all__ = [
     "move_node_up",
     "new_project",
     "node_at",
+    "node_at_point",
+    "node_outlines",
     "overlap_texts",
+    "pieces_within",
     "placed_element_paths",
     "plan_checkpoints",
     "rename_node",
@@ -246,6 +265,7 @@ __all__ = [
     "save_calibration",
     "scale_mode_of",
     "scale_unit",
+    "scene_outlines",
     "simulation_inputs",
     "solver_gpu_memory",
     "steps_per_period",

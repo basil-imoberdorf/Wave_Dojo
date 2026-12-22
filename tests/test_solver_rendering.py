@@ -346,3 +346,24 @@ def test_render_rejects_invalid_arguments(make_solver, view, output_size, colorm
     solver = make_solver(medium, np.zeros(medium.shape, dtype=np.float32))
     with pytest.raises(ValueError):
         solver.render(view, output_size, Quantity.FIELD, colormap, value_range)
+
+
+def test_preparing_leaves_nothing_to_compile_for_the_first_frames_and_keeps_the_state(make_solver):
+    """Compiling holds the GIL, which stalls the GUI right after a Precompute (WP2.6)."""
+    from wave_dojo.solver.taichi_solver import _render
+
+    medium = open_medium((37, 23))  # a shape no other test uses
+    solver = make_solver(medium, noisy_wave(medium))
+    before = solver.get_state()
+    solver.prepare_rendering()
+    after = solver.get_state()
+    assert after.step_number == before.step_number
+    assert np.array_equal(after.field, before.field)
+    assert np.array_equal(after.intensity, before.intensity)
+
+    compiled = len(_render._primal.compiled_kernels)
+    for _ in range(2):  # u^n is in the other buffer after a step
+        for quantity in Quantity:
+            solver.render(whole_view(medium), (20, 10), quantity, index_table(), (-1.0, 1.0))
+        solver.step(1)
+    assert len(_render._primal.compiled_kernels) == compiled

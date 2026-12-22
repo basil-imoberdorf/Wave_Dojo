@@ -220,7 +220,9 @@ class Simulation:
         if new_fields:
             # Taichi compiles the copy kernels of get_state and set_state on first use, per
             # field (about 0.3 s at 2048²). Do it now, so the first seek is as quick as the rest.
+            # The same for the render kernel, or the first Frames would stall the GUI.
             solver.set_state(solver.get_state())
+            solver.prepare_rendering()
         solver.load_sources(scene.sources, scene.design_wavelength)
         store = CheckpointStore(plan)
         self._store = store

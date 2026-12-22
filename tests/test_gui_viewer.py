@@ -22,8 +22,9 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from wave_dojo.app import value_range_of  # noqa: E402
 from wave_dojo.gui.main import main  # noqa: E402
+from wave_dojo.gui.overlays import SceneOverlays  # noqa: E402
 from wave_dojo.gui.views import MICROMETRE, LinkedViews, WaveView  # noqa: E402
-from wave_dojo.model import FieldColormap, ScaleMode  # noqa: E402
+from wave_dojo.model import FieldColormap, ScaleMode, Scene  # noqa: E402
 from wave_dojo.model.project_json import load_project  # noqa: E402
 from wave_dojo.solver import Quantity  # noqa: E402
 
@@ -39,7 +40,10 @@ def application():
 
 @pytest.fixture
 def view(application):
-    view = WaveView(Quantity.FIELD, SCENE_SIZE, 50e-9)
+    scene = Scene(
+        width=SCENE_SIZE[0], height=SCENE_SIZE[1], cell_size=50e-9, design_wavelength=1e-6
+    )
+    view = WaveView(Quantity.FIELD, SCENE_SIZE, scene.cell_size, SceneOverlays(scene))
     view.resize(600, 400)
     view.show()
     application.processEvents()

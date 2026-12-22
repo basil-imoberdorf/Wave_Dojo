@@ -186,7 +186,7 @@ app services                        Precompute, playback clock, estimates, docum
   - `sample_line(start, end, sample_count, field or intensity)` for Probes: points in Scene coordinates, interpolated bilinearly between cell centres. Between the outermost cell centres and the grid edge, the nearest centre's value is used. Points outside the grid are an error.
 
   It must stay small enough to reimplement with CuPy or Warp.
-- **Threading:** all Taichi calls happen on one dedicated worker thread. The GUI talks to it through a queue and never blocks on it. The worker thread also initializes Taichi, because Taichi is bound to the thread that initialized it: it compiles kernels only there, and only that thread holds the CUDA context. Taichi holds the GIL during its calls (about 35 ms per Checkpoint copy at 2048², and while it waits for the GPU), so the worker steps in chunks of about 25 ms.
+- **Threading:** all Taichi calls happen on one dedicated worker thread. The GUI talks to it through a queue and never blocks on it. The worker thread also initializes Taichi, because Taichi is bound to the thread that initialized it: it compiles kernels only there, and only that thread holds the CUDA context. Taichi holds the GIL during its calls (about 35 ms per Checkpoint copy at 2048², and while it waits for the GPU), so the worker steps in chunks of about 25 ms. Compiling a kernel holds it for about 0.12 s, so the kernels that render Frames are compiled together with a new grid's fields, with a pause after each, not when the first Frames need them (WP2.6).
 - **Rendering:** crop, resample, colormap and scale on the GPU. Only the screen-sized image crosses to the host: 1.7 ms for 1024² pixels and 3 ms for 1920 × 1080, kernel included (about 0.3 ms more since the auto scale, WP2.3). Full-field copies are only for tests and export.
 - **Frames:** the GUI keeps at most one Frame request with the worker. Newer requests replace a waiting one, so playback, scrubbing and zooming always show the newest state and never queue up.
 
@@ -357,8 +357,18 @@ A new item is named after its type with the lowest free number ("Lens 1").
 | Selected node | thicker outline and its handles |
 | Overlaps | a warning icon |
 
+- **Always the present Scene:** also over Outdated Frames. A Draft never shows.
+- **Outlines show the true shape**, not the cells' staircase, and all of it, also where it reaches beyond the Scene. Curves deviate from it by at most 0.05 screen pixels at any zoom.
+- **Sizes on screen don't change with the zoom:** line widths, a Point Source's dot, and the arrows, which start at the middle of a Source's line.
+- An **Optical Axis** runs from its origin, where the first Gap begins, to the border of the Scene, or to the end of its last element if that is further.
+- With the Scene selected in the tree, its Edges are the thicker lines.
+- The overlays are shown whenever the program starts: the switch in the View menu isn't remembered.
+
 **Mouse and keyboard**, the same in both views:
-- A click selects the topmost node. A click on empty space or Esc deselects. One node is selected at a time, and the views, the Project tree and the Properties panel share the selection.
+- A click selects the topmost node: Sources, then Probes, then Optical Axes, each within 6 px of what is drawn, then the last Optical Element in tree order that contains the point. If there is none, an Optical Element whose outline is within 6 px, so that thin ones can be hit too. Edges are not hit.
+- A press that moves by 5 px or more is a drag, however long it takes, and selects nothing. While the overlays are hidden, clicks don't change the selection.
+- A click into a view first applies a value that is still being typed. In a text field, Esc works on the field (see *Properties panel*) and keeps the selection.
+- A click on empty space or Esc deselects. One node is selected at a time, and the views, the Project tree and the Properties panel share the selection.
 - Dragging the selected node moves it. Dragging anywhere else pans, so panning never moves an element by accident. Middle-drag always pans. Esc during a drag cancels it.
 - A round handle rotates the selected node about its Pose's position.
 - Shift keeps a move horizontal or vertical, and a rotation at multiples of 15°.

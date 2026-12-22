@@ -75,6 +75,11 @@ leaves each pixel's value in the output array, as the bits of a float32, and fin
 for the automatic range. The second replaces the values by colours, so no further memory is
 needed. The maximum is a reduction, but only the display reads it (ADR 0002).
 
+**Compiling and the GIL (WP2.6).** Compiling a kernel holds the GIL for about 0.12 s, and ``render``
+has three instances per grid: u^n in either buffer, and I. Left to the first Frames, they came back
+to back with no gap for the GUI thread, which then stood still for up to 0.28 s right after a
+Precompute. ``prepare_rendering`` compiles them ahead, with a pause after each.
+
 Taichi must be initialized once per process before a solver is created: ``initialize_taichi()``.
 **Taichi is bound to the thread that initialized it.** It compiles only there (an assertion in
 Taichi's LLVM context), and only that thread has the CUDA context. Every solver call must
@@ -82,6 +87,7 @@ therefore come from that thread (SPEC §4: one dedicated worker thread).
 """
 
 import math
+import time
 from collections.abc import Sequence
 
 import numpy as np
@@ -125,6 +131,7 @@ _EDGE_TOLERANCE_CELLS = 1e-6  # [-] sample points this close outside the grid st
 # worth of cells), low enough not to slow down loops that always launch the full number: those
 # whose length is an argument, as in ``_render`` (module docstring, WP1.16).
 MAXIMUM_BLOCKS_PER_LAUNCH = 32_768  # [-]
+GIL_PAUSE = 0.01  # [s] after a compilation: long enough for the GUI thread to catch up
 THREADS_PER_BLOCK = 128  # [-] Taichi's default for every loop, here also the most it allows
 
 
@@ -1033,6 +1040,14 @@ class TaichiSolver(Solver):
             pixels=output.view(np.uint8).reshape(geometry.height, geometry.width, 4),
             value_range=value_range.range_up_to(automatic_high) if automatic else (low, high),
         )
+
+    def prepare_rendering(self) -> None:
+        """Compile every instance of the render kernel (module docstring)."""
+        self._check_open()
+        output, table = np.empty((1, 1), dtype=np.uint32), np.zeros(1, dtype=np.uint32)
+        for source in (self._first_buffer, self._second_buffer, self._intensity):
+            _render(source, output, table, *(0.0,) * 4, 1, *(0.0,) * 5, 1.0, 0.0)  # one pixel
+            time.sleep(GIL_PAUSE)
 
     # --------------------------------------------
     # Probes

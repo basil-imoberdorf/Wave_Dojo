@@ -13,38 +13,41 @@ would hardly change. ``LinkedViews`` decides it per view by comparing the run an
 with the current one, so an image that is still on screen when a new run begins stays grey until
 its own replacement arrives.
 
-``WaveView`` is one view: its header strip (``view_header.py``) above the plot. A Frame brings its
-value range along, so the colour bar in the header always belongs to the image below it.
+``WaveView`` is one view: its header strip (``view_header.py``) above the plot (``scene_plot.py``,
+which also draws the Scene overlays and reports clicks). A Frame brings its value range along, so
+the colour bar in the header always belongs to the image below it.
 
 ``LinkedViews`` stacks the two views and keeps them at the same zoom. It shows a Project: its
-Scene's size, its Display settings, and Frames of it.
+Scene's size and overlays, its Display settings, and Frames of it. The overlays are always the
+present Scene's, also over an Outdated Frame.
 """
 
 from dataclasses import replace
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QRectF, Qt
+from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QGraphicsRectItem, QSplitter, QVBoxLayout, QWidget
 
 from wave_dojo.app import (
     Frame,
     FrameRequest,
+    NodePath,
     PrecomputeRun,
     ViewRequest,
     colormap_of,
     scale_unit,
     value_range_of,
 )
+from wave_dojo.gui.overlays import SceneOverlays
+from wave_dojo.gui.scene_plot import MICROMETRE, ScenePlot
 from wave_dojo.gui.view_header import ViewHeader
 from wave_dojo.model import DisplaySettings, Project
 from wave_dojo.solver import Quantity
 from wave_dojo.solver.rendering import RenderedImage
 
-MICROMETRE = 1e-6  # [m]
-BACKGROUND = "#262626"  # around the Scene, distinct from wildfire's black at u = 0
-SCENE_OUTLINE = QColor(110, 110, 110)
+SCENE_OUTLINE = QColor(110, 110, 110)  # below the overlays, so it shows when they are hidden
 MINIMUM_VIEW_CELLS = 8  # [cells] the deepest zoom shows this many cells across
 FIT_PADDING = 0.02  # [-] space around a fitted Scene, per side, in Scene sizes
 LEFT_AXIS_WIDTH = 52  # [px] fixed, so that the plots keep their width while zooming
@@ -89,7 +92,7 @@ class FrameItem(pg.GraphicsObject):
 
     def __init__(self) -> None:
         super().__init__()
-        self.scene_rectangle = QRectF()  # [µm] of the Scene the image shows
+        self._scene_rectangle = QRectF()  # [µm]
         self._buffer: np.ndarray | None = None
         self._image: QImage | None = None
         self._rectangle = QRectF()
@@ -108,8 +111,20 @@ class FrameItem(pg.GraphicsObject):
             self._outdated = outdated
             self.update()
 
+    @property
+    def scene_rectangle(self) -> QRectF:
+        """Where the Scene of the image lies [µm]. Beyond it, the image is transparent."""
+        return self._scene_rectangle
+
+    @scene_rectangle.setter
+    def scene_rectangle(self, rectangle: QRectF) -> None:
+        if rectangle != self._scene_rectangle:
+            self._scene_rectangle = rectangle
+            self.update()
+
     def set_frame(self, image: np.ndarray, rectangle: QRectF) -> None:
         height, width, _ = image.shape
+        was_empty = self.is_empty
         self._buffer = np.ascontiguousarray(image)  # the QImage borrows this memory
         # Transparent pixels are (0, 0, 0, 0) and all others opaque, so the colours are valid
         # premultiplied ones, which Qt draws without converting them first.
@@ -120,11 +135,25 @@ class FrameItem(pg.GraphicsObject):
         if rectangle != self._rectangle:
             self.prepareGeometryChange()
             self._rectangle = QRectF(rectangle)
-        self.update()
+            self.update()
+        elif was_empty or self._scene_rectangle.isEmpty():
+            self.update()
+        else:  # as in playback: beyond the Scene nothing changes, so nothing is painted again
+            self.update(rectangle.intersected(self._scene_rectangle))
 
     @property
     def is_empty(self) -> bool:
         return self._image is None
+
+    def covered_rectangle(self) -> QRectF:
+        """The area [µm] whose pixels are all opaque: the Scene, as far as the image shows it,
+        less one pixel of the image on each side. Empty if there is none."""
+        if self._image is None:
+            return QRectF()
+        width = self._rectangle.width() / self._image.width()  # [µm] of one pixel
+        height = self._rectangle.height() / self._image.height()  # [µm]
+        covered = self._rectangle.intersected(self._scene_rectangle)
+        return covered.adjusted(width, height, -width, -height)
 
     def clear(self) -> None:
         """Draw nothing."""
@@ -170,6 +199,7 @@ class WaveView(QWidget):
         quantity: what the view shows, u or I.
         scene_size: (width, height) [m] of the visible Scene.
         cell_size: dx [m], which sets the deepest zoom.
+        overlays: what to draw over the waves.
     """
 
     def __init__(
@@ -177,11 +207,12 @@ class WaveView(QWidget):
         quantity: Quantity,
         scene_size: tuple[float, float],
         cell_size: float,
+        overlays: SceneOverlays,
     ) -> None:
         super().__init__()
         self.quantity = quantity
         self.header = ViewHeader(quantity)
-        self.plot_widget = pg.PlotWidget(background=BACKGROUND)
+        self.plot_widget = ScenePlot(overlays)
         self.setFocusProxy(self.plot_widget)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -203,6 +234,7 @@ class WaveView(QWidget):
         self.frame_item = FrameItem()
         self.frame_run: PrecomputeRun | None = None  # where the image came from
         self.view_box.addItem(self.frame_item)
+        self.plot_widget.frame_item = self.frame_item
         self._outline = QGraphicsRectItem()
         pen = QPen(SCENE_OUTLINE)
         pen.setCosmetic(True)  # one screen pixel wide at any zoom
@@ -310,8 +342,10 @@ class LinkedViews(QSplitter):
     hasn't zoomed or panned, that means the whole Scene stays fitted.
 
     **What is shown** follows from the Project given to ``show_project``: call it after every
-    change of the Scene or the Display settings.
+    change of the Scene or the Display settings. ``show_selection`` marks the selected node.
     """
+
+    clicked = Signal(float, float, float)  # x and y [m] in the Scene, and the zoom [m per pixel]
 
     def __init__(self, project: Project) -> None:
         super().__init__(Qt.Orientation.Vertical)
@@ -319,8 +353,9 @@ class LinkedViews(QSplitter):
         self._project = project
         self._current_run: PrecomputeRun | None = None
         scene = project.scene
+        self.overlays = SceneOverlays(scene)
         self.field_view, self.intensity_view = (
-            WaveView(quantity, (scene.width, scene.height), scene.cell_size)
+            WaveView(quantity, (scene.width, scene.height), scene.cell_size, self.overlays)
             for quantity in (Quantity.FIELD, Quantity.INTENSITY)
         )
         self.views = (self.field_view, self.intensity_view)
@@ -335,6 +370,9 @@ class LinkedViews(QSplitter):
                 lambda *_arguments, view=view: self._on_range_changed(view)
             )
             view.view_box.sigResized.connect(lambda *_arguments, view=view: self._on_resized(view))
+            view.plot_widget.clicked.connect(
+                lambda x, y, view=view: self.clicked.emit(x, y, view.plot_widget.pixel_size())
+            )
         self._show_display()
 
     # --------------------------------------------
@@ -345,12 +383,28 @@ class LinkedViews(QSplitter):
         """Take over a changed Project. Frames shown stay until new ones arrive or ``clear``."""
         previous, scene = self._project.scene, project.scene
         self._project = project
+        self.overlays.show_scene(scene)
+        self._repaint()
         size = (scene.width, scene.height)
         if (*size, scene.cell_size) != (previous.width, previous.height, previous.cell_size):
             for view in self.views:
                 view.set_scene(size, scene.cell_size)
             self._apply_area()
         self._show_display()
+
+    def show_selection(self, path: NodePath | None) -> None:
+        """Mark a node of the Project shown, or none."""
+        self.overlays.show_selection(path)
+        self._repaint()
+
+    def set_overlays_visible(self, visible: bool) -> None:
+        """Show or hide everything that is drawn over the waves."""
+        self.overlays.set_visible(visible)
+        self._repaint()
+
+    def _repaint(self) -> None:
+        for view in self.views:
+            view.plot_widget.viewport().update()
 
     @property
     def visible_views(self) -> tuple[WaveView, ...]:

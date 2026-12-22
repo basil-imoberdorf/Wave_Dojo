@@ -5,8 +5,8 @@
 - ``Document`` and ``ProjectFiles`` (``wave_dojo.app``): the open Project, its history and files,
 - ``FileMenu`` with its ``Dialogs``,
 - ``ProjectTree`` and ``PropertiesPanel``: the nodes, and what the selected one is made of,
-- ``LinkedViews``: the Field view and Intensity view, showing the Project, each below a
-  ``ViewHeader`` with its display controls,
+- ``LinkedViews``: the Field view and Intensity view, showing the Project with its overlays, each
+  below a ``ViewHeader`` with its display controls,
 - ``PrecomputeController`` (``wave_dojo.app``): when to Precompute, and which run is current,
   with its ``PrecomputeBar`` in the status bar,
 - ``Player``: playback and the Frame loop,
@@ -24,10 +24,11 @@ on the ``SimulationWorker`` thread.
 **The layout** of the panels, the size of the window and of the views are remembered in the user's
 settings. Which views are visible belongs to the Project's Display settings.
 
-**The selected node.** The document has the selection, and the tree, the panel and the actions of
-the Edit menu (which the tree's context menu shares) follow it. A text field keeps the keys of those
-actions for itself (``text_fields.py``). What is typed and not applied yet is applied before an
-action or a file command. Undo with a Draft open discards the Draft first.
+**The selected node.** The document has the selection, and the tree, the panel, the overlays in the
+views and the actions of the Edit menu (which the tree's context menu shares) follow it. A click
+into a view selects the topmost node there, or nothing (``node_at_point``), and Esc nothing. A text
+field keeps the keys of those actions for itself (``text_fields.py``). What is typed and not applied
+yet is applied before an action or a file command. Undo with a Draft open discards the Draft first.
 """
 
 from collections.abc import Callable
@@ -69,6 +70,7 @@ from wave_dojo.app import (
     move_node_down,
     move_node_up,
     new_project,
+    node_at_point,
     rename_node,
     render_frame,
     replace_node,
@@ -159,6 +161,7 @@ class EditorWindow(QMainWindow):
         self._show_simulation()
         self._show_display()
         self._show_nodes()
+        self.views.show_selection(self.document.selection)
 
     @property
     def result(self) -> PrecomputeResult | None:
@@ -287,6 +290,10 @@ class EditorWindow(QMainWindow):
             self.view_actions[quantity] = action
         view_menu.addSeparator()
         view_menu.addAction("Fit &Scene", QKeySequence(Qt.Key.Key_Home), self.views.fit_scene)
+        self.overlays_action = view_menu.addAction("Scene &overlays")
+        self.overlays_action.setCheckable(True)
+        self.overlays_action.setChecked(True)
+        self.overlays_action.toggled.connect(self.views.set_overlays_visible)
         view_menu.addAction("F&ullscreen", QKeySequence(Qt.Key.Key_F11), self.toggle_fullscreen)
 
     def _connect_parts(self) -> None:
@@ -314,6 +321,8 @@ class EditorWindow(QMainWindow):
             self._connect_header(view.header)
         # A text field with the focus takes the Space key for itself: Qt asks it first.
         QShortcut(QKeySequence(Qt.Key.Key_Space), self, activated=self.player.toggle_play)
+        QShortcut(QKeySequence(Qt.Key.Key_Escape), self, activated=self._deselect)
+        self.views.clicked.connect(self._on_view_clicked)
 
     def _connect_header(self, header: ViewHeader) -> None:
         """Let the display controls of one view change the document."""
@@ -379,6 +388,15 @@ class EditorWindow(QMainWindow):
         if path is not None and path.index is not None:
             self.document.apply(operation(self.document.project, path))
 
+    def _on_view_clicked(self, x: float, y: float, pixel_size: float) -> None:
+        """Select the topmost node at a point [m] in a view, or nothing."""
+        self.finish_typing()  # the values typed belong to the node selected until now
+        if self.views.overlays.visible:  # what can't be seen can't be meant
+            self.document.select(node_at_point(self.document.project, x, y, pixel_size))
+
+    def _deselect(self) -> None:
+        self.document.select(None)
+
     def _start_renaming(self) -> None:
         self.properties.finish_typing()
         self.tree_panel.show()  # the name is typed there
@@ -414,6 +432,7 @@ class EditorWindow(QMainWindow):
             self._show_status(self._status)  # it also says if the recovery copy failed
         if change & (Change.OPENED | Change.SCENE | Change.SELECTION):
             self._show_nodes()
+            self.views.show_selection(self.document.selection)
         self.properties.follow_document(opened=bool(change & Change.OPENED))
 
     def _show_nodes(self) -> None:

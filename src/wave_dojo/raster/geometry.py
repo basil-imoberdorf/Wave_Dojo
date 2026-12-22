@@ -3,7 +3,11 @@
 Each placed Optical Element (a Lens, Curved Mirror or Basic Shape) is described here by
 - ``local_bounds(element)``: its bounding box in its local frame [m], and
 - ``contains(element, local_x, local_y)``: a boolean array saying which points [m], given in the
-  local frame, lie inside it. Points on the boundary count as inside.
+  local frame, lie inside it. Points on the boundary count as inside,
+- ``boundary_points(element, spacing)``: points everywhere on its boundary, for the rasterizer,
+- ``outline_points(element, tolerance)``: its boundary as one closed line, for the interface. Both
+  take a surface's points from the formula of the inside test, so what is drawn is what the grid
+  holds.
 
 The conventions are those of ``wave_dojo.model.elements``: a Lens or Curved Mirror has its front
 vertex at local x = -t/2, light travels along local +x, and a radius R > 0 has its centre of
@@ -24,6 +28,8 @@ from wave_dojo.model import (
     Rectangle,
     surface_sag,
 )
+
+MAXIMUM_OUTLINE_POINTS = 100_000  # [-] per curve, reached only by shapes far larger than a Scene
 
 type PlacedElement = Lens | CurvedMirror | BasicShape
 
@@ -180,6 +186,62 @@ def boundary_points(element: PlacedElement, spacing: float) -> tuple[np.ndarray,
         case BasicShape(geometry=Polygon() as polygon):
             return _polygon_points(polygon.vertices, spacing)
     raise TypeError(f"Cannot rasterize a {type(element).__name__}")
+
+
+def outline_points(element: PlacedElement, tolerance: float) -> tuple[np.ndarray, np.ndarray]:
+    """The element's outline as one closed line in its local frame: the corners (local_x, local_y)
+    [m] of a polygon, in order, the first one not repeated at the end.
+
+    The corners lie on the true boundary, and no point of the boundary is further than
+    ``tolerance`` [m] from the line. Straight pieces have no points between their ends.
+    """
+    match element:
+        case Lens():
+            surfaces = (
+                (element.radius_1, -element.centre_thickness / 2),
+                (element.radius_2, element.centre_thickness / 2),
+            )
+        case CurvedMirror():
+            surfaces = (
+                (element.radius, -element.thickness / 2),
+                (element.radius, element.thickness / 2),
+            )
+        case BasicShape(geometry=Rectangle() as rectangle):
+            half_width = rectangle.width / 2  # [m]
+            half_height = rectangle.height / 2  # [m]
+            return (
+                np.array([-half_width, half_width, half_width, -half_width]),
+                np.array([-half_height, -half_height, half_height, half_height]),
+            )
+        case BasicShape(geometry=Circle(radius=radius)):
+            x, y = _ellipse_points(radius, radius, _chord_length(radius, tolerance))
+            return x[:-1], y[:-1]
+        case BasicShape(geometry=Ellipse(semi_axis_x=semi_axis_x, semi_axis_y=semi_axis_y)):
+            # An ellipse is a squeezed circle, and squeezing only brings the chords closer.
+            chord = _chord_length(max(semi_axis_x, semi_axis_y), tolerance)  # [m]
+            x, y = _ellipse_points(semi_axis_x, semi_axis_y, chord)
+            return x[:-1], y[:-1]
+        case BasicShape(geometry=Polygon() as polygon):
+            corners = np.array(polygon.vertices)
+            return corners[:, 0], corners[:, 1]
+        case _:
+            raise TypeError(f"Cannot outline a {type(element).__name__}")
+    half_aperture = element.clear_aperture / 2  # [m]
+    (front_x, front_y), (rear_x, rear_y) = (
+        _surface_points(radius, vertex_x, half_aperture, _chord_length(radius, tolerance))
+        for radius, vertex_x in surfaces
+    )
+    # up along the front surface and down along the rear one; the rims are the lines between
+    return np.concatenate([front_x, rear_x[::-1]]), np.concatenate([front_y, rear_y[::-1]])
+
+
+def _chord_length(radius: float, tolerance: float) -> float:
+    """The longest step [m] along an arc of this radius [m] whose chord stays within a tolerance
+    [m] of the arc: an arc of length a bulges by at most a² / (8 |R|)."""
+    if math.isinf(radius):
+        return math.inf
+    longest_curve = 2 * math.pi * abs(radius)  # [m]
+    return max(math.sqrt(8 * abs(radius) * tolerance), longest_curve / MAXIMUM_OUTLINE_POINTS)
 
 
 def _point_count(length: float, spacing: float) -> int:

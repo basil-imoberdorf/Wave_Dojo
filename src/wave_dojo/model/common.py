@@ -226,3 +226,14 @@ class Pose:
             self.x + cos_angle * local_x - sin_angle * local_y,
             self.y + sin_angle * local_x + cos_angle * local_y,
         )
+
+    def to_local(self, scene_x: float, scene_y: float) -> tuple[float, float]:
+        """The point in this Pose's local frame [m] of a point in Scene coordinates [m]."""
+        cos_angle = math.cos(self.angle)
+        sin_angle = math.sin(self.angle)
+        offset_x = scene_x - self.x  # [m]
+        offset_y = scene_y - self.y  # [m]
+        return (
+            cos_angle * offset_x + sin_angle * offset_y,
+            -sin_angle * offset_x + cos_angle * offset_y,
+        )

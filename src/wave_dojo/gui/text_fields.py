@@ -1,9 +1,9 @@
 """Text fields that keep the keyboard for themselves while the user types (SPEC §6).
 
-The window's shortcuts act on the selected node: Delete, Ctrl+D, the arrow keys. Qt asks the widget
-with the focus first (a ``ShortcutOverride`` event), and a ``QLineEdit`` claims the keys it uses,
-such as Delete, Space and Home, but not the others. ``GuardedLineEdit`` claims those too. Use it
-for every text field in the window.
+The window's shortcuts act on the selected node: Delete, Ctrl+D, the arrow keys, Esc (deselects). Qt
+asks the widget with the focus first (a ``ShortcutOverride`` event), and a ``QLineEdit`` claims the
+keys it uses, such as Delete, Space and Home, but not the others. ``GuardedLineEdit`` claims those
+too. Use it for every text field in the window.
 
 ``TypedField`` is a field of the Properties panel. A text applies as a whole, when the user presses
 Enter or Tab or goes elsewhere, never at a keystroke.
@@ -20,7 +20,7 @@ _CONTROL = Qt.KeyboardModifier.ControlModifier
 def is_node_shortcut(event: QKeyEvent) -> bool:
     """Whether a key does something to the selected node when no text field has the focus."""
     key = event.key()
-    return key in (*_ARROWS, Qt.Key.Key_F2, Qt.Key.Key_Delete) or (
+    return key in (*_ARROWS, Qt.Key.Key_F2, Qt.Key.Key_Delete, Qt.Key.Key_Escape) or (
         key == Qt.Key.Key_D and event.modifiers() == _CONTROL
     )
 

@@ -375,6 +375,10 @@ class Solver(ABC):
         algorithm is in ``rendering.py``.
         """
 
+    def prepare_rendering(self) -> None:  # noqa: B027 (optional, so not abstract)
+        """Do now what the first renders on a new grid would otherwise take extra time for, such
+        as compiling. The state is kept. A solver without such work leaves this out."""
+
     def render_geometry(self, view: ViewRectangle, output_size: tuple[int, int]) -> RenderGeometry:
         """Where the pixels of a render lie on this solver's grid (``rendering.py``)."""
         medium = self.medium
