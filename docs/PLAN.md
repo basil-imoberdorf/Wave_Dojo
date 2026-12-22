@@ -454,7 +454,8 @@ The packages build on each other: do them in order, one at a time.
   - 60 Frames per second at 2048² with overlays, both views and all panels open. Seeks under 0.5 s.
   - The whole test suite passes, the performance tests on an idle GPU.
   - A dimensional check of every conversion between the interface and the model (µm, Periods, degrees, absorption length).
-- **Remains open:** the user's own test (first point above), which goes on with WP2.10 and WP2.11, and a last complete test run after them.
+- **Remains open:** the user's final word on their own test (first point above), which went on with WP2.10 and WP2.11.
+- **Last complete test run (2026-12-22, 19:18 to 19:24, idle GPU, 9687b6b, so with WP2.10 and WP2.11):** all 1,814 tests not marked `performance` passed, in seven parallel groups in under 3 minutes. All 22 marked `performance` passed, alone, in 2.5 minutes. The application opened and played all examples without a Traceback.
 - **From the user's test, first round:**
   - **Bug, fixed:** switching the automatic Precompute off lasted only until the next drag. The views kept the Project from before a change of the Simulation settings and made the drag's Edit from it, which also brought back an earlier duration. `EditorWindow._on_document_change` now hands them every change. Test: `test_simulation_settings_survive_every_edit_in_the_views`.
   - Alt during a drag seemed to do nothing: it leaves out the tidy step (0.1 µm), which is less than a pixel at the usual zoom. It shows only near the centre line and in rotations.
