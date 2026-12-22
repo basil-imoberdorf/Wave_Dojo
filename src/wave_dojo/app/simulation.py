@@ -31,12 +31,12 @@ Checkpoints are dropped as soon as a new Precompute starts, so two runs never sh
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from wave_dojo.app.calibration import MachineCalibration
 from wave_dojo.app.checkpoints import CheckpointStore
 from wave_dojo.app.estimates import PrecomputeEstimate, estimate_precompute, system_memory
-from wave_dojo.model import Project
+from wave_dojo.model import Project, Scene
 from wave_dojo.raster import Overlap, rasterize
 from wave_dojo.solver import Medium, Solver
 
@@ -46,6 +46,35 @@ CHUNK_GROWTH_LIMIT = 2.0  # [-] a chunk grows at most this factor over the previ
 
 type ProgressCallback = Callable[[int, int], None]  # (steps done, total steps) [-]
 type SolverFactory = Callable[[Medium], Solver]
+
+
+@dataclass(frozen=True, kw_only=True)
+class SimulationInputs:
+    """Everything a Precompute depends on. Equal inputs give the same Checkpoints (SPEC §4.1)."""
+
+    scene: Scene  # without Probes and names, and with every Optical Axis taken apart
+    duration: float  # [s]
+    checkpoint_budget: int | None  # [byte] None: the machine's default
+
+
+def simulation_inputs(project: Project) -> SimulationInputs:
+    """What a Precompute of the Project depends on, to compare with another Project's.
+
+    An Optical Axis counts only through the elements it places, as in the rasterizer, so an empty
+    one makes no difference."""
+    scene = project.scene
+    return SimulationInputs(
+        scene=replace(
+            scene,
+            optical_elements=tuple(
+                replace(element, name="") for element in scene.placed_optical_elements()
+            ),
+            sources=tuple(replace(source, name="") for source in scene.sources),
+            probes=(),
+        ),
+        duration=project.simulation.duration,
+        checkpoint_budget=project.simulation.checkpoint_budget,
+    )
 
 
 @dataclass(frozen=True, kw_only=True)

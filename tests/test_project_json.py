@@ -54,9 +54,11 @@ DESIGN_WAVELENGTH = 500e-9  # [m]
 
 @pytest.fixture
 def full_project() -> Project:
-    """A Project that uses every element, geometry, Material, Source shape and time signal."""
+    """A Project that uses every element, geometry, Material, Source shape and time signal, and
+    a name on every kind of node (the others have none)."""
     bk7 = LibraryMaterial(name="N-BK7")
     plano_convex = Lens(
+        name="Collimator",
         radius_1=12.3e-6,
         radius_2=math.inf,
         centre_thickness=2.1e-6,
@@ -64,6 +66,7 @@ def full_project() -> Project:
         material=bk7,
     )
     axis = OpticalAxis(
+        name="Optical Axis 1",
         pose=Pose(3e-6, 10e-6, math.radians(10.0)),
         entries=[
             AxisEntry(gap=2e-6, element=plano_convex),
@@ -84,12 +87,14 @@ def full_project() -> Project:
         edges=Edges(periodic_y=True, left=EdgeKind.ABSORBING, right=EdgeKind.REFLECTIVE),
         optical_elements=[
             BasicShape(
+                name="Prism µ",
                 pose=Pose(30e-6, 5e-6, 0.25),
                 geometry=Polygon(vertices=[(0.0, 0.0), (4e-6, 0.0), (2e-6, 3.4641e-6)]),
                 material=LibraryMaterial(name="N-SF11"),
             ),
             axis,
             CurvedMirror(
+                name="Curved Mirror 1",
                 pose=Pose(35e-6, 15e-6, math.pi),
                 radius=-30e-6,
                 clear_aperture=8e-6,
@@ -108,6 +113,7 @@ def full_project() -> Project:
         ],
         sources=[
             Source(
+                name="Laser",
                 pose=Pose(1e-6, 10e-6),
                 amplitude=1.0,
                 shape=GaussianBeam(waist=2e-6, focus_distance=15e-6),
@@ -133,7 +139,7 @@ def full_project() -> Project:
                 time_signal=WavePacket(),
             ),
         ],
-        probes=[Probe(pose=Pose(25e-6, 10e-6, 0.1), length=10e-6)],
+        probes=[Probe(name="Focus", pose=Pose(25e-6, 10e-6, 0.1), length=10e-6)],
     )
     return Project(
         scene=scene,
@@ -145,6 +151,8 @@ def full_project() -> Project:
             intensity_colormap=IntensityColormap.VIRIDIS,
             gain=2.5,
             scale_mode=ScaleMode.AUTO,
+            intensity_gain=0.5,
+            intensity_scale_mode=ScaleMode.FIXED,
             playback_speed=0.25,
             intensity_view_visible=False,
         ),
@@ -197,6 +205,48 @@ def test_minimal_file_gets_defaults():
     assert project.display == DisplaySettings()
     assert project.simulation.checkpoint_budget is None
     assert project.simulation.auto_precompute is True
+
+
+def test_names_and_unlinked_display_settings_are_in_the_file(full_project):
+    data = project_to_dict(full_project)
+    axis = data["scene"]["optical_elements"][1]
+    assert axis["name"] == "Optical Axis 1"
+    assert [entry["element"]["name"] for entry in axis["entries"]] == ["Collimator", ""]
+    assert data["scene"]["sources"][0]["name"] == "Laser"
+    assert data["scene"]["probes"][0]["name"] == "Focus"
+    assert data["display"]["intensity_gain"] == 0.5
+    assert data["display"]["intensity_scale_mode"] == "fixed"
+
+
+def test_linked_display_settings_are_null():
+    data = project_to_dict(project_from_dict(minimal_project_dict()))
+    assert data["display"]["intensity_gain"] is None
+    assert data["display"]["intensity_scale_mode"] is None
+    assert project_from_dict(data).display == DisplaySettings()
+
+
+@pytest.mark.parametrize(
+    ("present", "missing"),
+    [
+        ({"intensity_gain": 2.0}, "intensity_scale_mode"),
+        ({"intensity_scale_mode": "auto"}, "intensity_gain"),
+        ({"intensity_gain": 2.0, "intensity_scale_mode": None}, "intensity_scale_mode"),
+    ],
+)
+def test_one_intensity_setting_without_the_other_is_rejected(present, missing):
+    data = minimal_project_dict()
+    data["display"] = present
+    with pytest.raises(ProjectError, match=rf"display: DisplaySettings.* but {missing} is not"):
+        project_from_dict(data)
+
+
+def test_a_name_must_be_text():
+    data = minimal_project_dict()
+    data["scene"]["probes"] = [{"name": 5, "pose": {"x": 0.0, "y": 0.0}, "length": 1e-6}]
+    with pytest.raises(ProjectError, match=r"scene\.probes\[0\]\.name: expected a string"):
+        project_from_dict(data)
+    with pytest.raises(ProjectError, match="Probe.name must be text"):
+        Probe(name=None, pose=Pose(), length=1e-6)
 
 
 def test_integer_numbers_are_accepted():

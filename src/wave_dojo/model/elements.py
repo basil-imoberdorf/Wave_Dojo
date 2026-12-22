@@ -27,6 +27,7 @@ from wave_dojo.model.common import (
     optional,
     positive,
     radius_of_curvature,
+    text,
     tuple_of,
 )
 from wave_dojo.model.materials import (
@@ -69,6 +70,7 @@ def _check_radius_spans_aperture(owner: str, radius_name: str, radius: float, ap
 class Lens:
     """A Lens: two spherical (circular in 2D) or flat surfaces and a transparent Material."""
 
+    name: str = ""  # label in the Project tree, may be empty
     pose: Pose | None = None
     radius_1: float  # [m] front surface, inf = flat
     radius_2: float  # [m] rear surface, inf = flat
@@ -80,6 +82,7 @@ class Lens:
         check_fields(
             self,
             {
+                "name": text,
                 "pose": _optional_pose,
                 "radius_1": radius_of_curvature,
                 "radius_2": radius_of_curvature,
@@ -119,6 +122,7 @@ class Lens:
 class CurvedMirror:
     """A Curved Mirror: one Lens-like surface with a reflective Material behind it."""
 
+    name: str = ""  # label in the Project tree, may be empty
     pose: Pose | None = None
     radius: float  # [m] reflecting (front) surface, inf = flat. Concave toward -x: R < 0
     clear_aperture: float  # [m]
@@ -129,6 +133,7 @@ class CurvedMirror:
         check_fields(
             self,
             {
+                "name": text,
                 "pose": _optional_pose,
                 "radius": radius_of_curvature,
                 "clear_aperture": positive,
@@ -302,6 +307,7 @@ GEOMETRY_TYPES = (Rectangle, Circle, Ellipse, Polygon)
 class BasicShape:
     """A Basic Shape: simple geometry with any Material, used for prisms, stops and blockers."""
 
+    name: str = ""  # label in the Project tree, may be empty
     pose: Pose | None = None
     geometry: Geometry
     material: Material
@@ -310,6 +316,7 @@ class BasicShape:
         check_fields(
             self,
             {
+                "name": text,
                 "pose": _optional_pose,
                 "geometry": instance_of(GEOMETRY_TYPES, "a Rectangle, Circle, Ellipse or Polygon"),
                 "material": _material,
@@ -366,6 +373,7 @@ class OpticalAxis:
     element sits on the axis and takes the axis angle as its rotation.
     """
 
+    name: str = ""  # label in the Project tree, may be empty
     pose: Pose
     entries: tuple[AxisEntry, ...] = ()
 
@@ -373,6 +381,7 @@ class OpticalAxis:
         check_fields(
             self,
             {
+                "name": text,
                 "pose": instance_of(Pose, "a Pose"),
                 "entries": tuple_of(AxisEntry, "an AxisEntry"),
             },

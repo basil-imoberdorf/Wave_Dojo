@@ -59,6 +59,7 @@ What later packages must know, with the package whose notes in `docs/plan/M1.md`
 
 **Performance and tests**
 - **Timing tests and benchmarks are only valid on an idle GPU.** Another session running tests slows stepping by up to 40% (WP1.10, WP1.11), a browser animating a page by about 12%, also in a calibration, which is then cached (WP1.16). Rerun timing failures alone.
+- **The whole suite in under 5 minutes instead of 6.5:** run the tests not marked `performance` in parallel processes, then `pytest -m performance` alone. In three groups, (1) `test_examples`, `test_app_simulation`, `test_app_worker` and (3) everything else took 50 s each, but (2) `test_solver_validation`, `test_solver_taichi`, `test_solver_sources`, `test_solver_active_region` took 210 s, so split that one further (WP2.1).
 - At 4096² the Lens example plays at 58 Frames/s, scrubs take up to 0.6 s, and a Precompute stalls the GUI for up to 0.34 s (WP1.16).
 - Taichi must be started with `initialize_taichi`: its two settings keep large grids fast and save 0.6 GB of GPU memory. Loops can't have more than 128 threads per block (WP1.16).
 - `_KernelLauncher` relies on Taichi 1.7.4 internals: check it before any Taichi upgrade (WP1.12).
@@ -76,7 +77,7 @@ The packages build on each other: do them in order, one at a time.
 
 | Package | Status | Depends on |
 |---|---|---|
-| WP2.1 Editor core | open | M1 |
+| WP2.1 Editor core | done | M1 |
 | WP2.2 Window and files | open | WP2.1 |
 | WP2.3 Display controls | open | WP2.2 |
 | WP2.4 Automatic Precompute | open | WP2.2 |
@@ -92,7 +93,7 @@ The packages build on each other: do them in order, one at a time.
 - After every package the application starts, opens all examples and plays them. The user tries it by hand after WP2.5 and WP2.9.
 
 ### WP2.1: Editor core
-- [ ] **Status**
+- [x] **Status**: done 2026-12-22
 - **Depends on:** M1. Pure Python: no Qt, no Taichi, no GPU.
 - **Deliverables:**
   1. **Model and file** (SPEC §5): an optional `name` on every Optical Element, Optical Axis, Source and Probe; `intensity_gain` and `intensity_scale_mode` in `DisplaySettings`, both `None` or both set. `format_version` stays 1.
@@ -109,6 +110,18 @@ The packages build on each other: do them in order, one at a time.
   - Every Builder item is valid in Scenes from 34 to 133 λ high, and at a Design Wavelength outside N-BK7's range. Lens presets have a thin-lens focal length within 5% of ±H after rounding.
   - Absorption length → σ → absorption length agrees to rounding, and 1 λ gives σ = 0.322 ω.
   - Dimensional check of all new conversions, noted in the handoff.
+- **Notes:**
+  - **Built**, all in `app/` and exported from `wave_dojo.app`: `document.py` (`Document`, `Change`), `edits.py` (`NodePath`, `Edit`, the operations), `defaults.py` (`new_project`, `builder_node`, `BUILDER_GROUPS`), `conversions.py`, and `simulation_inputs` in `simulation.py`. The docstrings explain how they work.
+  - **How to edit:** `document.apply(delete_node(document.project, path))`. An operation returns an `Edit` (Project, path to select, label for the Undo menu) and raises `ProjectError` with the model's message if the result is impossible, which is what a draft (WP2.5) needs. Arrow keys pass `merge_key`, any value that is the same for the same node. A display change goes through `set_display`, or through `apply` with an Edit of `DISPLAY_PATH`: neither enters the history.
+  - **Listeners** get a `Change` flag. `OPENED` tells New and Open apart from an edit (start at t = 0, WP2.4). `Change.SCENE` is also set by a rename or a Probe: whether to Precompute is decided by comparing `simulation_inputs` (0.1 ms for 20 elements, comparing two of them 0.01 ms).
+  - `node_at` gives an attached element without its Gap, `axis_entry_at` gives both, and `replace_node` takes either.
+  - **Decided here, not in the spec before** (now in SPEC §4.1 and §6): nothing is selected after a delete, a duplicate is shifted along x, the elements behind stay in place when one is deleted from an Optical Axis or moved along it, and plano Lenses face the light with their curved side.
+  - **Ends a merge of arrow-key moves:** another Edit, undo or redo, selecting another node, and saving (otherwise the saved state could no longer be reached by undo). Moves that cancel out leave no entry.
+  - **Not done:** the Builder's Optical Axis and Probe have no defaults, as SPEC §6 gives none and they come in M3. The M1 viewer ignores `intensity_gain` and `intensity_scale_mode` until WP2.3. The document doesn't know its file's path: that belongs to WP2.2.
+  - **The files in `examples/` are unchanged** and load as before. Running `make_examples.py` again would add the new keys (`name`, `intensity_…`) with their defaults.
+  - **Dimensional check:** κ = λ/(2π L_a) [m/m = –], σ = 2ωκ√(1 + κ²) [1/s], and back L_a = λ/(2πκ) [m]. Scaling all lengths by 10⁶ scales σ by 10⁻⁶, and |exp(iNkL_a)| with the complex index N gives 1/e to 10⁻¹². σ = 0.3223 ω at L_a = λ. Tidy step [m] from λ/5 [m]. Cell size [m] = λ [m] / cells per wavelength [–]. Duration [s] = 1.5 × width/λ [–] × Period [s]. Lens radii [m] = (n − 1) [–] × H [m].
+  - **Measured:** thin-lens focal lengths are within 0.9% of ±H for all Presets, 34–133 λ high, at five Design Wavelengths from 0.2 to 4 µm.
+  - **Tests:** 658, all passed: 641 in three parallel groups, then the 17 marked `performance` alone. All five examples open and play in the viewer.
 
 ### WP2.2: Window and files
 - [ ] **Status**

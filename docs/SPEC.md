@@ -163,7 +163,7 @@ app services                        Precompute, playback clock, estimates, docum
 - **Cancelling** takes effect after the current chunk of steps (well under 0.2 s). A cancelled Precompute keeps the Checkpoints it saved, and seeking works up to its last step. Rasterizing and compiling kernels cannot be interrupted.
 - **Seek to step m:** load the nearest Checkpoint at or before m, then step forward. If the solver already sits between that Checkpoint and m (as in playback), it steps on from there instead. The result is the same, bit for bit.
 - **Playback:** the shown step follows wall-clock time: step = start step + speed × steps per Period × elapsed seconds, where speed is in Periods per second of wall-clock time (0.25–20, default 5). At the target of 60 Frames per second this is speed × steps per Period / 60 steps per Frame on average, and the speed holds exactly even when Frames are dropped. (A fixed, rounded number of steps per Frame would play 30% slow at the default speed with 17.2 steps per Period at 10 cells per wavelength, and not at all at 0.25 Periods per second.) Playback stops at the last step. Play from there starts again at step 0.
-- **What a Precompute depends on:** the Scene without its Probes and names, the simulated duration and the Checkpoint budget. Any other change (names, Probes, display) leaves the Precompute valid.
+- **What a Precompute depends on:** the Scene without its Probes and names, the simulated duration and the Checkpoint budget. Any other change (names, Probes, display) leaves the Precompute valid. An Optical Axis counts only through the elements it places, so adding an empty one changes nothing.
 - **Automatic Precompute** (M2): starts 0.5 s after the last edit that changes what it depends on. A new edit cancels a running one. A toggle switches to a manual **Precompute** button.
   - **Outdated Frames** are greyed out, and playback is disabled, from the moment of the edit until the new Precompute has finished, also in manual mode: old waves around a moved Lens would be a false picture. If undo returns to exactly what the kept Checkpoints were computed from, they count again, without a new Precompute.
   - **The moment is kept.** After an edit the views show the same simulated time as before (or the end, if the new run is shorter), playing or paused as before. Only New and Open start at t = 0 and play.
@@ -277,7 +277,7 @@ An item's outline follows the cursor at its real size. Dropping adds and selects
 
 | Item | Default |
 |---|---|
-| Lens presets | clear aperture 0.6 H, thin-lens focal length ±H from f = 1 / ((n − 1)(1/R₁ − 1/R₂)), which puts the numerical aperture near 0.3. Meniscus: R₁ = 0.4 H. The thinnest place (rim or centre) is 2 λ thick |
+| Lens presets | clear aperture 0.6 H, thin-lens focal length ±H from f = 1 / ((n − 1)(1/R₁ − 1/R₂)), which puts the numerical aperture near 0.3. Meniscus: R₁ = 0.4 H. Plano Lenses have their curved side toward −x, where the light comes from. The thinnest place (rim or centre) is 2 λ thick |
 | Curved Mirrors | clear aperture 0.6 H, focal length H (radius 2 H), 2 λ thick |
 | Rectangle, circle, ellipse, polygon | rectangle 0.2 × 0.6 H, circle of radius 0.15 H, ellipse with semi-axes 0.1 and 0.2 H, equilateral triangle (a prism) with side 0.5 H |
 | Line Source, Gaussian Beam | length 0.6 H, or waist 0.1 H and collimated |
@@ -310,7 +310,9 @@ A new item is named after its type with the lowest free number ("Lens 1").
 - **Undo and redo** cover the Scene and the Simulation settings ([ADR 0006](adr/0006-undo-by-keeping-whole-projects.md)). Display settings are saved with the Project, but they are not undone and don't ask "Save changes?". Undo also restores the selection. Repeated arrow-key moves of the same node count as one edit.
 - **Tidy step:** dragged positions are rounded to the tidy step, the number 1, 2 or 5 × 10ⁿ nearest to λ/5 (0.1 µm at 550 nm), and dragged rotations to 1°. Alt switches rounding off. Typed values are never rounded.
 - **Snapping:** the Scene's horizontal centre line attracts a node dragged or dropped within a few pixels of it, and shows as a guide line. Alt switches this off too. Snapping to the grid and to other elements follows in M3.
-- Elements on an Optical Axis are moved by changing their Gap, not their Pose.
+- **Delete** leaves nothing selected, so pressing it twice doesn't delete a second node.
+- **Duplicate** puts the copy right after the original in the tree, shifted by 0.05 H along +x (rounded to the tidy step) so that it doesn't hide behind it, at the same height. It gets the lowest free number in its name ("Lens 1" → "Lens 2", "Collimator" → "Collimator 2").
+- Elements on an Optical Axis are moved by changing their Gap, not their Pose. Deleting one adds its Gap and thickness to the next Gap, and moving one up or down swaps two elements but not the Gaps, so in both cases the elements behind stay where they are. A duplicate takes the same Gap as its original and pushes the elements behind it back.
 
 ## 7. Validation
 

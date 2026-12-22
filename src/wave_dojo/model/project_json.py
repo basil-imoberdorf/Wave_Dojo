@@ -139,9 +139,8 @@ def _element_to_dict(element) -> dict:
             }
         case _:
             raise TypeError(f"not an Optical Element: {element!r}")
-    if element.pose is not None:
-        data = {"type": data.pop("type"), "pose": _pose_to_dict(element.pose), **data}
-    return data
+    placement = {} if element.pose is None else {"pose": _pose_to_dict(element.pose)}
+    return {"type": data.pop("type"), "name": element.name, **placement, **data}
 
 
 def _source_shape_to_dict(shape) -> dict:
@@ -172,6 +171,7 @@ def _time_signal_to_dict(signal) -> dict:
 
 def _source_to_dict(source: Source) -> dict:
     return {
+        "name": source.name,
         "pose": _pose_to_dict(source.pose),
         "amplitude": source.amplitude,
         "shape": _source_shape_to_dict(source.shape),
@@ -210,7 +210,7 @@ def project_to_dict(project: Project) -> dict:
             "optical_elements": [_element_to_dict(element) for element in scene.optical_elements],
             "sources": [_source_to_dict(source) for source in scene.sources],
             "probes": [
-                {"pose": _pose_to_dict(probe.pose), "length": probe.length}
+                {"name": probe.name, "pose": _pose_to_dict(probe.pose), "length": probe.length}
                 for probe in scene.probes
             ],
         },
@@ -224,6 +224,10 @@ def project_to_dict(project: Project) -> dict:
             "intensity_colormap": display.intensity_colormap.value,
             "gain": display.gain,
             "scale_mode": display.scale_mode.value,
+            "intensity_gain": display.intensity_gain,
+            "intensity_scale_mode": (
+                None if display.intensity_scale_mode is None else display.intensity_scale_mode.value
+            ),
             "playback_speed": display.playback_speed,
             "field_view_visible": display.field_view_visible,
             "intensity_view_visible": display.intensity_view_visible,
@@ -314,6 +318,17 @@ class _ObjectReader:
             return default
         if self._data[key] is None:
             return math.inf
+        value = self._data[key]
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            raise self._type_error(key, "a number or null")
+        return float(value)
+
+    def number_or_null(self, key: str, default: object = _MISSING) -> float | None:
+        """A number, where null means that it isn't set."""
+        if not self._has(key, default):
+            return default
+        if self._data[key] is None:
+            return None
         value = self._data[key]
         if isinstance(value, bool) or not isinstance(value, int | float):
             raise self._type_error(key, "a number or null")
@@ -493,6 +508,7 @@ def _read_lens(reader: _ObjectReader) -> Lens:
     return _build(
         reader.path,
         Lens,
+        name=reader.string("name", ""),
         pose=_read_optional_pose(reader),
         radius_1=reader.number_or_infinity("radius_1"),
         radius_2=reader.number_or_infinity("radius_2"),
@@ -507,6 +523,7 @@ def _read_curved_mirror(reader: _ObjectReader) -> CurvedMirror:
     return _build(
         reader.path,
         CurvedMirror,
+        name=reader.string("name", ""),
         pose=_read_optional_pose(reader),
         radius=reader.number_or_infinity("radius"),
         clear_aperture=reader.number("clear_aperture"),
@@ -520,6 +537,7 @@ def _read_basic_shape(reader: _ObjectReader) -> BasicShape:
     return _build(
         reader.path,
         BasicShape,
+        name=reader.string("name", ""),
         pose=_read_optional_pose(reader),
         geometry=geometry,
         material=_read_material(reader),
@@ -545,6 +563,7 @@ def _read_optical_axis(reader: _ObjectReader) -> OpticalAxis:
     return _build(
         reader.path,
         OpticalAxis,
+        name=reader.string("name", ""),
         pose=_read_pose(reader.child("pose")),
         entries=[_read_axis_entry(item, path) for path, item in reader.array("entries", ())],
     )
@@ -576,6 +595,7 @@ _TIME_SIGNAL_READERS = {
 
 def _read_source(data: object, path: str) -> Source:
     reader = _ObjectReader(data, path)
+    name = reader.string("name", "")
     pose = _read_pose(reader.child("pose"))
     amplitude = reader.number("amplitude")
     shape = reader.tagged("shape", _SOURCE_SHAPE_READERS, "Source shape")
@@ -585,6 +605,7 @@ def _read_source(data: object, path: str) -> Source:
     return _build(
         path,
         Source,
+        name=name,
         pose=pose,
         amplitude=amplitude,
         shape=shape,
@@ -596,7 +617,11 @@ def _read_source(data: object, path: str) -> Source:
 def _read_probe(data: object, path: str) -> Probe:
     reader = _ObjectReader(data, path)
     result = _build(
-        path, Probe, pose=_read_pose(reader.child("pose")), length=reader.number("length")
+        path,
+        Probe,
+        name=reader.string("name", ""),
+        pose=_read_pose(reader.child("pose")),
+        length=reader.number("length"),
     )
     reader.finish()
     return result
@@ -662,6 +687,8 @@ def _read_display(reader: _ObjectReader) -> DisplaySettings:
         ),
         gain=reader.number("gain", defaults.gain),
         scale_mode=reader.enum("scale_mode", ScaleMode, defaults.scale_mode),
+        intensity_gain=reader.number_or_null("intensity_gain", None),
+        intensity_scale_mode=reader.optional_enum("intensity_scale_mode", ScaleMode),
         playback_speed=reader.number("playback_speed", defaults.playback_speed),
         field_view_visible=reader.boolean("field_view_visible", defaults.field_view_visible),
         intensity_view_visible=reader.boolean(

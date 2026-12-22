@@ -13,6 +13,7 @@ from wave_dojo.model.common import (
     instance_of,
     optional,
     positive,
+    text,
     tuple_of,
 )
 from wave_dojo.model.elements import (
@@ -88,11 +89,12 @@ class Edges:
 class Probe:
     """A line segment along local y, centred on the Probe's position, that measures the wave."""
 
+    name: str = ""  # label in the Project tree, may be empty
     pose: Pose
     length: float  # [m]
 
     def __post_init__(self) -> None:
-        check_fields(self, {"pose": instance_of(Pose, "a Pose"), "length": positive})
+        check_fields(self, {"name": text, "pose": instance_of(Pose, "a Pose"), "length": positive})
 
     def endpoints(self) -> tuple[tuple[float, float], tuple[float, float]]:
         """Scene coordinates [m] of the start (local y = -length/2) and end of the segment."""

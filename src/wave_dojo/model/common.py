@@ -142,6 +142,13 @@ def boolean(label: str, value: object) -> bool:
     return value
 
 
+def text(label: str, value: object) -> str:
+    """Any text, also empty."""
+    if not isinstance(value, str):
+        raise ProjectError(f"{label} must be text, got {value!r}")
+    return value
+
+
 def instance_of(types: type | object, description: str) -> Rule:
     """The value must be an instance of ``types`` (a class, a tuple of classes or a union)."""
 

@@ -1,6 +1,6 @@
 """App services: Precompute, Checkpoints, seeking and the estimates shown before a Precompute
-(SPEC §4, §4.1, §4.2), the playback clock and Frames (SPEC §4.1, §6). The command layer (M2)
-will join them.
+(SPEC §4, §4.1, §4.2), the playback clock and Frames (SPEC §4.1, §6), and editing: the open
+document, the edit operations and the defaults of new items (SPEC §5, §6).
 
 Importing this package loads no Taichi. Only the Simulation's solver and the worker thread do,
 when they start.
@@ -8,7 +8,7 @@ when they start.
 - ``estimate_precompute(project, calibration)``: GPU memory, Checkpoint memory, Precompute time,
   longest seek, cells per wavelength and warnings (``estimates``).
 - ``Simulation``: Precompute and seek, synchronous, on the thread that initialized Taichi
-  (``simulation``).
+  (``simulation``). ``simulation_inputs(project)`` is what a Precompute depends on.
 - ``SimulationWorker``: a dedicated thread that owns Taichi and a Simulation. Other threads talk
   to it through futures (``worker``).
 - ``MachineCalibration``: this machine's measured speeds, cached once per machine
@@ -16,6 +16,12 @@ when they start.
 - ``PlaybackClock``, ``FramePipeline``, ``FrameRequest`` and ``render_frame``: which step to show,
   and the Frames the worker computes for the views (``playback``).
 - ``colormap_table``: the RGBA lookup tables of the colormaps (``colormaps``).
+- ``Document``: the open Project with its undo history, selection and saved state (``document``).
+- ``NodePath``, ``Edit`` and the edit operations: functions from a Project to a changed one
+  (``edits``).
+- ``new_project`` and ``builder_node``: an empty Project, and what a Builder item adds
+  (``defaults``).
+- Absorption length, tidy step and cells per vacuum wavelength (``conversions``).
 """
 
 from wave_dojo.app.calibration import (
@@ -32,6 +38,45 @@ from wave_dojo.app.checkpoints import (
     plan_checkpoints,
 )
 from wave_dojo.app.colormaps import TABLE_SIZE, available_colormaps, colormap_table
+from wave_dojo.app.conversions import (
+    absorption_length_from_damping,
+    cells_per_vacuum_wavelength,
+    damping_from_absorption_length,
+    round_to_step,
+    tidy_step,
+    with_design_wavelength,
+)
+from wave_dojo.app.defaults import (
+    BUILDER_GROUPS,
+    BuilderItem,
+    builder_node,
+    default_absorber,
+    default_glass,
+    new_project,
+)
+from wave_dojo.app.document import (
+    Change,
+    Document,
+)
+from wave_dojo.app.edits import (
+    DISPLAY_PATH,
+    SCENE_PATH,
+    SIMULATION_PATH,
+    Edit,
+    NodeGroup,
+    NodePath,
+    add_node,
+    axis_entry_at,
+    delete_node,
+    display_name,
+    duplicate_node,
+    move_node_down,
+    move_node_up,
+    node_at,
+    rename_node,
+    replace_node,
+    type_name,
+)
 from wave_dojo.app.estimates import (
     MINIMUM_CELLS_PER_WAVELENGTH,
     SEEK_TIME_LIMIT,
@@ -57,33 +102,60 @@ from wave_dojo.app.playback import (
     render_frame,
     steps_per_period,
 )
-from wave_dojo.app.simulation import PrecomputeResult, Simulation
+from wave_dojo.app.simulation import (
+    PrecomputeResult,
+    Simulation,
+    SimulationInputs,
+    simulation_inputs,
+)
 from wave_dojo.app.worker import PrecomputeJob, SimulationWorker
 
 __all__ = [
+    "BUILDER_GROUPS",
     "CHECKPOINT_BYTES_PER_CELL",
+    "DISPLAY_PATH",
     "MINIMUM_CELLS_PER_WAVELENGTH",
+    "SCENE_PATH",
     "SEEK_TIME_LIMIT",
+    "SIMULATION_PATH",
     "TABLE_SIZE",
     "TARGET_FRAME_RATE",
+    "BuilderItem",
+    "Change",
     "CheckpointPlan",
     "CheckpointStore",
+    "Document",
+    "Edit",
     "Frame",
     "FramePipeline",
     "FrameRequest",
     "MachineCalibration",
+    "NodeGroup",
+    "NodePath",
     "PlaybackClock",
     "PrecomputeEstimate",
     "PrecomputeJob",
     "PrecomputeResult",
     "Simulation",
+    "SimulationInputs",
     "SimulationWorker",
     "ViewRequest",
+    "absorption_length_from_damping",
+    "add_node",
     "available_colormaps",
+    "axis_entry_at",
+    "builder_node",
+    "cells_per_vacuum_wavelength",
     "cells_per_wavelength",
     "checkpoint_budget",
     "colormap_table",
+    "damping_from_absorption_length",
+    "default_absorber",
     "default_calibration_path",
+    "default_glass",
+    "delete_node",
+    "display_name",
+    "duplicate_node",
     "estimate_precompute",
     "fixed_value_range",
     "gpu_memory_estimate",
@@ -92,10 +164,21 @@ __all__ = [
     "maximum_source_amplitude",
     "measure_machine",
     "minimum_checkpoint_interval",
+    "move_node_down",
+    "move_node_up",
+    "new_project",
+    "node_at",
     "plan_checkpoints",
+    "rename_node",
     "render_frame",
+    "replace_node",
+    "round_to_step",
     "save_calibration",
+    "simulation_inputs",
     "steps_per_period",
     "system_memory",
+    "tidy_step",
     "total_steps",
+    "type_name",
+    "with_design_wavelength",
 ]

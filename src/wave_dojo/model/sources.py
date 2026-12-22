@@ -18,6 +18,7 @@ from wave_dojo.model.common import (
     nonzero,
     positive,
     positive_or_infinite,
+    text,
 )
 
 DEFAULT_RAMP_PERIODS = 3.0  # [Periods] Continuous Wave ramp time T_r
@@ -130,6 +131,7 @@ class Source:
     A negative amplitude inverts the phase, so two Sources can be set up in antiphase.
     """
 
+    name: str = ""  # label in the Project tree, may be empty
     pose: Pose
     amplitude: float  # [u]
     shape: SourceShape
@@ -140,6 +142,7 @@ class Source:
         check_fields(
             self,
             {
+                "name": text,
                 "pose": instance_of(Pose, "a Pose"),
                 "amplitude": nonzero,
                 "shape": instance_of(

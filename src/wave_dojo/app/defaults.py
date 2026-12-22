@@ -1,0 +1,291 @@
+"""Defaults: a new Project, and the nodes that the Builder's items add (SPEC §5, §6).
+
+``new_project(plot_width)`` is the empty Project of File → New. ``builder_node(item, scene, x, y)``
+makes the node that dropping a Builder item at (x, y) adds. Its sizes follow the Scene height H and
+are rounded to the tidy step. A Preset only sets starting values, so all five Lens Presets give
+plain Lenses.
+
+The Builder's Optical Axis and Probe come in M3 and have no defaults yet.
+"""
+
+import math
+from dataclasses import replace
+from enum import StrEnum
+
+from wave_dojo.app.conversions import (
+    damping_from_absorption_length,
+    round_to_step,
+    tidy_step,
+)
+from wave_dojo.app.edits import ListedNode, names_in, numbered_name, type_name
+from wave_dojo.model import (
+    AbsorbingMaterial,
+    BasicShape,
+    Circle,
+    ContinuousWave,
+    CurvedMirror,
+    CustomIndexMaterial,
+    DisplaySettings,
+    Ellipse,
+    GaussianBeam,
+    Lens,
+    LibraryMaterial,
+    LineSource,
+    PointSource,
+    Polygon,
+    Pose,
+    Project,
+    ProjectError,
+    Rectangle,
+    Scene,
+    SimulationSettings,
+    Source,
+    period,
+    surface_sag,
+)
+
+# ============================================
+# NEW PROJECT
+# ============================================
+
+NEW_DESIGN_WAVELENGTH = 550e-9  # [m]
+NEW_CELLS_PER_WAVELENGTH = 10  # [-] per vacuum wavelength (ADR 0005), one cell per screen pixel
+NEW_WIDTH_PER_HEIGHT = 3  # [-]
+MINIMUM_NEW_HEIGHT = 34  # [Design Wavelengths]
+MAXIMUM_NEW_HEIGHT = 133  # [Design Wavelengths]
+NEW_DURATION_IN_CROSSINGS = 1.5  # [-] times light needs to cross the Scene's width in vacuum
+NEW_PLAYBACK_SPEED = 10.0  # [Periods/s]
+
+
+def new_project(plot_width: int) -> Project:
+    """An empty Project whose Scene fills a plot of this width [device pixels] with one cell per
+    pixel. The Scene is exactly three times as wide as high, a whole number of wavelengths."""
+    width_per_pixel = NEW_WIDTH_PER_HEIGHT * NEW_CELLS_PER_WAVELENGTH  # [pixels] per λ of height
+    height_in_wavelengths = min(
+        max(round(plot_width / width_per_pixel), MINIMUM_NEW_HEIGHT), MAXIMUM_NEW_HEIGHT
+    )  # [-]
+    height = height_in_wavelengths * NEW_DESIGN_WAVELENGTH  # [m]
+    width_in_wavelengths = NEW_WIDTH_PER_HEIGHT * height_in_wavelengths  # [-]
+    # light crosses one vacuum wavelength per Period
+    duration = (
+        NEW_DURATION_IN_CROSSINGS * width_in_wavelengths * period(NEW_DESIGN_WAVELENGTH)
+    )  # [s]
+    return Project(
+        scene=Scene(
+            width=NEW_WIDTH_PER_HEIGHT * height,
+            height=height,
+            cell_size=NEW_DESIGN_WAVELENGTH / NEW_CELLS_PER_WAVELENGTH,
+            design_wavelength=NEW_DESIGN_WAVELENGTH,
+        ),
+        simulation=SimulationSettings(duration=duration),
+        display=DisplaySettings(playback_speed=NEW_PLAYBACK_SPEED),
+    )
+
+
+# ============================================
+# MATERIALS
+# ============================================
+
+DEFAULT_GLASS = LibraryMaterial(name="N-BK7")
+FALLBACK_GLASS = CustomIndexMaterial(refractive_index=1.5)
+DEFAULT_ABSORPTION_LENGTH = 1.0  # [Design Wavelengths] (SPEC §3.2)
+
+
+def default_glass(design_wavelength: float) -> LibraryMaterial | CustomIndexMaterial:
+    """N-BK7, or Custom n = 1.5 if the Design Wavelength [m] is outside its valid range."""
+    try:
+        DEFAULT_GLASS.refractive_index_at(design_wavelength)
+    except ProjectError:
+        return FALLBACK_GLASS
+    return DEFAULT_GLASS
+
+
+def default_absorber(design_wavelength: float) -> AbsorbingMaterial:
+    """An absorbing Material with an absorption length of one Design Wavelength [m]."""
+    absorption_length = DEFAULT_ABSORPTION_LENGTH * design_wavelength  # [m]
+    return AbsorbingMaterial(
+        damping=damping_from_absorption_length(absorption_length, design_wavelength)
+    )
+
+
+# ============================================
+# BUILDER ITEMS
+# ============================================
+
+
+class BuilderItem(StrEnum):
+    """The Builder's items, with the text shown for each."""
+
+    BICONVEX_LENS = "Biconvex Lens"
+    PLANO_CONVEX_LENS = "Plano-convex Lens"
+    BICONCAVE_LENS = "Biconcave Lens"
+    PLANO_CONCAVE_LENS = "Plano-concave Lens"
+    MENISCUS_LENS = "Meniscus Lens"
+    CONCAVE_MIRROR = "Concave Mirror"
+    CONVEX_MIRROR = "Convex Mirror"
+    RECTANGLE = "Rectangle"
+    CIRCLE = "Circle"
+    ELLIPSE = "Ellipse"
+    POLYGON = "Polygon"
+    POINT_SOURCE = "Point Source"
+    LINE_SOURCE = "Line Source"
+    GAUSSIAN_BEAM = "Gaussian Beam"
+
+
+LENS_PRESETS = (
+    BuilderItem.BICONVEX_LENS,
+    BuilderItem.PLANO_CONVEX_LENS,
+    BuilderItem.BICONCAVE_LENS,
+    BuilderItem.PLANO_CONCAVE_LENS,
+    BuilderItem.MENISCUS_LENS,
+)
+CURVED_MIRRORS = (BuilderItem.CONCAVE_MIRROR, BuilderItem.CONVEX_MIRROR)
+BASIC_SHAPES = (
+    BuilderItem.RECTANGLE,
+    BuilderItem.CIRCLE,
+    BuilderItem.ELLIPSE,
+    BuilderItem.POLYGON,
+)
+SOURCES = (BuilderItem.POINT_SOURCE, BuilderItem.LINE_SOURCE, BuilderItem.GAUSSIAN_BEAM)
+
+BUILDER_GROUPS: dict[str, tuple[BuilderItem, ...]] = {
+    "Optical Elements": (*LENS_PRESETS, *CURVED_MIRRORS, *BASIC_SHAPES),
+    "Sources": SOURCES,
+}
+
+# all in Scene heights H [-]
+LENS_APERTURE = 0.6
+LENS_FOCAL_LENGTH = 1.0
+MENISCUS_FRONT_RADIUS = 0.4
+MIRROR_APERTURE = 0.6
+MIRROR_RADIUS = 2.0  # a mirror's focal length is half its radius
+RECTANGLE_SIZE = (0.2, 0.6)  # along x and y
+CIRCLE_RADIUS = 0.15
+ELLIPSE_SEMI_AXES = (0.1, 0.2)  # along x and y
+PRISM_SIDE = 0.5
+LINE_SOURCE_LENGTH = 0.6
+GAUSSIAN_BEAM_WAIST = 0.1
+
+MINIMUM_THICKNESS = 2.0  # [Design Wavelengths] of a Lens at its thinnest place, and of a mirror
+SOURCE_AMPLITUDE = 1.0  # [u]
+
+
+class _TidyLengths:
+    """Lengths [m] for a Scene, rounded to its tidy step but never to 0."""
+
+    def __init__(self, scene: Scene) -> None:
+        self._step = tidy_step(scene.design_wavelength)  # [m]
+        self._height = scene.height  # [m]
+        self.minimum_thickness = MINIMUM_THICKNESS * scene.design_wavelength  # [m] not rounded
+
+    def tidy(self, length: float) -> float:
+        """A length [m] of either sign, rounded. Infinity stays."""
+        if math.isinf(length):
+            return length
+        return math.copysign(max(self._step, round_to_step(abs(length), self._step)), length)
+
+    def heights(self, count: float) -> float:
+        """A length given in Scene heights, rounded."""
+        return self.tidy(count * self._height)
+
+
+def _lens(item: BuilderItem, scene: Scene, lengths: _TidyLengths) -> Lens:
+    """A Lens Preset with the thin-lens focal length ±H: 1/f = (n − 1)(1/R₁ − 1/R₂) [1/m].
+
+    A plano Lens has its curved side toward −x, where the light comes from (least spherical
+    aberration for a collimated beam)."""
+    glass = default_glass(scene.design_wavelength)
+    index_step = glass.refractive_index_at(scene.design_wavelength) - 1.0  # [-] n − 1
+    plano_radius = index_step * LENS_FOCAL_LENGTH  # [Scene heights] one surface does all
+    flat = math.inf
+    match item:
+        case BuilderItem.BICONVEX_LENS:
+            radii = (2.0 * plano_radius, -2.0 * plano_radius)
+        case BuilderItem.PLANO_CONVEX_LENS:
+            radii = (plano_radius, flat)
+        case BuilderItem.BICONCAVE_LENS:
+            radii = (-2.0 * plano_radius, 2.0 * plano_radius)
+        case BuilderItem.PLANO_CONCAVE_LENS:
+            radii = (-plano_radius, flat)
+        case BuilderItem.MENISCUS_LENS:
+            rear_curvature = 1.0 / MENISCUS_FRONT_RADIUS - 1.0 / plano_radius  # [1/H] 1/R₂
+            radii = (MENISCUS_FRONT_RADIUS, 1.0 / rear_curvature)
+        case _:
+            raise ValueError(f"{item} is not a Lens Preset")
+    radius_1, radius_2 = (lengths.heights(radius) for radius in radii)  # [m]
+    aperture = lengths.heights(LENS_APERTURE)  # [m]
+    # how much thicker the centre is than the rim, negative for a diverging Lens
+    bulge = surface_sag(radius_1, aperture / 2) - surface_sag(radius_2, aperture / 2)  # [m]
+    return Lens(
+        radius_1=radius_1,
+        radius_2=radius_2,
+        centre_thickness=lengths.tidy(lengths.minimum_thickness + max(0.0, bulge)),
+        clear_aperture=aperture,
+        material=glass,
+    )
+
+
+def _curved_mirror(item: BuilderItem, lengths: _TidyLengths) -> CurvedMirror:
+    # concave toward light arriving from −x: R < 0 (SPEC §5)
+    sign = -1.0 if item is BuilderItem.CONCAVE_MIRROR else 1.0
+    return CurvedMirror(
+        radius=lengths.heights(sign * MIRROR_RADIUS),
+        clear_aperture=lengths.heights(MIRROR_APERTURE),
+        thickness=lengths.tidy(lengths.minimum_thickness),
+    )
+
+
+def _basic_shape(item: BuilderItem, scene: Scene, lengths: _TidyLengths) -> BasicShape:
+    match item:
+        case BuilderItem.RECTANGLE:
+            width, height = (lengths.heights(size) for size in RECTANGLE_SIZE)  # [m]
+            geometry = Rectangle(width=width, height=height)
+        case BuilderItem.CIRCLE:
+            geometry = Circle(radius=lengths.heights(CIRCLE_RADIUS))
+        case BuilderItem.ELLIPSE:
+            semi_axis_x, semi_axis_y = (lengths.heights(size) for size in ELLIPSE_SEMI_AXES)
+            geometry = Ellipse(semi_axis_x=semi_axis_x, semi_axis_y=semi_axis_y)
+        case BuilderItem.POLYGON:  # an equilateral prism, apex up, centroid at the local origin
+            half_side = lengths.heights(PRISM_SIDE / 2)  # [m]
+            base_y = lengths.heights(-PRISM_SIDE * math.sqrt(3) / 6)  # [m]
+            apex_y = lengths.heights(PRISM_SIDE * math.sqrt(3) / 3)  # [m]
+            geometry = Polygon(vertices=((-half_side, base_y), (half_side, base_y), (0.0, apex_y)))
+        case _:
+            raise ValueError(f"{item} is not a Basic Shape")
+    return BasicShape(geometry=geometry, material=default_glass(scene.design_wavelength))
+
+
+def _source(item: BuilderItem, scene: Scene, pose: Pose, lengths: _TidyLengths) -> Source:
+    match item:
+        case BuilderItem.POINT_SOURCE:
+            shape = PointSource()
+        case BuilderItem.LINE_SOURCE:
+            shape = LineSource(length=lengths.heights(LINE_SOURCE_LENGTH))
+        case BuilderItem.GAUSSIAN_BEAM:
+            shape = GaussianBeam(waist=lengths.heights(GAUSSIAN_BEAM_WAIST))  # collimated
+        case _:
+            raise ValueError(f"{item} is not a Source")
+    return Source(
+        pose=pose,
+        amplitude=SOURCE_AMPLITUDE,
+        shape=shape,
+        time_signal=ContinuousWave.with_default_ramp(scene.design_wavelength),
+    )
+
+
+def builder_node(item: BuilderItem, scene: Scene, x: float, y: float) -> ListedNode:
+    """The node that a Builder item adds to a Scene at a position [m], which is taken as it is.
+
+    It is named after its type with the lowest number still free in the Scene ("Lens 1"). Add it
+    with ``edits.add_node``."""
+    lengths = _TidyLengths(scene)
+    pose = Pose(x, y)
+    if item in SOURCES:
+        node = _source(item, scene, pose, lengths)
+    elif item in CURVED_MIRRORS:
+        node = _curved_mirror(item, lengths)
+    elif item in BASIC_SHAPES:
+        node = _basic_shape(item, scene, lengths)
+    else:
+        node = _lens(item, scene, lengths)
+    return replace(node, pose=pose, name=numbered_name(type_name(node), names_in(scene)))

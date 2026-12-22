@@ -7,10 +7,12 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 
 from wave_dojo.model.common import (
+    ProjectError,
     boolean,
     check_fields,
     enum_member,
     instance_of,
+    optional,
     positive,
     positive_integer_or_none,
     within,
@@ -65,12 +67,19 @@ class ScaleMode(StrEnum):
 
 @dataclass(frozen=True, kw_only=True)
 class DisplaySettings:
-    """How the Field view and Intensity view show the simulation (SPEC §6)."""
+    """How the Field view and Intensity view show the simulation (SPEC §6).
+
+    While ``intensity_gain`` and ``intensity_scale_mode`` are None, the views are linked: both use
+    ``gain`` and ``scale_mode``. Once both are set, ``gain`` and ``scale_mode`` belong to the Field
+    view alone.
+    """
 
     field_colormap: FieldColormap = FieldColormap.WILDFIRE
     intensity_colormap: IntensityColormap = IntensityColormap.MAGMA
     gain: float = 1.0  # [-]
     scale_mode: ScaleMode = ScaleMode.FIXED
+    intensity_gain: float | None = None  # [-] None = linked
+    intensity_scale_mode: ScaleMode | None = None  # None = linked
     playback_speed: float = 5.0  # [Periods/s] simulated Periods per second of wall-clock time
     field_view_visible: bool = True
     intensity_view_visible: bool = True
@@ -83,11 +92,21 @@ class DisplaySettings:
                 "intensity_colormap": enum_member(IntensityColormap),
                 "gain": positive,
                 "scale_mode": enum_member(ScaleMode),
+                "intensity_gain": optional(positive),
+                "intensity_scale_mode": optional(enum_member(ScaleMode)),
                 "playback_speed": within(MINIMUM_PLAYBACK_SPEED, MAXIMUM_PLAYBACK_SPEED),
                 "field_view_visible": boolean,
                 "intensity_view_visible": boolean,
             },
         )
+        if (self.intensity_gain is None) != (self.intensity_scale_mode is None):
+            set_name, missing_name = "intensity_gain", "intensity_scale_mode"
+            if self.intensity_gain is None:
+                set_name, missing_name = missing_name, set_name
+            raise ProjectError(
+                f"DisplaySettings.{set_name} is set but {missing_name} is not. Set both (each "
+                "view has its own Gain and scale mode) or neither (the views are linked)."
+            )
 
 
 @dataclass(frozen=True, kw_only=True)
