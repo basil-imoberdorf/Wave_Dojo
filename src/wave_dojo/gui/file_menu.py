@@ -32,6 +32,8 @@ class FileMenu(QMenu):
         dialogs: asks the user.
         make_new_project: returns the Project that New opens.
         on_saved: called after the Project was saved, as its name may be another one.
+        finish_typing: called first, so that a value still being typed is part of what is saved
+            or asked about.
         parent: the window, which Quit closes.
     """
 
@@ -42,6 +44,7 @@ class FileMenu(QMenu):
         dialogs: Dialogs,
         make_new_project: Callable[[], Project],
         on_saved: Callable[[], None],
+        finish_typing: Callable[[], None],
         parent: QWidget,
     ) -> None:
         super().__init__("&File", parent)
@@ -50,6 +53,7 @@ class FileMenu(QMenu):
         self._dialogs = dialogs
         self._make_new_project = make_new_project
         self._on_saved = on_saved
+        self._finish_typing = finish_typing
         keys = QKeySequence.StandardKey
         self.addAction("&New", QKeySequence(keys.New), self.new)
         self.addAction("&Open…", QKeySequence(keys.Open), self.open)
@@ -89,10 +93,12 @@ class FileMenu(QMenu):
 
     def save(self) -> bool:
         """Save, asking for a name if there is none yet. Returns whether it was saved."""
+        self._finish_typing()
         return self.save_as() if self._files.path is None else self._save(None)
 
     def save_as(self) -> bool:
         """Ask for a name and save. Returns whether it was saved."""
+        self._finish_typing()
         suggestion = self._files.path or self._folder() / f"{UNTITLED}.json"
         path = self._dialogs.save_path(suggestion)
         return path is not None and self._save(path)
@@ -110,6 +116,7 @@ class FileMenu(QMenu):
     def may_discard(self) -> bool:
         """Whether the open Project may be given up: it has no unsaved changes, or the user has
         saved them or doesn't want them."""
+        self._finish_typing()
         if not self._document.has_unsaved_changes:
             return True
         choice = self._dialogs.save_changes(self._files.name)

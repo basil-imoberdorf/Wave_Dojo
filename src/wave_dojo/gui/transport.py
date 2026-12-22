@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from wave_dojo.gui.text_fields import GuardedLineEdit
 from wave_dojo.model import DisplaySettings, Project
 from wave_dojo.model.project import MAXIMUM_PLAYBACK_SPEED, MINIMUM_PLAYBACK_SPEED
 from wave_dojo.model.sources import period
@@ -116,6 +117,7 @@ class TransportBar(QWidget):
         self.time_label.setMinimumWidth(260)
 
         self.speed_box = QDoubleSpinBox()
+        self.speed_box.setLineEdit(GuardedLineEdit())
         self.speed_box.setRange(MINIMUM_PLAYBACK_SPEED, MAXIMUM_PLAYBACK_SPEED)
         self.speed_box.setSingleStep(SPEED_STEP)
         self.speed_box.setSuffix(" Periods/s")

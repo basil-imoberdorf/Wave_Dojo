@@ -1,0 +1,874 @@
+"""The table of fields: what the Properties panel shows for each type of node, and how (SPEC §6).
+
+``FIELDS`` has one entry per model class, and in it one field per attribute: its label, unit,
+allowed kinds and tooltip. ``placed_fields`` lists the fields of a node. An attribute that holds
+another model object (a Pose, a Material, a Source shape) contributes the fields of that object, so
+the list follows the kinds chosen. A new attribute in the model needs one new line here, and a test
+fails as long as it is missing.
+
+**Units.** The model stores SI units. A ``Unit`` converts between them and what the panel shows:
+
+=================  ==========  ================================================================
+shown              stored      conversion
+=================  ==========  ================================================================
+µm                 m           10⁻⁶, exactly as if the number had been written in m
+Periods (fs)       s           × T = λ / c₀ [s], and 10⁻¹⁵ s for fs
+°                  rad         × π / 180
+absorption length  σ in 1/s    ``conversions.damping_from_absorption_length`` (SPEC §3.2)
+cells per λ        dx in m     dx = λ / cells
+GiB                byte        × 2³⁰, rounded to a whole byte
+=================  ==========  ================================================================
+
+λ is the Design Wavelength. The user may also type a value in one of the unit's ``others``, such
+as "550 nm".
+
+**Fields without an attribute of their own:** the Scene's cells per wavelength (its cell size), and
+whether the views are linked. A ``ToggleField`` may change several attributes at once.
+"""
+
+import math
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass, field
+from decimal import Decimal
+from enum import StrEnum
+
+from wave_dojo.app.colormaps import COLORMAP_NAMES
+from wave_dojo.app.conversions import (
+    absorption_length_from_damping,
+    cells_per_vacuum_wavelength,
+    damping_from_absorption_length,
+    round_to_step,
+    tidy_step,
+)
+from wave_dojo.app.defaults import (
+    FALLBACK_GLASS,
+    BuilderItem,
+    builder_node,
+    default_absorber,
+)
+from wave_dojo.app.estimates import checkpoint_budget
+from wave_dojo.app.number_text import GIBIBYTE, short_text
+from wave_dojo.model import (
+    MATERIAL_LIBRARY_NAMES,
+    AbsorbingMaterial,
+    AxisEntry,
+    BasicShape,
+    Circle,
+    ContinuousWave,
+    CurvedMirror,
+    CustomIndexMaterial,
+    DisplaySettings,
+    EdgeKind,
+    Edges,
+    Ellipse,
+    FieldColormap,
+    GaussianBeam,
+    IntensityColormap,
+    Lens,
+    LibraryMaterial,
+    LineSource,
+    OpticalAxis,
+    PointSource,
+    Polygon,
+    Pose,
+    Probe,
+    Project,
+    ProjectError,
+    Pulse,
+    Rectangle,
+    ReflectiveMaterial,
+    ScaleMode,
+    Scene,
+    SimulationSettings,
+    Source,
+    WavePacket,
+    period,
+)
+
+FEMTOSECOND = 1e-15  # [s]
+CELLS_PER_WAVELENGTH = "cells_per_wavelength"  # the attribute that stands for Scene.cell_size
+
+type Path = tuple[str | int, ...]  # from a node to a value inside it: ("pose", "x")
+type Read = Callable[[str], object]  # the present value of a neighbouring attribute, by its name
+
+
+# ============================================
+# UNITS
+# ============================================
+
+
+@dataclass(frozen=True, kw_only=True)
+class Unit:
+    """How a stored number is shown and typed. The functions take the number and the Design
+    Wavelength [m]."""
+
+    symbol: str
+    to_shown: Callable[[float, float], float | Decimal]
+    to_model: Callable[[Decimal, float], float]
+    # other units the user may type, with their conversion to the stored number
+    others: Mapping[str, Callable[[Decimal, float], float]] = field(default_factory=dict)
+    note: Callable[[float, float], str] | None = None  # the stored number in another unit
+
+
+def _in_metres(exponent: int) -> Callable[[Decimal, float], float]:
+    """A typed length × 10^exponent [m], shifted as a decimal number, so that 12.3 µm gives
+    exactly the float 12.3e-6."""
+    return lambda number, _wavelength: float(number.scaleb(exponent))
+
+
+def _in_micrometres(length: float) -> Decimal:
+    """A length [m] in µm."""
+    return Decimal(repr(length)).scaleb(6)
+
+
+def _plain(number: float | Decimal, _wavelength: float) -> float:
+    return float(number)
+
+
+def _as_it_is(symbol: str) -> Unit:
+    """A number that is stored as it is typed."""
+    return Unit(symbol=symbol, to_shown=_plain, to_model=_plain)
+
+
+MICROMETRE_SPELLINGS = ("um", "\N{GREEK SMALL LETTER MU}m")
+
+MICROMETRES = Unit(
+    symbol="µm",
+    to_shown=lambda length, _wavelength: _in_micrometres(length),
+    to_model=_in_metres(-6),
+    others={
+        "nm": _in_metres(-9),
+        **dict.fromkeys(MICROMETRE_SPELLINGS, _in_metres(-6)),
+        "mm": _in_metres(-3),
+    },
+)
+PERIODS = Unit(
+    symbol="Periods",
+    to_shown=lambda time, wavelength: time / period(wavelength),
+    to_model=lambda number, wavelength: float(number) * period(wavelength),
+    others={"fs": lambda number, _wavelength: float(number.scaleb(-15))},
+    note=lambda time, _wavelength: f"({short_text(time / FEMTOSECOND)} fs)",
+)
+DEGREES = Unit(
+    symbol="°",
+    to_shown=lambda angle, _wavelength: math.degrees(angle),
+    to_model=lambda number, _wavelength: math.radians(float(number)),
+    others={"rad": _plain},
+)
+ABSORPTION_LENGTH = Unit(
+    symbol="µm",
+    to_shown=lambda damping, wavelength: _in_micrometres(
+        absorption_length_from_damping(damping, wavelength)
+    ),
+    to_model=lambda number, wavelength: damping_from_absorption_length(
+        float(number.scaleb(-6)), wavelength
+    ),
+    others={
+        "nm": lambda number, wavelength: damping_from_absorption_length(
+            float(number.scaleb(-9)), wavelength
+        )
+    },
+)
+GIBIBYTES = Unit(
+    symbol="GiB",
+    to_shown=lambda size, _wavelength: size / GIBIBYTE,
+    to_model=lambda number, _wavelength: round(float(number) * GIBIBYTE),
+)
+PERIODS_PER_SECOND = _as_it_is("Periods/s")
+PLAIN_NUMBER = _as_it_is("")
+
+
+# ============================================
+# FIELDS
+# ============================================
+
+
+@dataclass(frozen=True, kw_only=True)
+class Special:
+    """The one value of a number field that isn't a number: a flat surface, a collimated beam or
+    the default Checkpoint budget. The panel has a button for it beside the number."""
+
+    value: object  # the stored value
+    label: str  # of the button
+    shown: str  # in the field, in place of a number
+    tooltip: str
+    # the number to start from when it is switched off, from the neighbours and the Project
+    start: Callable[[Read, Project], object]
+
+
+@dataclass(frozen=True, kw_only=True)
+class Field:
+    """One line of the panel."""
+
+    name: str  # the attribute of the model class
+    label: str
+    tooltip: str = ""
+    heading: str = ""  # a new section begins above this field
+    is_shown: Callable[[Read], bool] = lambda read: True
+
+
+@dataclass(frozen=True, kw_only=True)
+class TextField(Field):
+    """Free text."""
+
+
+@dataclass(frozen=True, kw_only=True)
+class NumberField(Field):
+    unit: Unit
+    special: Special | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class ToggleField(Field):
+    """On or off."""
+
+    # the attributes to change when it is switched; default: its own
+    changes: Callable[[bool, Read], dict[str, object]] | None = None
+    # its present value; default: its own attribute
+    value: Callable[[Read], bool] | None = None
+    is_locked: Callable[[Read], bool] = lambda read: False
+
+
+@dataclass(frozen=True, kw_only=True)
+class Option:
+    """One entry of a dropdown."""
+
+    label: str
+    make: Callable[[Project], object]  # the value to store, with sensible starting values
+    matches: Callable[[object], bool]  # whether a stored value is of this kind
+
+
+@dataclass(frozen=True, kw_only=True)
+class ChoiceField(Field):
+    """One of several values or kinds. The fields of the chosen kind follow it. With only one
+    option there is nothing to choose, and it is shown as a text."""
+
+    options: tuple[Option, ...]
+
+
+@dataclass(frozen=True, kw_only=True)
+class VerticesField(Field):
+    """The vertices of a Polygon, a small table of x and y. ``coordinates`` are its columns."""
+
+    coordinates: tuple[NumberField, NumberField]
+
+
+@dataclass(frozen=True, kw_only=True)
+class Part:
+    """An attribute that always holds an object of the same class (a Pose): its fields are shown,
+    and nothing for the attribute itself. None, as for the Pose of an element on an Optical Axis,
+    shows nothing."""
+
+    name: str
+    heading: str = ""
+
+
+type Entry = Field | Part
+
+
+# ============================================
+# STARTING VALUES
+# ============================================
+
+
+def _starting_front_radius(read: Read, project: Project) -> float:
+    return _starting_radius(read, project, "radius_1", +1.0)
+
+
+def _starting_rear_radius(read: Read, project: Project) -> float:
+    return _starting_radius(read, project, "radius_2", -1.0)
+
+
+def _starting_radius(read: Read, project: Project, name: str, sign: float) -> float:
+    """A radius [m] for a Lens surface that was flat: that of the biconvex Preset, bulging
+    outwards, or a multiple of it if the Lens is too thin or too high for that."""
+    radius = builder_node(BuilderItem.BICONVEX_LENS, project.scene, 0.0, 0.0).radius_1  # [m]
+    values = {
+        attribute: read(attribute)
+        for attribute in ("radius_1", "radius_2", "centre_thickness", "clear_aperture", "material")
+    }
+    return _first_valid(
+        sign * radius, lambda candidate: Lens(**(values | {name: candidate})), doublings=40
+    )
+
+
+def _starting_mirror_radius(read: Read, project: Project) -> float:
+    """The radius [m] of the concave Preset, or a multiple of it if the mirror is too high."""
+    radius = builder_node(BuilderItem.CONCAVE_MIRROR, project.scene, 0.0, 0.0).radius  # [m]
+    aperture, thickness = read("clear_aperture"), read("thickness")  # [m]
+    return _first_valid(
+        radius,
+        lambda candidate: CurvedMirror(
+            radius=candidate, clear_aperture=aperture, thickness=thickness
+        ),
+        doublings=40,
+    )
+
+
+def _first_valid(radius: float, build: Callable[[float], object], doublings: int) -> float:
+    """The radius [m], doubled as often as it takes to build something valid. If that doesn't help,
+    because something else is wrong, the radius itself."""
+    candidate = radius
+    for _ in range(doublings):
+        try:
+            build(candidate)
+        except ProjectError:
+            candidate *= 2.0
+        else:
+            return candidate
+    return radius
+
+
+def _starting_focus_distance(read: Read, project: Project) -> float:
+    """One Scene height [m], like the focal length of the Lens Presets."""
+    scene = project.scene
+    step = tidy_step(scene.design_wavelength)  # [m]
+    return max(step, round_to_step(scene.height, step))
+
+
+def _starting_budget(read: Read, project: Project) -> int:
+    """This machine's default budget [byte], in whole tenths of a GiB."""
+    default = checkpoint_budget(SimulationSettings(duration=1.0))  # [byte]
+    return int(max(1, round(10 * default / GIBIBYTE)) * GIBIBYTE / 10)
+
+
+# ============================================
+# OPTIONS
+# ============================================
+
+
+def _members(names: Mapping[StrEnum, str]) -> tuple[Option, ...]:
+    """Options for the members of an enum, with their labels."""
+    return tuple(
+        Option(
+            label=label,
+            make=lambda project, member=member: member,
+            matches=lambda value, member=member: value is member,
+        )
+        for member, label in names.items()
+    )
+
+
+def _kind(label: str, model_class: type, make: Callable[[Project], object]) -> Option:
+    return Option(label=label, make=make, matches=lambda value: isinstance(value, model_class))
+
+
+def _built(item: BuilderItem, attribute: str) -> Callable[[Project], object]:
+    """The geometry or shape that a new node from the Builder has in this Scene."""
+    return lambda project: getattr(builder_node(item, project.scene, 0.0, 0.0), attribute)
+
+
+TRANSPARENT_OPTIONS = (
+    *(
+        Option(
+            label=name.replace("CaF2", "CaF₂"),
+            make=lambda project, name=name: LibraryMaterial(name=name),
+            matches=lambda value, name=name: (
+                isinstance(value, LibraryMaterial) and value.name == name
+            ),
+        )
+        for name in MATERIAL_LIBRARY_NAMES
+    ),
+    _kind("Custom n", CustomIndexMaterial, lambda project: FALLBACK_GLASS),
+)
+REFLECTIVE_OPTIONS = (
+    _kind("Reflective", ReflectiveMaterial, lambda project: ReflectiveMaterial()),
+)
+ABSORBING_OPTIONS = (
+    _kind(
+        "Absorbing",
+        AbsorbingMaterial,
+        lambda project: default_absorber(project.scene.design_wavelength),
+    ),
+)
+GEOMETRY_OPTIONS = (
+    _kind("Rectangle", Rectangle, _built(BuilderItem.RECTANGLE, "geometry")),
+    _kind("Circle", Circle, _built(BuilderItem.CIRCLE, "geometry")),
+    _kind("Ellipse", Ellipse, _built(BuilderItem.ELLIPSE, "geometry")),
+    _kind("Polygon", Polygon, _built(BuilderItem.POLYGON, "geometry")),
+)
+SOURCE_SHAPE_OPTIONS = (
+    _kind("Point Source", PointSource, _built(BuilderItem.POINT_SOURCE, "shape")),
+    _kind("Line Source", LineSource, _built(BuilderItem.LINE_SOURCE, "shape")),
+    _kind("Gaussian Beam", GaussianBeam, _built(BuilderItem.GAUSSIAN_BEAM, "shape")),
+)
+TIME_SIGNAL_OPTIONS = (
+    _kind(
+        "Continuous Wave",
+        ContinuousWave,
+        lambda project: ContinuousWave.with_default_ramp(project.scene.design_wavelength),
+    ),
+    _kind(
+        "Pulse", Pulse, lambda project: Pulse.with_default_width(project.scene.design_wavelength)
+    ),
+    _kind("Wave Packet", WavePacket, lambda project: WavePacket()),
+)
+EDGE_OPTIONS = _members({EdgeKind.ABSORBING: "Absorbing", EdgeKind.REFLECTIVE: "Reflective"})
+SCALE_MODE_OPTIONS = _members({ScaleMode.FIXED: "Fixed", ScaleMode.AUTO: "Auto"})
+
+
+# ============================================
+# THE TABLE
+# ============================================
+
+_NAME = TextField(
+    name="name",
+    label="Name",
+    tooltip="The name in the Project tree. It may be left empty.",
+)
+
+
+def _length(name: str, label: str, tooltip: str = "", **options) -> NumberField:
+    return NumberField(name=name, label=label, unit=MICROMETRES, tooltip=tooltip, **options)
+
+
+def _material(options: tuple[Option, ...]) -> ChoiceField:
+    return ChoiceField(name="material", label="Material", heading="Material", options=options)
+
+
+def _flat(start: Callable[[Read, Project], float]) -> Special:
+    return Special(
+        value=math.inf,
+        label="Flat",
+        shown="∞",
+        tooltip="A flat surface: its radius is infinite. Type a number to curve it again.",
+        start=start,
+    )
+
+
+def _periodic(name: str, label: str, edge_names: tuple[str, str]) -> ToggleField:
+    """Periodic Edges have no kind of their own. When they get one again, both absorb, as in a new
+    Project."""
+    return ToggleField(
+        name=name,
+        label=label,
+        tooltip=(
+            f"The {edge_names[0]} and the {edge_names[1]} Edge connect to each other:\n"
+            "a wave that leaves through one comes back in through the other."
+        ),
+        changes=lambda on, read: (
+            {name: on} | dict.fromkeys(edge_names, None if on else EdgeKind.ABSORBING)
+        ),
+    )
+
+
+def _edge(name: str, periodic_name: str) -> ChoiceField:
+    return ChoiceField(
+        name=name,
+        label=f"{name.capitalize()} Edge",
+        tooltip="Absorbing: waves leave the Scene. Reflective: they are thrown back.",
+        options=EDGE_OPTIONS,
+        is_shown=lambda read: not read(periodic_name),
+    )
+
+
+def _visible_view(name: str, other_name: str, is_field_view: bool, heading: str) -> ToggleField:
+    """A Project file may hide both views, and the window then shows the Field view."""
+
+    def is_visible(read: Read) -> bool:
+        return read(name) or (is_field_view and not read(other_name))
+
+    return ToggleField(
+        name=name,
+        label="Visible",
+        tooltip="The last visible view can't be hidden.",
+        heading=heading,
+        value=is_visible,
+        is_locked=lambda read: is_visible(read) and not read(other_name),
+    )
+
+
+def _is_unlinked(read: Read) -> bool:
+    return read("intensity_gain") is not None
+
+
+_GAIN_TOOLTIP = "Multiplies the wave's amplitude before it is coloured."
+_SCALE_TOOLTIP = (
+    "Fixed: the colours span a range set by the largest Source amplitude.\n"
+    "Auto: they span the largest value shown in each Frame."
+)
+
+FIELDS: dict[type, tuple[Entry, ...]] = {
+    # ---- the Scene ----
+    Scene: (
+        _length("width", "Width", "Extent of the visible Scene along x", heading="Size"),
+        _length("height", "Height", "Extent of the visible Scene along y"),
+        _length(
+            "design_wavelength",
+            "Design Wavelength",
+            "The wavelength in vacuum of every Source. 550 nm can be typed as 0.55 or as 550 nm.\n"
+            "Changing it keeps the cells per wavelength. All other lengths and times stay.",
+            heading="Wave and grid",
+        ),
+        NumberField(
+            name=CELLS_PER_WAVELENGTH,
+            label="Cells per wavelength",
+            unit=PLAIN_NUMBER,
+            tooltip=(
+                "Grid cells per Design Wavelength in vacuum, which sets the cell size.\n"
+                "More cells are more accurate. Twice as many take 4 times the memory and\n"
+                "about 8 times as long."
+            ),
+        ),
+        Part(name="edges", heading="Edges"),
+    ),
+    Edges: (
+        _periodic("periodic_x", "Periodic along x", ("left", "right")),
+        _edge("left", "periodic_x"),
+        _edge("right", "periodic_x"),
+        _periodic("periodic_y", "Periodic along y", ("bottom", "top")),
+        _edge("bottom", "periodic_y"),
+        _edge("top", "periodic_y"),
+    ),
+    # ---- the settings ----
+    SimulationSettings: (
+        NumberField(
+            name="duration",
+            label="Duration",
+            unit=PERIODS,
+            tooltip=(
+                "Simulated time. In one Period, light travels one Design Wavelength in vacuum.\n"
+                "In fs: type for example 500 fs."
+            ),
+        ),
+        NumberField(
+            name="checkpoint_budget",
+            label="Checkpoint budget",
+            unit=GIBIBYTES,
+            tooltip=(
+                "The most main memory (RAM) the Checkpoints may take.\n"
+                "More Checkpoints make jumping to another moment quicker."
+            ),
+            special=Special(
+                value=None,
+                label="Default",
+                shown="25% of RAM",
+                tooltip="A quarter of the main memory of the computer that runs the Precompute.",
+                start=_starting_budget,
+            ),
+        ),
+        ToggleField(
+            name="auto_precompute",
+            label="Automatic Precompute",
+            tooltip="Precompute by itself, half a second after the last edit.",
+        ),
+    ),
+    DisplaySettings: (
+        _visible_view("field_view_visible", "intensity_view_visible", True, heading="Field view"),
+        ChoiceField(
+            name="field_colormap",
+            label="Colormap",
+            options=_members({colormap: COLORMAP_NAMES[colormap] for colormap in FieldColormap}),
+        ),
+        _visible_view(
+            "intensity_view_visible", "field_view_visible", False, heading="Intensity view"
+        ),
+        ChoiceField(
+            name="intensity_colormap",
+            label="Colormap",
+            options=_members(
+                {colormap: COLORMAP_NAMES[colormap] for colormap in IntensityColormap}
+            ),
+        ),
+        ToggleField(
+            name="linked",
+            label="Linked views",
+            heading="Gain and scale",
+            tooltip=(
+                "Both views use the same Gain and the same scale mode.\n"
+                "Linking them again takes those of the Field view."
+            ),
+            value=lambda read: not _is_unlinked(read),
+            changes=lambda on, read: {
+                "intensity_gain": None if on else read("gain"),
+                "intensity_scale_mode": None if on else read("scale_mode"),
+            },
+        ),
+        NumberField(name="gain", label="Gain", unit=PLAIN_NUMBER, tooltip=_GAIN_TOOLTIP),
+        ChoiceField(
+            name="scale_mode",
+            label="Scale mode",
+            tooltip=_SCALE_TOOLTIP,
+            options=SCALE_MODE_OPTIONS,
+        ),
+        NumberField(
+            name="intensity_gain",
+            label="Gain, Intensity view",
+            unit=PLAIN_NUMBER,
+            tooltip=f"{_GAIN_TOOLTIP}\nThe intensity is multiplied by its square.",
+            is_shown=_is_unlinked,
+        ),
+        ChoiceField(
+            name="intensity_scale_mode",
+            label="Scale mode, Intensity view",
+            tooltip=_SCALE_TOOLTIP,
+            options=SCALE_MODE_OPTIONS,
+            is_shown=_is_unlinked,
+        ),
+        NumberField(
+            name="playback_speed",
+            label="Playback speed",
+            unit=PERIODS_PER_SECOND,
+            tooltip="Simulated Periods per second of real time, from 0.25 to 20.",
+            heading="Playback",
+        ),
+    ),
+    # ---- Optical Elements ----
+    Lens: (
+        _NAME,
+        Part(name="pose", heading="Position"),
+        _length(
+            "radius_1",
+            "Front radius R₁",
+            "Radius of the surface that light travelling along the element's x axis meets first.\n"
+            "Positive: it bulges toward the light. Negative: it is hollow toward the light.",
+            heading="Shape",
+            special=_flat(_starting_front_radius),
+        ),
+        _length(
+            "radius_2",
+            "Rear radius R₂",
+            "Radius of the surface where the light leaves the Lens.\n"
+            "Negative: it bulges outwards, as in a biconvex Lens. Positive: it is hollow.",
+            special=_flat(_starting_rear_radius),
+        ),
+        _length(
+            "centre_thickness",
+            "Centre thickness",
+            "Thickness of the Lens on its axis, from the front surface to the rear one",
+        ),
+        _length(
+            "clear_aperture",
+            "Clear aperture",
+            "The full height of the Lens across its axis. It can't be larger than twice\n"
+            "a surface's radius.",
+        ),
+        _material(TRANSPARENT_OPTIONS),
+    ),
+    CurvedMirror: (
+        _NAME,
+        Part(name="pose", heading="Position"),
+        _length(
+            "radius",
+            "Radius R",
+            "Radius of the reflecting surface, for light travelling along the element's x axis.\n"
+            "Negative: concave, it focuses the light at half the radius.\n"
+            "Positive: convex, it spreads the light.",
+            heading="Shape",
+            special=_flat(_starting_mirror_radius),
+        ),
+        _length(
+            "clear_aperture",
+            "Clear aperture",
+            "The full height of the mirror across its axis. It can't be larger than twice\n"
+            "the radius.",
+        ),
+        _length("thickness", "Thickness", "Thickness along the axis, the same everywhere"),
+        _material(REFLECTIVE_OPTIONS),
+    ),
+    BasicShape: (
+        _NAME,
+        Part(name="pose", heading="Position"),
+        ChoiceField(name="geometry", label="Geometry", heading="Shape", options=GEOMETRY_OPTIONS),
+        _material((*TRANSPARENT_OPTIONS, *REFLECTIVE_OPTIONS, *ABSORBING_OPTIONS)),
+    ),
+    OpticalAxis: (_NAME, Part(name="pose", heading="Position")),
+    AxisEntry: (
+        _length(
+            "gap",
+            "Gap",
+            "Distance along the Optical Axis from the element before this one,\n"
+            "or from the start of the axis for the first element",
+            heading="Position on the Optical Axis",
+        ),
+        Part(name="element"),
+    ),
+    Pose: (
+        _length("x", "Position x", "Distance from the left Edge of the Scene"),
+        _length("y", "Position y", "Distance from the bottom Edge of the Scene"),
+        NumberField(
+            name="angle",
+            label="Rotation",
+            unit=DEGREES,
+            tooltip="Counter-clockwise. At 0° the element's x axis points to the right.",
+        ),
+    ),
+    Rectangle: (
+        _length("width", "Width", "Along the element's x axis"),
+        _length("height", "Height", "Along the element's y axis"),
+    ),
+    Circle: (_length("radius", "Radius"),),
+    Ellipse: (
+        _length("semi_axis_x", "Semi-axis x", "Half the extent along the element's x axis"),
+        _length("semi_axis_y", "Semi-axis y", "Half the extent along the element's y axis"),
+    ),
+    Polygon: (
+        VerticesField(
+            name="vertices",
+            label="Vertices",
+            tooltip=(
+                "Relative to the element's position and rotation, in order around the shape.\n"
+                "The sides must not cross each other."
+            ),
+            coordinates=(_length("x", "x"), _length("y", "y")),
+        ),
+    ),
+    # ---- Materials ----
+    LibraryMaterial: (),  # its name is the choice itself
+    ReflectiveMaterial: (),
+    CustomIndexMaterial: (
+        NumberField(
+            name="refractive_index",
+            label="Refractive index n",
+            unit=PLAIN_NUMBER,
+            tooltip="At least 1. The same at every wavelength.",
+        ),
+    ),
+    AbsorbingMaterial: (
+        NumberField(
+            name="damping",
+            label="Absorption length",
+            unit=ABSORPTION_LENGTH,
+            tooltip=(
+                "The distance over which the wave's amplitude falls to 1/e, about a third.\n"
+                "A shorter one absorbs in less space but reflects more."
+            ),
+        ),
+    ),
+    # ---- Sources and Probes ----
+    Source: (
+        _NAME,
+        Part(name="pose", heading="Position"),
+        ChoiceField(name="shape", label="Shape", heading="Shape", options=SOURCE_SHAPE_OPTIONS),
+        NumberField(
+            name="amplitude",
+            label="Amplitude",
+            unit=PLAIN_NUMBER,
+            tooltip=(
+                "Height of the emitted wave, relative to the other Sources.\n"
+                "A negative amplitude inverts the wave."
+            ),
+            heading="Wave",
+        ),
+        ChoiceField(name="time_signal", label="Time signal", options=TIME_SIGNAL_OPTIONS),
+        NumberField(
+            name="start_time",
+            label="Start time",
+            unit=PERIODS,
+            tooltip="When the Source begins to emit",
+        ),
+    ),
+    PointSource: (),
+    LineSource: (_length("length", "Length", "Length of the emitting line, across the beam"),),
+    GaussianBeam: (
+        _length(
+            "waist",
+            "Waist radius w₀",
+            "Distance from the beam's axis at which the amplitude falls to 1/e, about a third.\n"
+            "The emitting line is 4 times as long.",
+        ),
+        _length(
+            "focus_distance",
+            "Focus distance",
+            "Distance from the Source to the point the beam is aimed at. Diffraction moves\n"
+            "the brightest spot closer to the Source, above all for a narrow beam.",
+            special=Special(
+                value=math.inf,
+                label="Collimated",
+                shown="∞",
+                tooltip="A parallel beam: its focus is infinitely far away. "
+                "Type a number to focus it.",
+                start=_starting_focus_distance,
+            ),
+        ),
+    ),
+    ContinuousWave: (
+        NumberField(
+            name="ramp_time",
+            label="Ramp time",
+            unit=PERIODS,
+            tooltip="How long the wave takes to grow to its full amplitude.\n"
+            "A sudden start would emit other wavelengths too.",
+        ),
+    ),
+    Pulse: (
+        NumberField(
+            name="envelope_width",
+            label="Envelope width τ",
+            unit=PERIODS,
+            tooltip="Duration of the Pulse: the amplitude falls to 61% at τ before and after\n"
+            "its middle, which is emitted 4 τ after the start time.",
+        ),
+    ),
+    WavePacket: (),
+    Probe: (
+        _NAME,
+        Part(name="pose", heading="Position"),
+        _length("length", "Length", "Length of the line along which it measures", heading="Shape"),
+    ),
+}
+
+
+# ============================================
+# THE FIELDS OF A NODE
+# ============================================
+
+
+@dataclass(frozen=True, kw_only=True)
+class PlacedField:
+    """A field of a particular node, with the way from the node to its value."""
+
+    field: Field
+    path: Path
+    heading: str  # of the section that begins with it, or ""
+
+    @property
+    def parent(self) -> Path:
+        """The way to the object that has the attribute."""
+        return self.path[:-1]
+
+
+def attribute(owner: object, name: str | int) -> object:
+    """An attribute of a model object, those that only the panel has included, or the item of a
+    tuple."""
+    if isinstance(name, int):
+        return owner[name]
+    if name == CELLS_PER_WAVELENGTH and isinstance(owner, Scene):
+        return cells_per_vacuum_wavelength(owner)
+    return getattr(owner, name)
+
+
+def placed_fields(
+    model_class: type, value_at: Callable[[Path], object], path: Path = (), heading: str = ""
+) -> Iterator[PlacedField]:
+    """The fields to show for an object of a class, in the order of the panel.
+
+    Args:
+        model_class: of the object at the path.
+        value_at: returns the present value at a path.
+        path: from the node to the object.
+        heading: of the section the first field begins, if it has none of its own.
+    """
+    for entry in FIELDS[model_class]:
+        entry_path = (*path, entry.name)
+        heading = entry.heading or heading
+        if isinstance(entry, Part):
+            part = value_at(entry_path)
+            if part is None:
+                continue
+            for placed in placed_fields(type(part), value_at, entry_path, heading):
+                heading = ""
+                yield placed
+        elif entry.is_shown(lambda name: value_at((*path, name))):
+            yield PlacedField(field=entry, path=entry_path, heading=heading)
+            heading = ""
+            if isinstance(entry, ChoiceField) and type(value_at(entry_path)) in FIELDS:
+                yield from placed_fields(type(value_at(entry_path)), value_at, entry_path)
+
+
+def vertex_fields(placed: PlacedField, index: int) -> tuple[PlacedField, PlacedField]:
+    """The x and y field of one vertex in a ``VerticesField``."""
+    return tuple(
+        PlacedField(field=coordinate, path=(*placed.path, index, axis), heading="")
+        for axis, coordinate in enumerate(placed.field.coordinates)
+    )

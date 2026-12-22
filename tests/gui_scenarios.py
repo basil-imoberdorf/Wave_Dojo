@@ -7,7 +7,8 @@ folder.
 
 Usage:
     python tests/gui_scenarios.py [--project PATH] [--play-seconds SECONDS] [--screenshot PNG]
-                                  [--size WIDTH HEIGHT] [--scale-mode MODE] [--offscreen]
+                                  [--size WIDTH HEIGHT] [--fullscreen] [--scale-mode MODE]
+                                  [--offscreen]
     python tests/gui_scenarios.py --application [--offscreen]
     python tests/gui_scenarios.py --edits [--offscreen]
     python tests/gui_scenarios.py --new-machine [--offscreen]
@@ -17,6 +18,7 @@ Arguments:
     --play-seconds  wall-clock time [s] of playback to measure (float), default 3
     --screenshot    save a picture of the window after playback (str, PNG path)
     --size          window size [px] (two int), default 1800 1000
+    --fullscreen    measure in fullscreen instead of a window of that size
     --scale-mode    fixed or auto (str), for both views, default: what the Project file says
     --offscreen     use Qt's offscreen platform: no window appears
     --application   run the application itself instead of measuring (see below)
@@ -65,6 +67,7 @@ def main() -> None:
     parser.add_argument("--play-seconds", type=float, default=3.0)
     parser.add_argument("--screenshot", type=Path, default=None)
     parser.add_argument("--size", type=int, nargs=2, default=(1800, 1000))
+    parser.add_argument("--fullscreen", action="store_true")
     parser.add_argument("--scale-mode", choices=("fixed", "auto"), default=None)
     parser.add_argument("--offscreen", action="store_true")
     parser.add_argument("--application", action="store_true")
@@ -91,7 +94,7 @@ def measure(arguments: argparse.Namespace, user_folder: Path) -> dict:
     from PySide6.QtCore import QEventLoop, Qt, QTimer
     from PySide6.QtWidgets import QApplication
 
-    from wave_dojo.app import SimulationWorker, render_frame, steps_per_period
+    from wave_dojo.app import SCENE_PATH, SimulationWorker, render_frame, steps_per_period
     from wave_dojo.gui.editor_window import EditorWindow
     from wave_dojo.gui.theme import apply_dark_theme
     from wave_dojo.gui.view_header import format_number
@@ -132,7 +135,10 @@ def measure(arguments: argparse.Namespace, user_folder: Path) -> dict:
         window = EditorWindow(worker, user_folder, project, arguments.project)
         player = window.player
         window.resize(*arguments.size)
+        window.document.select(SCENE_PATH)  # fills the Properties panel (WP2.5)
         window.show()
+        if arguments.fullscreen:
+            window.toggle_fullscreen()
         probe.start()
         wait_until(lambda: False, 0.3)  # let the window settle
 

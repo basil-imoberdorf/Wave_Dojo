@@ -181,6 +181,7 @@ app services                        Precompute, playback clock, estimates, docum
 - Checkpoint memory = 12 bytes per cell per Checkpoint.
 - Precompute time = Scene set-up (rasterizing it and loading its Medium onto the GPU) + the sum of the times per step + Checkpoints × time to save one. The time of a step is the larger of active cells (§3.3) / measured throughput (with or without an absorbing Material, §3.4) and the measured launch cost of one step (which limits small grids and small active regions). The active cells per step are known in advance, from the positions and start times of the Sources. Kernel compilation after a change of grid shape (about 1 s at 2048²) is not included.
 - Longest seek = time to load a Checkpoint + the longest recompute between two Checkpoints, with the same times per step. This is an upper bound: after loading a Checkpoint the solver takes the box of non-zero cells as the active region, which is smaller than the one counted here while the light hasn't crossed the Scene yet.
+- Beyond 20 million time steps or 2³² cells there is no estimate, and no Precompute: the interface asks for a shorter duration or fewer cells.
 - The speeds are measured once per machine (a 2048² grid with Sources, with and without an absorbing Material, a tiny grid, Checkpoint save and load, and setting up a typical Scene; about 7 s) and cached in the user's local cache folder. One large grid is enough, because the throughput doesn't depend on the grid size (§8). Measured on a quiet GPU (WP1.16), a Precompute takes between 0.3% less and 6% more than the estimate, at 1024², 2048² and 4096².
 
 ## 5. Data model and Project file
@@ -241,7 +242,7 @@ Dark theme throughout: the window background, panels, menus, dialogs and control
 
 **Menu bar.**
 - **File:** New, Open, Open Recent (the last 8 files opened or saved), Save, Save As, Quit. New, Open and Quit first ask "Save changes?" when the Scene or the Simulation settings differ from the saved file. Starting the application without a file opens a new Project.
-- **Edit:** Undo, Redo, Duplicate, Delete.
+- **Edit:** Undo, Redo, Rename (F2), Duplicate, Delete, Move up, Move down. The last five act on the selected node and are also the context menu of the Project tree.
 - **View:** show or hide each panel and view, fit the Scene, show or hide the Scene overlays, fullscreen (F11).
 - **Recovery copy:** after every edit the Project is also written to the user's local application folder. A normal exit removes the copy, and so does saving or undoing back to the saved state, as there is nothing to recover then. If one is left over from a crash, the next start offers to open it, to delete it, or to ask again next time. (A crash in the GPU driver ends the whole process.) An opened copy has unsaved changes, and Save writes to the file it came from. Every running copy of the application has its own recovery copy, and only those whose process has ended are offered.
 
@@ -253,10 +254,18 @@ Dark theme throughout: the window background, panels, menus, dialogs and control
 
 **Left section.**
 - **Project tree.** The root is the Project. Its fixed children are Scene, Simulation and Display. The groups Sources, Optical Elements (including Optical Axes and their attached elements) and Probes appear once they have entries. Entries can be renamed, duplicated, deleted, and moved up or down (context menu, Ctrl+Up/Down), which decides who wins in an overlap (§3.2).
+  - Names need not be unique. Entries that would read the same are numbered in the tree ("Lens #1", "Lens #2"), and so are the names in messages. The number is not part of the name. A node without a name shows its type.
+  - F2 or a double-click renames in place: Enter or Tab applies, Esc cancels.
 - **Properties panel** edits every property of the selected node and shows the derived values and warnings from §3.3 and §4.2.
   - Lengths are in µm, times in Periods (fs in brackets), angles in degrees, and an absorbing Material has its absorption length (§3.2).
   - The Scene's resolution is entered in cells per vacuum wavelength and stored as the cell size. Changing the Design Wavelength keeps the cells per wavelength, so the cell size follows. All other lengths and times stay as they are.
-  - **Invalid values.** The typed values are a draft. While their combination is invalid (for example a clear aperture wider than twice a radius), the fields are marked red with the reason, and the Scene keeps its last valid state. Once the combination is valid, it is applied as one edit. Selecting another node drops an invalid draft.
+  - **Invalid values.** The typed values are a Draft. While their combination is invalid (for example a clear aperture wider than twice a radius), the fields are marked red with the reason, and the Scene keeps its last valid state. Once the combination is valid, it is applied as one edit. Selecting another node drops an invalid Draft, and the status bar names the lost fields.
+  - **When a typed value applies:** on Enter, on Tab, and when the user clicks elsewhere, never at a keystroke. Enter also leaves the field, unless something is to be corrected. Save, New, Open, Quit, the Precompute button and the actions on a node first apply what is being typed. Switching to another program doesn't.
+  - **Esc** restores the text from before typing, then discards the Draft, then leaves the field. **Undo** takes back typing in the field, then discards the Draft, and only then takes back an edit.
+  - **Numbers** may have a decimal comma or point, an exponent, spaces around them, and another unit of the same kind ("550 nm", "20 fs"). They arrive in the Project exactly as typed. Up to 10 digits are shown, and a value that was only looked at keeps all of its digits.
+  - **Infinite values:** a button beside the number, *Flat* for a surface and *Collimated* for a beam, switches it on and off. "∞" can also be typed.
+  - No shortcut acts on the selected node or on playback while a text field has the keyboard. The mouse wheel scrolls the panel and never changes a dropdown.
+  - Changing the kind of a Material, geometry, Source shape or time signal brings valid starting values for the Scene. Only the Materials that the element allows are offered.
 
 **Middle section.**
 - **Views.** The Field view is on top and the Intensity view below. Each has a header strip with its title, display controls, colour bar and close button (×). When one is closed the other fills the space. The last visible view can't be closed.

@@ -4,6 +4,7 @@
 
 - ``Document`` and ``ProjectFiles`` (``wave_dojo.app``): the open Project, its history and files,
 - ``FileMenu`` with its ``Dialogs``,
+- ``ProjectTree`` and ``PropertiesPanel``: the nodes, and what the selected one is made of,
 - ``LinkedViews``: the Field view and Intensity view, showing the Project, each below a
   ``ViewHeader`` with its display controls,
 - ``PrecomputeController`` (``wave_dojo.app``): when to Precompute, and which run is current,
@@ -22,6 +23,11 @@ on the ``SimulationWorker`` thread.
 
 **The layout** of the panels, the size of the window and of the views are remembered in the user's
 settings. Which views are visible belongs to the Project's Display settings.
+
+**The selected node.** The document has the selection, and the tree, the panel and the actions of
+the Edit menu (which the tree's context menu shares) follow it. A text field keeps the keys of those
+actions for itself (``text_fields.py``). What is typed and not applied yet is applied before an
+action or a file command. Undo with a Draft open discards the Draft first.
 """
 
 from collections.abc import Callable
@@ -43,16 +49,27 @@ from PySide6.QtWidgets import (
 from wave_dojo.app import (
     SIMULATION_PATH,
     Change,
+    DerivedValues,
     Document,
+    Edit,
     FrameRequest,
+    NodePath,
     PrecomputeController,
+    PrecomputeEstimate,
     PrecomputePhase,
     PrecomputeResult,
     PrecomputeRun,
     ProjectFiles,
     SimulationWorker,
     UserSettings,
+    delete_node,
+    derived_values,
+    duplicate_node,
+    estimate_precompute,
+    move_node_down,
+    move_node_up,
     new_project,
+    rename_node,
     render_frame,
     replace_node,
     with_colormap,
@@ -65,6 +82,8 @@ from wave_dojo.gui.event_loop import QtEventLoop
 from wave_dojo.gui.file_menu import FileMenu
 from wave_dojo.gui.player import Player
 from wave_dojo.gui.precompute_bar import PrecomputeBar, status_texts
+from wave_dojo.gui.project_tree import ProjectTree
+from wave_dojo.gui.properties_panel import PropertiesPanel
 from wave_dojo.gui.transport import TransportBar
 from wave_dojo.gui.view_header import ViewHeader
 from wave_dojo.gui.views import LinkedViews
@@ -72,10 +91,12 @@ from wave_dojo.model import DisplaySettings, Project
 from wave_dojo.solver import Quantity
 
 LEFT_PANEL_WIDTH = 400  # [px] default width of the Project tree and the Properties panel
+TREE_PANEL_HEIGHT, PROPERTIES_PANEL_HEIGHT = 1, 2  # [-] how they share the left section
 RIGHT_PANEL_WIDTH = 280  # [px] default width of the Builder
 WIDTH_BESIDE_PLOTS = 754  # [px] the default panels, the y axis and the borders, measured
 DEFAULT_SIZE = (1800, 1000)  # [px] of the window when it isn't maximized
 MIDDLE_MARGIN = 4  # [px]
+NOTICE_TIME = 10_000  # [ms] a sentence about something that just happened stays in the status bar
 
 _LAYOUT_KEY = "layout"
 _LAYOUT_VERSION = 1  # [-] raise it when panels are added or renamed: old layouts are then ignored
@@ -123,7 +144,9 @@ class EditorWindow(QMainWindow):
         self.precomputes = PrecomputeController(worker, QtEventLoop(self), self._show_precompute)
         self.player = Player(self.views, self._submit_frame, self)
         self.transport = TransportBar()
+        self._calculated_from: object = None  # the run and the calibration of the values shown
         self._build_middle()
+        self._build_node_actions()
         self._build_panels()
         self._build_status_bar()
         self._build_menus(dialogs or Dialogs(self))
@@ -135,6 +158,7 @@ class EditorWindow(QMainWindow):
         self._show_history()
         self._show_simulation()
         self._show_display()
+        self._show_nodes()
 
     @property
     def result(self) -> PrecomputeResult | None:
@@ -160,17 +184,48 @@ class EditorWindow(QMainWindow):
         layout.addWidget(self.transport)
         self.setCentralWidget(middle)
 
+    def _build_node_actions(self) -> None:
+        """What can be done with the selected node, in the Edit menu and in the tree's."""
+
+        def action(text: str, keys: str, function: Callable[[], None]) -> QAction:
+            action = QAction(text, self)
+            action.setShortcut(QKeySequence(keys))
+            action.triggered.connect(lambda _checked=False: function())
+            return action
+
+        self.rename_action = action("Re&name", "F2", self._start_renaming)
+        self.duplicate_action = action("Dup&licate", "Ctrl+D", lambda: self._edit(duplicate_node))
+        self.delete_action = action("&Delete", "Del", lambda: self._edit(delete_node))
+        self.move_up_action = action("&Move up", "Ctrl+Up", lambda: self._edit(move_node_up))
+        self.move_down_action = action(
+            "Move do&wn", "Ctrl+Down", lambda: self._edit(move_node_down)
+        )
+        self.node_actions = (
+            self.rename_action,
+            self.duplicate_action,
+            self.delete_action,
+            self.move_up_action,
+            self.move_down_action,
+        )
+
     def _build_panels(self) -> None:
         left, right = Qt.DockWidgetArea.LeftDockWidgetArea, Qt.DockWidgetArea.RightDockWidgetArea
-        # WP2.5 and WP2.8 replace the empty widgets
-        self.tree_panel = self._add_panel("Project tree", QWidget(), left)
-        self.properties_panel = self._add_panel("Properties", QWidget(), left)
+        self.tree = ProjectTree(self.node_actions)
+        self.properties = PropertiesPanel(self.document, self._derived_values)
+        self.tree_panel = self._add_panel("Project tree", self.tree, left)
+        self.properties_panel = self._add_panel("Properties", self.properties, left)
+        # WP2.8 replaces the empty widget
         self.builder_panel = self._add_panel("Builder", QWidget(), right)
         self.panels = (self.tree_panel, self.properties_panel, self.builder_panel)
         self.resizeDocks(
             [self.tree_panel, self.builder_panel],
             [LEFT_PANEL_WIDTH, RIGHT_PANEL_WIDTH],
             Qt.Orientation.Horizontal,
+        )
+        self.resizeDocks(
+            [self.tree_panel, self.properties_panel],
+            [TREE_PANEL_HEIGHT, PROPERTIES_PANEL_HEIGHT],
+            Qt.Orientation.Vertical,
         )
 
     def _add_panel(self, title: str, content: QWidget, area: Qt.DockWidgetArea) -> QDockWidget:
@@ -197,15 +252,23 @@ class EditorWindow(QMainWindow):
 
     def _build_menus(self, dialogs: Dialogs) -> None:
         self.file_menu = FileMenu(
-            self.document, self.files, dialogs, self.make_new_project, self._show_title, self
+            self.document,
+            self.files,
+            dialogs,
+            self.make_new_project,
+            self._show_title,
+            self.finish_typing,
+            self,
         )
         self.menuBar().addMenu(self.file_menu)
 
         edit_menu = self.menuBar().addMenu("&Edit")
-        self.undo_action = edit_menu.addAction("&Undo", self.document.undo)
+        self.undo_action = edit_menu.addAction("&Undo", self.undo)
         self.undo_action.setShortcut(QKeySequence("Ctrl+Z"))
-        self.redo_action = edit_menu.addAction("&Redo", self.document.redo)
+        self.redo_action = edit_menu.addAction("&Redo", self.redo)
         self.redo_action.setShortcuts([QKeySequence("Ctrl+Y"), QKeySequence("Ctrl+Shift+Z")])
+        edit_menu.addSeparator()
+        edit_menu.addActions(self.node_actions)
 
         view_menu = self.menuBar().addMenu("&View")
         for panel in self.panels:
@@ -227,7 +290,13 @@ class EditorWindow(QMainWindow):
         view_menu.addAction("F&ullscreen", QKeySequence(Qt.Key.Key_F11), self.toggle_fullscreen)
 
     def _connect_parts(self) -> None:
-        self.precompute_bar.precompute_clicked.connect(self.precomputes.precompute_now)
+        self.tree.node_selected.connect(self.document.select)
+        self.tree.node_renamed.connect(self._rename)
+        self.properties.draft_changed.connect(self._show_history)
+        self.properties.draft_dropped.connect(
+            lambda text: self.statusBar().showMessage(text, NOTICE_TIME)
+        )
+        self.precompute_bar.precompute_clicked.connect(self._precompute_now)
         self.precompute_bar.cancel_clicked.connect(self.precomputes.cancel)
         self.precompute_bar.automatic_chosen.connect(self.set_automatic_precompute)
         self.player.run_opened.connect(self._on_run_opened)
@@ -286,6 +355,38 @@ class EditorWindow(QMainWindow):
             )
         self._show_display()  # also when nothing changed: the menu has already switched its tick
 
+    def finish_typing(self) -> None:
+        """Take over what is still being typed in the tree or the Properties panel."""
+        self.tree.finish_typing()
+        self.properties.finish_typing()
+
+    def undo(self) -> None:
+        """Take back what was done last: typed values that aren't applied yet, or an Edit."""
+        self.finish_typing()
+        if self.properties.has_draft:
+            self.properties.discard_draft()
+        else:
+            self.document.undo()
+
+    def redo(self) -> None:
+        self.finish_typing()
+        self.document.redo()
+
+    def _edit(self, operation: Callable[[Project, NodePath], Edit]) -> None:
+        """Do something to the selected node."""
+        self.finish_typing()
+        path = self.document.selection
+        if path is not None and path.index is not None:
+            self.document.apply(operation(self.document.project, path))
+
+    def _start_renaming(self) -> None:
+        self.properties.finish_typing()
+        self.tree_panel.show()  # the name is typed there
+        self.tree.rename_selected()
+
+    def _rename(self, path: NodePath, name: str) -> None:
+        self.document.apply(rename_node(self.document.project, path, name))
+
     def set_automatic_precompute(self, automatic: bool) -> None:
         """Switch the automatic Precompute on or off: an Edit of the Simulation settings."""
         project = self.document.project
@@ -311,14 +412,52 @@ class EditorWindow(QMainWindow):
         elif change & (Change.SCENE | Change.SIMULATION):
             self.precomputes.update(self.document.project)
             self._show_status(self._status)  # it also says if the recovery copy failed
+        if change & (Change.OPENED | Change.SCENE | Change.SELECTION):
+            self._show_nodes()
+        self.properties.follow_document(opened=bool(change & Change.OPENED))
+
+    def _show_nodes(self) -> None:
+        """Bring the tree and the actions up to date with the nodes and the selection."""
+        project, path = self.document.project, self.document.selection
+        self.tree.show_project(project, path)
+        listed = path is not None and path.index is not None
+        for action in self.node_actions:
+            action.setEnabled(listed)
+        if listed:  # at the end of its list, a move changes nothing
+            for action, move in (
+                (self.move_up_action, move_node_up),
+                (self.move_down_action, move_node_down),
+            ):
+                action.setEnabled(move(project, path).project is not project)
+
+    def _derived_values(self) -> DerivedValues:
+        """What the Properties panel shows below the fields of the selected node."""
+        project, path = self.document.project, self.document.selection
+        estimate: PrecomputeEstimate | str = ""
+        try:
+            if path is not None and path.index is None:  # the others show nothing of it
+                estimate = self._estimate()
+        except (MemoryError, ArithmeticError) as error:
+            estimate = f"A Precompute is impossible: {error}."
+        try:
+            overlaps = () if self.result is None else self.result.overlaps
+            return derived_values(project, path, estimate, overlaps)
+        except ArithmeticError:  # numbers near the largest there are
+            return DerivedValues(warnings=("The grid is too large to calculate anything.",))
+
+    def _estimate(self) -> PrecomputeEstimate:
+        if self.precomputes.phase is PrecomputePhase.IDLE:  # it doesn't know the Project yet
+            return estimate_precompute(self.document.project)
+        return self.precomputes.estimate()
 
     def _show_title(self) -> None:
         self.setWindowTitle(f"{self.files.name}[*] – Wave Dojo")
         self.setWindowModified(self.document.has_unsaved_changes)
 
     def _show_history(self) -> None:
+        undo_label = "typed values" if self.properties.has_draft else self.document.undo_label
         for action, name, label in (
-            (self.undo_action, "&Undo", self.document.undo_label),
+            (self.undo_action, "&Undo", undo_label),
             (self.redo_action, "&Redo", self.document.redo_label),
         ):
             action.setEnabled(label is not None)
@@ -357,6 +496,11 @@ class EditorWindow(QMainWindow):
         if self._started:
             self.precomputes.open(self.document.project)
 
+    def _precompute_now(self) -> None:
+        """The Precompute button. What was typed just before counts."""
+        self.finish_typing()
+        self.precomputes.precompute_now()
+
     def _submit_frame(self, request: FrameRequest) -> Future:
         return self.worker.submit(render_frame, request)
 
@@ -372,6 +516,11 @@ class EditorWindow(QMainWindow):
         self.transport.set_enabled(self.player.enabled)
         self.precompute_bar.show_state(controller)
         self._show_status(*status_texts(controller))
+        # reports of the progress come many times per second and change none of the values
+        calculated_from = (controller.current_run, getattr(self.worker, "calibration", None))
+        if calculated_from != self._calculated_from:
+            self._calculated_from = calculated_from
+            self.properties.show_calculated()
 
     def _on_run_opened(self, run: PrecomputeRun) -> None:
         self.transport.open_run(run.project, run.result.last_step)

@@ -275,7 +275,9 @@ class Polygon:
                 < 0.0
             )
             if folds_back:
-                raise ProjectError(f"Polygon crosses itself: it folds back at vertex {index + 1}")
+                raise ProjectError(
+                    f"Polygon crosses itself: it folds back at vertex {(index + 1) % vertex_count}"
+                )
         for index_a in range(vertex_count):
             for index_b in range(index_a + 2, vertex_count):
                 if index_a == 0 and index_b == vertex_count - 1:

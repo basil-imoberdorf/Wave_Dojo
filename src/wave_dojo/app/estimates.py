@@ -46,6 +46,8 @@ TAICHI_START_MEMORY = 221 * 2**20  # [byte] what ``initialize_taichi`` takes (SP
 # the Precompute), but never more than CHECKPOINT_RECOMPUTE_CAP, which keeps seeks quick.
 CHECKPOINT_SAVE_SHARE = 0.1  # [-]
 CHECKPOINT_RECOMPUTE_CAP = 0.25  # [s]
+MAXIMUM_STEPS = 20_000_000  # [-] 40 min of stepping at best; estimating it takes 0.2 s
+MAXIMUM_CELLS = 2**32  # [-] 80 GiB of GPU memory
 RAM_WARNING_SHARE = 0.8  # [-] warn when the Checkpoints would take more of the system RAM
 _STEP_ROUNDING_TOLERANCE = 1e-9  # [-] relative, so a duration of exactly N Δt gives N steps
 
@@ -113,6 +115,19 @@ def has_absorbing_material(scene: Scene) -> bool:
 def cells_per_wavelength(scene: Scene) -> float:
     """Cells per wavelength [-] in the densest Material, λ / (n_max dx) (SPEC §3.3)."""
     return scene.design_wavelength / (maximum_refractive_index(scene) * scene.cell_size)
+
+
+def resolution_warning(scene: Scene) -> str | None:
+    """What to say if there are too few cells per wavelength in the densest Material, else None."""
+    resolution = cells_per_wavelength(scene)  # [-]
+    if resolution >= MINIMUM_CELLS_PER_WAVELENGTH:
+        return None
+    return (
+        f"Only {resolution:.1f} cells per wavelength in the densest Material (at least "
+        f"{MINIMUM_CELLS_PER_WAVELENGTH:.0f} recommended). Waves will travel at the wrong "
+        "speed, Lenses will focus short and Pulses will spread out. Set more cells per "
+        "wavelength in the Scene."
+    )
 
 
 def solver_gpu_memory(cell_count: int) -> int:
@@ -253,6 +268,9 @@ def estimate_precompute(
         calibration: this machine's measured speeds. Without one, the times are None and the
             Checkpoint interval is set by the budget alone.
         total_memory: system RAM [byte]; default: measured.
+
+    Raises MemoryError for a grid or a number of steps far beyond what a computer can take, before
+    the estimate itself would take long.
     """
     if total_memory is None:
         total_memory = system_memory()
@@ -260,6 +278,16 @@ def estimate_precompute(
     layout = grid_layout(scene)
     cell_count = layout.cell_count  # [-]
     time_step = stable_time_step(scene.cell_size)  # [s]
+    if cell_count > MAXIMUM_CELLS:
+        raise MemoryError(
+            f"a grid of {cell_count:.2g} cells is too large. Use a smaller Scene or fewer cells "
+            "per wavelength"
+        )
+    if project.simulation.duration / time_step > MAXIMUM_STEPS:
+        raise MemoryError(
+            f"{project.simulation.duration / time_step:.2g} time steps are too many. Use a "
+            "shorter duration"
+        )
     absorbing = has_absorbing_material(scene)
     budget = checkpoint_budget(project.simulation, total_memory)  # [byte]
     plan = plan_checkpoints(
@@ -268,15 +296,7 @@ def estimate_precompute(
         budget,
         minimum_checkpoint_interval(calibration, cell_count, absorbing),
     )
-    resolution = cells_per_wavelength(scene)  # [-]
-
-    warnings = []
-    if resolution < MINIMUM_CELLS_PER_WAVELENGTH:
-        warnings.append(
-            f"Only {resolution:.1f} cells per wavelength in the densest Material (at least "
-            f"{MINIMUM_CELLS_PER_WAVELENGTH:.0f} recommended). Waves will travel at the wrong "
-            "speed, Lenses will focus short and Pulses will spread out. Use a smaller cell size."
-        )
+    warnings = [warning] if (warning := resolution_warning(scene)) is not None else []
     if plan.memory > RAM_WARNING_SHARE * total_memory:
         warnings.append(
             f"The Checkpoints would take {plan.memory / 2**30:.1f} GiB of "
@@ -309,7 +329,7 @@ def estimate_precompute(
         checkpoint_plan=plan,
         checkpoint_budget=budget,
         gpu_memory=gpu_memory_estimate(layout),
-        cells_per_wavelength=resolution,
+        cells_per_wavelength=cells_per_wavelength(scene),
         precompute_time=precompute_time,
         longest_seek_time=longest_seek_time,
         warnings=tuple(warnings),

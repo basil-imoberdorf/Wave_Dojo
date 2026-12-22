@@ -18,6 +18,7 @@ from wave_dojo.app import (
     PrecomputeRun,
     steps_per_period,
 )
+from wave_dojo.app.number_text import GIBIBYTE, format_duration, short_text
 from wave_dojo.gui.view_header import ToggleButton
 from wave_dojo.solver import stable_time_step
 
@@ -25,26 +26,15 @@ PROGRESS_BAR_WIDTH = 220  # [px]
 SPACING = 6  # [px]
 # the Precompute button while everything waits for it, unlike the blue of a switched-on toggle
 ATTENTION = QColor(184, 112, 0)
-GIBIBYTE = 2**30  # [byte]
 MEBIBYTE = 2**20  # [byte]
 FEMTOSECOND = 1e-15  # [s]
-
-
-def format_duration(duration: float) -> str:
-    """A wall-clock duration [s] in words: "0.6 s", "42 s", "5 min", "2.5 h"."""
-    if duration < 9.95:
-        return f"{duration:.1f} s"
-    if duration < 99.5:
-        return f"{duration:.0f} s"
-    if duration < 5970:
-        return f"{duration / 60:.0f} min"
-    return f"{duration / 3600:.1f} h"
 
 
 def _format_memory(size: int, up: bool) -> str:
     """A memory size [byte] in GiB, rounded away from the other number of a comparison."""
     tenths = 10 * size / GIBIBYTE
-    return f"{(math.ceil(tenths) if up else math.floor(tenths)) / 10:.1f} GiB"
+    rounded = (math.ceil(tenths) if up else math.floor(tenths)) / 10  # [GiB]
+    return f"{rounded:.1f} GiB" if rounded < 1000 else f"{short_text(rounded)} GiB"
 
 
 def _run_texts(run: PrecomputeRun) -> list[str]:

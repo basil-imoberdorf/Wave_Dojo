@@ -1,0 +1,168 @@
+"""The entries of the Project tree and the derived values with their warnings (SPEC §3.3, §6)."""
+
+from dataclasses import replace
+
+import pytest
+from gui_fakes import FAKE_CALIBRATION
+
+from wave_dojo.app import (
+    SCENE_PATH,
+    SIMULATION_PATH,
+    BuilderItem,
+    NodeGroup,
+    NodePath,
+    add_node,
+    builder_node,
+    derived_values,
+    estimate_precompute,
+    new_project,
+    overlap_texts,
+    placed_element_paths,
+    tree_entries,
+    tree_names,
+)
+from wave_dojo.model import AxisEntry, CustomIndexMaterial, OpticalAxis, Pose, Probe
+from wave_dojo.raster import rasterize
+
+ELEMENTS, SOURCES = NodeGroup.OPTICAL_ELEMENTS, NodeGroup.SOURCES
+
+
+def project_with(*nodes):
+    project = new_project(1024)
+    for node in nodes:
+        project = add_node(project, node).project
+    return project
+
+
+def element(item, x=20e-6, y=10e-6, **changes):
+    """One of the builder's nodes at x, y [m]."""
+    return replace(builder_node(item, new_project(1024).scene, x, y), **changes)
+
+
+def on_an_axis(*elements):
+    entries = tuple(AxisEntry(gap=1e-6, element=replace(node, pose=None)) for node in elements)
+    return OpticalAxis(name="Axis", pose=Pose(5e-6, 5e-6), entries=entries)
+
+
+def outline(entries):
+    """The texts of the tree, with those below each."""
+    return [
+        (entry.text, outline(entry.children)) if entry.children else entry.text for entry in entries
+    ]
+
+
+def test_an_empty_project_has_the_scene_and_the_settings():
+    entries = tree_entries(new_project(1024))
+    assert outline(entries) == ["Scene", "Simulation", "Display"]
+    assert not any(entry.can_be_renamed for entry in entries)
+
+
+def test_groups_appear_with_their_first_entry_and_attached_elements_under_their_axis():
+    lens = element(BuilderItem.PLANO_CONVEX_LENS, name="Relay")
+    project = project_with(
+        element(BuilderItem.POINT_SOURCE, name="Lamp"),
+        element(BuilderItem.CIRCLE, name="Ball"),
+        on_an_axis(lens),
+        Probe(name="Screen", pose=Pose(5e-6, 5e-6), length=1e-6),
+    )
+    entries = tree_entries(project)
+    assert outline(entries)[3:] == [
+        ("Sources", ["Lamp"]),
+        ("Optical Elements", ["Ball", ("Axis", ["Relay"])]),
+        ("Probes", ["Screen"]),
+    ]
+    group = entries[4]
+    assert group.path is None and not group.can_be_renamed
+    axis = group.children[1]
+    assert axis.path == NodePath(ELEMENTS, 1)
+    assert axis.children[0].path == NodePath(ELEMENTS, 1, 0)
+    assert axis.children[0].kind == "Lens"
+    assert axis.children[0].can_be_renamed
+
+
+def test_equal_and_missing_names_are_told_apart():
+    project = project_with(
+        element(BuilderItem.CIRCLE, name="Ball"),
+        element(BuilderItem.CIRCLE, name=""),
+        element(BuilderItem.CIRCLE, name="Ball"),
+        element(BuilderItem.RECTANGLE, name=""),
+    )
+    names = [tree_names(project)[NodePath(ELEMENTS, index)] for index in range(4)]
+    assert names == ["Ball #1", "Circle", "Ball #2", "Rectangle"]
+    ball, circle = tree_entries(project)[3].children[:2]
+    assert (ball.name, circle.name) == ("Ball", "")  # what a rename starts from
+
+
+def overlapping_project():
+    """An Optical Axis stands before two overlapping shapes, which shifts their indices."""
+    return project_with(
+        on_an_axis(element(BuilderItem.CIRCLE, name="Far"), element(BuilderItem.CIRCLE)),
+        element(BuilderItem.RECTANGLE, name="Below"),
+        element(BuilderItem.CIRCLE, name="Above"),
+    )
+
+
+def test_an_overlap_names_the_elements_of_the_rasterizer():
+    project = overlapping_project()
+    placed = project.scene.placed_optical_elements()
+    assert len(placed_element_paths(project)) == len(placed) == 4
+    overlaps = rasterize(project.scene).overlaps
+    sentence = "Above overlaps Below and wins there, because it is lower in the Project tree."
+    assert sentence in overlap_texts(project, overlaps)
+    above, far = NodePath(ELEMENTS, 2), NodePath(ELEMENTS, 0, 0)
+    assert overlap_texts(project, overlaps, only=above) == (sentence,)
+    assert sentence not in overlap_texts(project, overlaps, only=far)
+    for path in (SCENE_PATH, SIMULATION_PATH, above):
+        warnings = derived_values(project, path, "", overlaps).warnings
+        assert sentence in warnings
+
+
+def texts(project, path, estimate=None, overlaps=()):
+    estimate = estimate or estimate_precompute(project, FAKE_CALIBRATION)
+    values = derived_values(project, path, estimate, overlaps)
+    return {value.label: value.text for value in values.values}, values.warnings
+
+
+def test_the_grid_and_the_costs():
+    values, warnings = texts(project_with(), SCENE_PATH)
+    assert values["Cell size"] == "0.055 µm"
+    assert values["Grid"].startswith("1,020 × ")
+    assert values["Cells per wavelength in the densest Material"] == "10.0 (n = 1)"
+    assert values["GPU memory"].endswith("MiB")
+    assert "Checkpoint" in values["Checkpoint memory"]
+    assert values["Precompute time"].startswith("about ")
+    assert values["Longest seek"].startswith("up to ")
+    assert warnings == ()
+
+
+def test_the_costs_before_the_machine_is_measured():
+    project = project_with()
+    values, _ = texts(project, SIMULATION_PATH, estimate_precompute(project))
+    assert values["Precompute time"] == values["Longest seek"] == "not measured yet"
+
+
+def test_a_coarse_grid_warns_at_the_scene_and_at_the_element_that_causes_it():
+    dense = CustomIndexMaterial(refractive_index=2.5)
+    project = project_with(
+        element(BuilderItem.CIRCLE, material=dense), element(BuilderItem.CIRCLE, x=40e-6)
+    )
+    values, warnings = texts(project, SCENE_PATH)
+    assert values["Cells per wavelength in the densest Material"] == "4.0 (n = 2.5)"
+    assert len(warnings) == 1 and "Only 4.0 cells per wavelength" in warnings[0]
+    values, own_warnings = texts(project, NodePath(ELEMENTS, 0))
+    assert values == {"n at 0.55 µm": "2.5000", "Cells per wavelength inside": "4.0"}
+    assert own_warnings == warnings
+    _, other_warnings = texts(project, NodePath(ELEMENTS, 1))
+    assert other_warnings == ()
+
+
+def test_a_scene_without_an_estimate_still_shows_its_grid():
+    values, warnings = texts(project_with(), SCENE_PATH, "Too many steps.")
+    assert "Grid" in values and "Precompute time" not in values
+    assert warnings == ("Too many steps.",)
+
+
+@pytest.mark.parametrize("path", [None, NodePath(NodeGroup.DISPLAY), NodePath(SOURCES, 0)])
+def test_the_others_have_no_derived_values(path):
+    project = project_with(element(BuilderItem.POINT_SOURCE))
+    assert texts(project, path) == ({}, ())

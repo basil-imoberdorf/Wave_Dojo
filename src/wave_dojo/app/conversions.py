@@ -90,13 +90,19 @@ def cells_per_vacuum_wavelength(scene: Scene) -> float:
     return _without_float_noise(scene.design_wavelength / scene.cell_size)
 
 
+def cell_size_from_resolution(design_wavelength: float, cells: float) -> float:
+    """Cell size [m] for a number of cells [-] per vacuum Design Wavelength [m]. Raises ProjectError
+    unless both are > 0."""
+    design_wavelength = positive("Scene.design_wavelength", design_wavelength)
+    return design_wavelength / positive("Scene.cells_per_wavelength", cells)
+
+
 def with_design_wavelength(scene: Scene, design_wavelength: float) -> Scene:
     """The Scene at another Design Wavelength [m], with the same cells per wavelength, so the cell
     size follows (SPEC §6). All other lengths and times stay as they are.
 
     Raises ProjectError if the Scene is invalid at that wavelength, for example outside the range
     of a Material it uses."""
-    design_wavelength = positive("Scene.design_wavelength", design_wavelength)
     # a change and its reverse give back the same cell size, because the ratio has no float noise
-    cell_size = design_wavelength / cells_per_vacuum_wavelength(scene)  # [m]
+    cell_size = cell_size_from_resolution(design_wavelength, cells_per_vacuum_wavelength(scene))
     return replace(scene, design_wavelength=design_wavelength, cell_size=cell_size)

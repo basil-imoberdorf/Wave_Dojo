@@ -716,7 +716,7 @@ def test_space_plays_and_pauses_except_in_a_text_field(make_window, application)
     combo_box = QComboBox()
     combo_box.setEditable(True)
     fields = [QLineEdit(), QPlainTextEdit(), combo_box, window.transport.speed_box]
-    layout = QVBoxLayout(window.properties_panel.widget())
+    layout = QVBoxLayout(window.builder_panel.widget())
     for field in fields[:3]:
         layout.addWidget(field)
     window.show()

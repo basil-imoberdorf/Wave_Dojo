@@ -28,6 +28,11 @@ when they start.
   (``edits``).
 - ``new_project`` and ``builder_node``: an empty Project, and what a Builder item adds
   (``defaults``).
+- ``PropertyEditor``: what the Properties panel shows of the selected node, and what typing in it
+  does, with the Draft (``property_editor``). The table of all fields with their units is in
+  ``properties``, reading and writing numbers in ``number_text``.
+- ``derived_values``: the values and warnings below the fields (``derived_values``).
+- ``tree_entries`` and ``tree_names``: what the Project tree lists (``project_tree``).
 - Absorption length, tidy step and cells per vacuum wavelength (``conversions``).
 """
 
@@ -61,6 +66,7 @@ from wave_dojo.app.defaults import (
     default_glass,
     new_project,
 )
+from wave_dojo.app.derived_values import DerivedValues, derived_values, overlap_texts
 from wave_dojo.app.display_scale import (
     colormap_of,
     fixed_value_range,
@@ -133,6 +139,13 @@ from wave_dojo.app.precompute_controller import (
     PrecomputeRun,
 )
 from wave_dojo.app.project_files import ProjectFiles
+from wave_dojo.app.project_tree import (
+    TreeEntry,
+    placed_element_paths,
+    tree_entries,
+    tree_names,
+)
+from wave_dojo.app.property_editor import PropertyEditor
 from wave_dojo.app.recovery import Leftover, RecoveryCopy
 from wave_dojo.app.simulation import (
     PrecomputeResult,
@@ -162,6 +175,7 @@ __all__ = [
     "CheckpointPlan",
     "CheckpointStore",
     "Colormap",
+    "DerivedValues",
     "Document",
     "Edit",
     "Frame",
@@ -181,10 +195,12 @@ __all__ = [
     "PrecomputeResult",
     "PrecomputeRun",
     "ProjectFiles",
+    "PropertyEditor",
     "RecoveryCopy",
     "Simulation",
     "SimulationInputs",
     "SimulationWorker",
+    "TreeEntry",
     "UserSettings",
     "ViewRequest",
     "absorption_length_from_damping",
@@ -202,6 +218,7 @@ __all__ = [
     "default_glass",
     "default_user_folder",
     "delete_node",
+    "derived_values",
     "display_name",
     "duplicate_node",
     "estimate_precompute",
@@ -218,6 +235,8 @@ __all__ = [
     "move_node_up",
     "new_project",
     "node_at",
+    "overlap_texts",
+    "placed_element_paths",
     "plan_checkpoints",
     "rename_node",
     "render_frame",
@@ -232,6 +251,8 @@ __all__ = [
     "system_memory",
     "tidy_step",
     "total_steps",
+    "tree_entries",
+    "tree_names",
     "type_name",
     "value_range_of",
     "views_are_linked",

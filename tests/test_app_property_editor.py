@@ -1,0 +1,1096 @@
+"""The table of fields and the PropertyEditor: values between the panel and the model, the Draft and
+its messages (SPEC §6, WP2.5). No Qt."""
+
+import dataclasses
+import math
+import random
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from wave_dojo.app import (
+    DISPLAY_PATH,
+    SCENE_PATH,
+    SIMULATION_PATH,
+    BuilderItem,
+    Document,
+    NodeGroup,
+    NodePath,
+    PropertyEditor,
+    absorption_length_from_damping,
+    add_node,
+    builder_node,
+    default_absorber,
+    delete_node,
+    move_node_down,
+    new_project,
+    node_at,
+    with_design_wavelength,
+    with_linked_views,
+)
+from wave_dojo.app.project_tree import listed_paths
+from wave_dojo.app.properties import (
+    CELLS_PER_WAVELENGTH,
+    FIELDS,
+    ChoiceField,
+    Field,
+    NumberField,
+    Part,
+    TextField,
+    ToggleField,
+    VerticesField,
+    vertex_fields,
+)
+from wave_dojo.model import (
+    AbsorbingMaterial,
+    AxisEntry,
+    BasicShape,
+    Circle,
+    ContinuousWave,
+    CurvedMirror,
+    CustomIndexMaterial,
+    DisplaySettings,
+    EdgeKind,
+    Edges,
+    Ellipse,
+    FieldColormap,
+    GaussianBeam,
+    IntensityColormap,
+    Lens,
+    LibraryMaterial,
+    LineSource,
+    OpticalAxis,
+    PointSource,
+    Polygon,
+    Pose,
+    Probe,
+    Pulse,
+    Rectangle,
+    ReflectiveMaterial,
+    ScaleMode,
+    Scene,
+    SimulationSettings,
+    Source,
+    WavePacket,
+    period,
+)
+from wave_dojo.model.project_json import load_project
+from wave_dojo.raster import rasterize
+
+EXAMPLES = sorted((Path(__file__).parents[1] / "examples").glob("*.json"))
+WAVELENGTH = 550e-9  # [m]
+ELEMENT = NodePath(NodeGroup.OPTICAL_ELEMENTS, 0)
+SOURCE = NodePath(NodeGroup.SOURCES, 0)
+PROBE = NodePath(NodeGroup.PROBES, 0)
+ATTACHED = NodePath(NodeGroup.OPTICAL_ELEMENTS, 0, 1)
+
+LENS = Lens(
+    name="Lens 1",
+    pose=Pose(40e-6, 16.5e-6),
+    radius_1=10e-6,
+    radius_2=math.inf,
+    centre_thickness=6e-6,
+    clear_aperture=15e-6,
+    material=CustomIndexMaterial(refractive_index=1.5),
+)
+MIRROR = CurvedMirror(
+    pose=Pose(40e-6, 16.5e-6), radius=-44e-6, clear_aperture=20e-6, thickness=1.1e-6
+)
+
+
+def project_with(*nodes, **scene_changes):
+    project = new_project(1800)
+    project = replace(project, scene=replace(project.scene, **scene_changes))
+    for node in nodes:
+        project = add_node(project, node).project
+    return project
+
+
+def shape(geometry, material=None):
+    material = material or CustomIndexMaterial(refractive_index=1.5)
+    return BasicShape(pose=Pose(30e-6, 16.5e-6), geometry=geometry, material=material)
+
+
+def source(source_shape, time_signal=None):
+    time_signal = time_signal or WavePacket()
+    return Source(
+        pose=Pose(5e-6, 16.5e-6), amplitude=1.0, shape=source_shape, time_signal=time_signal
+    )
+
+
+class Desk:
+    """An editor on a document, following it as the window does."""
+
+    def __init__(self, project, path):
+        self.document = Document(project)
+        self.document.select(path)
+        self.dropped = []
+        self.editor = PropertyEditor(self.document, on_dropped=self.dropped.append)
+        self.document.add_listener(lambda change: self.editor.follow_document())
+
+    @property
+    def node(self):
+        return node_at(self.document.project, self.editor.path)
+
+    def field(self, *path):
+        """A placed field by its path; a vertex coordinate too."""
+        for placed in self.editor.fields():
+            if placed.path == path:
+                return placed
+            if isinstance(placed.field, VerticesField) and path[: len(placed.path)] == placed.path:
+                return vertex_fields(placed, path[-2])[path[-1]]
+        raise LookupError(path)
+
+    def type(self, path, text):
+        self.editor.enter_text(self.field(*path), text)
+
+    def choose(self, path, label):
+        placed = self.field(*path)
+        labels = [option.label for option in placed.field.options]
+        self.editor.choose(placed, labels.index(label))
+
+    def edit_count(self):
+        count = 0
+        while self.document.undo_label is not None:
+            self.document.undo()
+            count += 1
+        for _ in range(count):
+            self.document.redo()
+        return count
+
+
+# ============================================
+# THE TABLE IS COMPLETE, AND EVERY FIELD GIVES THE SAME PROJECT AS CODE
+# ============================================
+
+# attributes of the model that have no field, and why
+WITHOUT_A_FIELD = {
+    (Scene, "cell_size"),  # shown as the cells per wavelength
+    (Scene, "optical_elements"),  # entries of the Project tree
+    (Scene, "sources"),
+    (Scene, "probes"),
+    (OpticalAxis, "entries"),
+    (LibraryMaterial, "name"),  # is the choice of the Material
+}
+# fields that stand for no single attribute
+WITHOUT_AN_ATTRIBUTE = {(Scene, CELLS_PER_WAVELENGTH), (DisplaySettings, "linked")}
+
+
+def model_classes():
+    """Every dataclass of the model that a Project is built from, except the Project."""
+    from wave_dojo.model import common, elements, materials, project, scene, sources
+
+    classes = set()
+    for module in (common, elements, materials, project, scene, sources):
+        for value in vars(module).values():
+            if isinstance(value, type) and dataclasses.is_dataclass(value):
+                classes.add(value)
+    return {found for found in classes if found.__name__ not in ("Project", "SellmeierEntry")}
+
+
+def test_the_table_has_an_entry_for_every_attribute_of_the_model():
+    """Fails when the model gets a new field or class that the panel doesn't know."""
+    assert set(FIELDS) == model_classes()
+    for model_class, entries in FIELDS.items():
+        in_the_model = {(model_class, field.name) for field in dataclasses.fields(model_class)}
+        in_the_panel = {(model_class, entry.name) for entry in entries}
+        assert len(in_the_panel) == len(entries), model_class
+        assert in_the_panel - WITHOUT_AN_ATTRIBUTE == in_the_model - WITHOUT_A_FIELD, model_class
+
+
+T = period(WAVELENGTH)  # [s]
+SCENE_IN_CODE = project_with().scene
+# (class, attribute): (node, its path, path of the value, what is done, the expected node).
+# What is done: a typed text, a chosen label in [brackets], True or False for a toggle.
+CASES = {
+    (Pose, "x"): (LENS, ELEMENT, ("pose", "x"), "12.3", replace(LENS, pose=Pose(12.3e-6, 16.5e-6))),
+    (Pose, "y"): (LENS, ELEMENT, ("pose", "y"), "7,7", replace(LENS, pose=Pose(40e-6, 7.7e-6))),
+    (Pose, "angle"): (
+        LENS,
+        ELEMENT,
+        ("pose", "angle"),
+        "30",
+        replace(LENS, pose=Pose(40e-6, 16.5e-6, math.radians(30))),
+    ),
+    (Lens, "name"): (LENS, ELEMENT, ("name",), "Collimator", replace(LENS, name="Collimator")),
+    (Lens, "radius_1"): (LENS, ELEMENT, ("radius_1",), "12.3", replace(LENS, radius_1=12.3e-6)),
+    (Lens, "radius_2"): (LENS, ELEMENT, ("radius_2",), "-21.7", replace(LENS, radius_2=-21.7e-6)),
+    (Lens, "centre_thickness"): (
+        LENS,
+        ELEMENT,
+        ("centre_thickness",),
+        "4.9",
+        replace(LENS, centre_thickness=4.9e-6),
+    ),
+    (Lens, "clear_aperture"): (
+        LENS,
+        ELEMENT,
+        ("clear_aperture",),
+        "13.7",
+        replace(LENS, clear_aperture=13.7e-6),
+    ),
+    (Lens, "material"): (
+        LENS,
+        ELEMENT,
+        ("material",),
+        "[N-SF11]",
+        replace(LENS, material=LibraryMaterial(name="N-SF11")),
+    ),
+    (CurvedMirror, "name"): (MIRROR, ELEMENT, ("name",), "M", replace(MIRROR, name="M")),
+    (CurvedMirror, "radius"): (MIRROR, ELEMENT, ("radius",), "31", replace(MIRROR, radius=31e-6)),
+    (CurvedMirror, "clear_aperture"): (
+        MIRROR,
+        ELEMENT,
+        ("clear_aperture",),
+        "11.1",
+        replace(MIRROR, clear_aperture=11.1e-6),
+    ),
+    (CurvedMirror, "thickness"): (
+        MIRROR,
+        ELEMENT,
+        ("thickness",),
+        "2.3",
+        replace(MIRROR, thickness=2.3e-6),
+    ),
+    (CurvedMirror, "material"): (MIRROR, ELEMENT, ("material",), "[Reflective]", MIRROR),
+    (BasicShape, "name"): (
+        shape(Circle(radius=5e-6)),
+        ELEMENT,
+        ("name",),
+        "Stop",
+        replace(shape(Circle(radius=5e-6)), name="Stop"),
+    ),
+    (BasicShape, "geometry"): (
+        shape(Circle(radius=5e-6)),
+        ELEMENT,
+        ("geometry",),
+        "[Rectangle]",
+        shape(builder_node(BuilderItem.RECTANGLE, SCENE_IN_CODE, 0, 0).geometry),
+    ),
+    (BasicShape, "material"): (
+        shape(Circle(radius=5e-6)),
+        ELEMENT,
+        ("material",),
+        "[Absorbing]",
+        shape(Circle(radius=5e-6), default_absorber(WAVELENGTH)),
+    ),
+    (Rectangle, "width"): (
+        shape(Rectangle(width=1e-6, height=2e-6)),
+        ELEMENT,
+        ("geometry", "width"),
+        "3.3",
+        shape(Rectangle(width=3.3e-6, height=2e-6)),
+    ),
+    (Rectangle, "height"): (
+        shape(Rectangle(width=1e-6, height=2e-6)),
+        ELEMENT,
+        ("geometry", "height"),
+        "3.3",
+        shape(Rectangle(width=1e-6, height=3.3e-6)),
+    ),
+    (Circle, "radius"): (
+        shape(Circle(radius=5e-6)),
+        ELEMENT,
+        ("geometry", "radius"),
+        "4.7",
+        shape(Circle(radius=4.7e-6)),
+    ),
+    (Ellipse, "semi_axis_x"): (
+        shape(Ellipse(semi_axis_x=1e-6, semi_axis_y=2e-6)),
+        ELEMENT,
+        ("geometry", "semi_axis_x"),
+        "3.3",
+        shape(Ellipse(semi_axis_x=3.3e-6, semi_axis_y=2e-6)),
+    ),
+    (Ellipse, "semi_axis_y"): (
+        shape(Ellipse(semi_axis_x=1e-6, semi_axis_y=2e-6)),
+        ELEMENT,
+        ("geometry", "semi_axis_y"),
+        "3.3",
+        shape(Ellipse(semi_axis_x=1e-6, semi_axis_y=3.3e-6)),
+    ),
+    (Polygon, "vertices"): (
+        shape(Polygon(vertices=((0, 0), (4e-6, 0), (0, 4e-6)))),
+        ELEMENT,
+        ("geometry", "vertices", 1, 1),
+        "-1.3",
+        shape(Polygon(vertices=((0, 0), (4e-6, -1.3e-6), (0, 4e-6)))),
+    ),
+    (CustomIndexMaterial, "refractive_index"): (
+        LENS,
+        ELEMENT,
+        ("material", "refractive_index"),
+        "1.77",
+        replace(LENS, material=CustomIndexMaterial(refractive_index=1.77)),
+    ),
+    (AbsorbingMaterial, "damping"): (
+        shape(Circle(radius=5e-6), AbsorbingMaterial(damping=1e15)),
+        ELEMENT,
+        ("material", "damping"),
+        "0.55",
+        shape(Circle(radius=5e-6), default_absorber(WAVELENGTH)),
+    ),
+    (Source, "name"): (
+        source(PointSource()),
+        SOURCE,
+        ("name",),
+        "Lamp",
+        replace(source(PointSource()), name="Lamp"),
+    ),
+    (Source, "amplitude"): (
+        source(PointSource()),
+        SOURCE,
+        ("amplitude",),
+        "-0.7",
+        replace(source(PointSource()), amplitude=-0.7),
+    ),
+    (Source, "shape"): (
+        source(PointSource()),
+        SOURCE,
+        ("shape",),
+        "[Gaussian Beam]",
+        source(builder_node(BuilderItem.GAUSSIAN_BEAM, SCENE_IN_CODE, 0, 0).shape),
+    ),
+    (Source, "time_signal"): (
+        source(PointSource()),
+        SOURCE,
+        ("time_signal",),
+        "[Pulse]",
+        source(PointSource(), Pulse.with_default_width(WAVELENGTH)),
+    ),
+    (Source, "start_time"): (
+        source(PointSource()),
+        SOURCE,
+        ("start_time",),
+        "2.5",
+        replace(source(PointSource()), start_time=2.5 * T),
+    ),
+    (LineSource, "length"): (
+        source(LineSource(length=5e-6)),
+        SOURCE,
+        ("shape", "length"),
+        "9.9",
+        source(LineSource(length=9.9e-6)),
+    ),
+    (GaussianBeam, "waist"): (
+        source(GaussianBeam(waist=2e-6)),
+        SOURCE,
+        ("shape", "waist"),
+        "3.3",
+        source(GaussianBeam(waist=3.3e-6)),
+    ),
+    (GaussianBeam, "focus_distance"): (
+        source(GaussianBeam(waist=2e-6)),
+        SOURCE,
+        ("shape", "focus_distance"),
+        "28.6",
+        source(GaussianBeam(waist=2e-6, focus_distance=28.6e-6)),
+    ),
+    (ContinuousWave, "ramp_time"): (
+        source(PointSource(), ContinuousWave(ramp_time=1e-15)),
+        SOURCE,
+        ("time_signal", "ramp_time"),
+        "3",
+        source(PointSource(), ContinuousWave.with_default_ramp(WAVELENGTH)),
+    ),
+    (Pulse, "envelope_width"): (
+        source(PointSource(), Pulse(envelope_width=1e-15)),
+        SOURCE,
+        ("time_signal", "envelope_width"),
+        "2",
+        source(PointSource(), Pulse.with_default_width(WAVELENGTH)),
+    ),
+    (Probe, "name"): (
+        Probe(pose=Pose(), length=3e-6),
+        PROBE,
+        ("name",),
+        "P",
+        Probe(name="P", pose=Pose(), length=3e-6),
+    ),
+    (Probe, "length"): (
+        Probe(pose=Pose(), length=3e-6),
+        PROBE,
+        ("length",),
+        "4.4",
+        Probe(pose=Pose(), length=4.4e-6),
+    ),
+    (OpticalAxis, "name"): (
+        OpticalAxis(pose=Pose()),
+        ELEMENT,
+        ("name",),
+        "Axis",
+        OpticalAxis(name="Axis", pose=Pose()),
+    ),
+}
+SETTINGS_CASES = {
+    (Scene, "width"): (SCENE_PATH, ("width",), "88.8", {"width": 88.8e-6}),
+    (Scene, "height"): (SCENE_PATH, ("height",), "28.6", {"height": 28.6e-6}),
+    (Scene, "design_wavelength"): (
+        SCENE_PATH,
+        ("design_wavelength",),
+        "633 nm",
+        {"design_wavelength": 633e-9, "cell_size": 633e-9 / 10},
+    ),
+    (Scene, CELLS_PER_WAVELENGTH): (
+        SCENE_PATH,
+        (CELLS_PER_WAVELENGTH,),
+        "13",
+        {"cell_size": WAVELENGTH / 13},
+    ),
+    (SimulationSettings, "duration"): (SIMULATION_PATH, ("duration",), "77", {"duration": 77 * T}),
+    (SimulationSettings, "checkpoint_budget"): (
+        SIMULATION_PATH,
+        ("checkpoint_budget",),
+        "1.5",
+        {"checkpoint_budget": 3 * 2**29},
+    ),
+    (SimulationSettings, "auto_precompute"): (
+        SIMULATION_PATH,
+        ("auto_precompute",),
+        False,
+        {"auto_precompute": False},
+    ),
+    (DisplaySettings, "field_view_visible"): (
+        DISPLAY_PATH,
+        ("field_view_visible",),
+        False,
+        {"field_view_visible": False},
+    ),
+    (DisplaySettings, "intensity_view_visible"): (
+        DISPLAY_PATH,
+        ("intensity_view_visible",),
+        False,
+        {"intensity_view_visible": False},
+    ),
+    (DisplaySettings, "field_colormap"): (
+        DISPLAY_PATH,
+        ("field_colormap",),
+        "[Red-White-Blue]",
+        {"field_colormap": FieldColormap.RED_WHITE_BLUE},
+    ),
+    (DisplaySettings, "intensity_colormap"): (
+        DISPLAY_PATH,
+        ("intensity_colormap",),
+        "[Jet]",
+        {"intensity_colormap": IntensityColormap.JET},
+    ),
+    (DisplaySettings, "linked"): (
+        DISPLAY_PATH,
+        ("linked",),
+        False,
+        {"intensity_gain": 1.0, "intensity_scale_mode": ScaleMode.FIXED},
+    ),
+    (DisplaySettings, "gain"): (DISPLAY_PATH, ("gain",), "2.5", {"gain": 2.5}),
+    (DisplaySettings, "scale_mode"): (
+        DISPLAY_PATH,
+        ("scale_mode",),
+        "[Auto]",
+        {"scale_mode": ScaleMode.AUTO},
+    ),
+    (DisplaySettings, "playback_speed"): (
+        DISPLAY_PATH,
+        ("playback_speed",),
+        "3.3333",
+        {"playback_speed": 3.3333},
+    ),
+    (Edges, "periodic_x"): (
+        SCENE_PATH,
+        ("edges", "periodic_x"),
+        True,
+        {"edges": Edges(periodic_x=True, bottom=EdgeKind.ABSORBING, top=EdgeKind.ABSORBING)},
+    ),
+    (Edges, "periodic_y"): (
+        SCENE_PATH,
+        ("edges", "periodic_y"),
+        True,
+        {"edges": Edges(periodic_y=True, left=EdgeKind.ABSORBING, right=EdgeKind.ABSORBING)},
+    ),
+    **{
+        (Edges, side): (
+            SCENE_PATH,
+            ("edges", side),
+            "[Reflective]",
+            {"edges": replace(Edges.uniform(EdgeKind.ABSORBING), **{side: EdgeKind.REFLECTIVE})},
+        )
+        for side in ("left", "right", "bottom", "top")
+    },
+}
+
+
+def act(desk, path, action):
+    placed = desk.field(*path)
+    if isinstance(action, bool):
+        assert isinstance(placed.field, ToggleField)
+        desk.editor.switch(placed, action)
+    elif action.startswith("["):
+        assert isinstance(placed.field, ChoiceField)
+        desk.choose(path, action.strip("[]"))
+    else:
+        assert isinstance(placed.field, NumberField | TextField)
+        desk.editor.enter_text(placed, action)
+
+
+@pytest.mark.parametrize("key", CASES, ids=lambda key: f"{key[0].__name__}.{key[1]}")
+def test_every_field_of_a_node_gives_the_same_project_as_code(key):
+    node, node_path, path, action, expected = CASES[key]
+    desk = Desk(project_with(node), node_path)
+    before = desk.document.project
+    act(desk, path, action)
+    assert desk.document.project == project_with(expected)  # every bit of every float
+    assert not desk.editor.has_draft and desk.document.selection == node_path
+    if expected != node:
+        desk.document.undo()
+        assert desk.document.project == before and desk.document.undo_label is None
+
+
+@pytest.mark.parametrize("key", SETTINGS_CASES, ids=lambda key: f"{key[0].__name__}.{key[1]}")
+def test_every_field_of_the_settings_gives_the_same_project_as_code(key):
+    node_path, path, action, changes = SETTINGS_CASES[key]
+    desk = Desk(project_with(), node_path)
+    expected = replace(desk.node, **changes)
+    act(desk, path, action)
+    assert desk.node == expected and not desk.editor.has_draft
+
+
+def test_the_two_views_settings_while_they_are_not_linked():
+    project = project_with()
+    desk = Desk(replace(project, display=with_linked_views(project.display, False)), DISPLAY_PATH)
+    act(desk, ("intensity_gain",), "4")
+    act(desk, ("intensity_scale_mode",), "[Auto]")
+    expected = replace(project.display, intensity_gain=4.0, intensity_scale_mode=ScaleMode.AUTO)
+    assert desk.node == expected
+    act(desk, ("linked",), True)
+    assert desk.node == project.display and desk.document.undo_label is None
+
+
+def axis():
+    return OpticalAxis(
+        name="Axis",
+        pose=Pose(10e-6, 16.5e-6),
+        entries=(
+            AxisEntry(gap=5e-6, element=replace(LENS, pose=None)),
+            AxisEntry(gap=7e-6, element=replace(MIRROR, pose=None)),
+        ),
+    )
+
+
+def test_an_element_on_an_optical_axis_has_a_gap_and_no_position():
+    desk = Desk(project_with(axis()), ATTACHED)
+    paths = [placed.path for placed in desk.editor.fields()]
+    assert paths[0] == ("element", "name") and ("gap",) in paths
+    assert not any("pose" in path for path in paths)
+    act(desk, ("gap",), "8.25")
+    act(desk, ("element", "radius"), "-50")
+    entry = desk.document.project.scene.optical_elements[0].entries[1]
+    expected = AxisEntry(gap=8.25e-6, element=replace(MIRROR, pose=None, radius=-50e-6))
+    assert entry == expected
+
+
+def test_the_test_above_covers_every_field_of_the_table():
+    covered = set(CASES) | set(SETTINGS_CASES) | {(AxisEntry, "gap")}
+    covered |= {(DisplaySettings, "intensity_gain"), (DisplaySettings, "intensity_scale_mode")}
+    fields = {
+        (model_class, entry.name)
+        for model_class, entries in FIELDS.items()
+        for entry in entries
+        if isinstance(entry, Field)
+    }
+    assert covered == fields
+    parts = {entry.name for entries in FIELDS.values() for entry in entries if type(entry) is Part}
+    assert parts == {"pose", "edges", "element"}
+
+
+# ============================================
+# ONLY LOOKED AT
+# ============================================
+
+
+def every_path(project):
+    return [SCENE_PATH, SIMULATION_PATH, DISPLAY_PATH, *listed_paths(project)]
+
+
+def every_number_and_text(desk):
+    for placed in desk.editor.fields():
+        if isinstance(placed.field, VerticesField):
+            for index in range(len(desk.editor.vertices(placed))):
+                yield from vertex_fields(placed, index)
+        elif isinstance(placed.field, NumberField | TextField):
+            yield placed
+
+
+@pytest.mark.parametrize("path", EXAMPLES, ids=lambda path: path.stem)
+def test_entering_the_shown_texts_again_changes_nothing(path):
+    """Also when they are written differently: with a comma, another exponent, more zeros."""
+    project = load_project(path)
+    desk = Desk(project, None)
+    count = 0
+    for node_path in every_path(project):
+        desk.document.select(node_path)
+        for placed in every_number_and_text(desk):
+            text = desk.editor.text(placed)
+            variants = [text]
+            if isinstance(placed.field, NumberField) and text[-1].isdigit():
+                variants += [f" {text} ", text.replace(".", ","), f"{text}e0"]
+                variants += [f"{text}0" if "." in text else f"{text}.0"]
+            for variant in variants:
+                desk.editor.enter_text(placed, variant)
+                count += 1
+    assert desk.document.project is project and count > 50
+    assert not desk.editor.has_draft and not desk.document.has_unsaved_changes
+
+
+def test_a_value_with_more_digits_than_are_shown():
+    value = 12.345678901234567e-6  # [m]
+    desk = Desk(project_with(replace(LENS, clear_aperture=value)), ELEMENT)
+    placed = desk.field("clear_aperture")
+    assert desk.editor.text(placed) == "12.3456789"
+    desk.editor.enter_text(placed, "12.3456789")
+    assert desk.node.clear_aperture == value and desk.document.undo_label is None
+    desk.editor.enter_text(placed, "12.34567891")  # really another number
+    assert desk.node.clear_aperture == 12.34567891e-6
+
+
+def test_random_numbers_arrive_as_if_they_were_written_in_si_units():
+    rng = random.Random(11)
+    desk = Desk(project_with(LENS), ELEMENT)
+    for _ in range(300):
+        digits = f"{rng.uniform(-90, 90):.{rng.randint(0, 12)}f}"
+        desk.type(("pose", "x"), digits)
+        assert desk.node.pose.x == float(f"{digits}e-6")
+        desk.type(("pose", "angle"), digits)
+        assert desk.node.pose.angle == math.radians(float(digits))
+
+
+# ============================================
+# CONVERSIONS
+# ============================================
+
+
+@pytest.mark.parametrize(
+    ("path", "text", "expected"),
+    [
+        (("clear_aperture",), "14000 nm", 14e-6),
+        (("clear_aperture",), "14 um", 14e-6),
+        (("clear_aperture",), "14 µm", 14e-6),
+        (("clear_aperture",), "14 \N{GREEK SMALL LETTER MU}m", 14e-6),
+        (("clear_aperture",), "0,014 mm", 14e-6),
+    ],
+)
+def test_other_units_may_be_typed(path, text, expected):
+    desk = Desk(project_with(LENS), ELEMENT)
+    desk.type(path, text)
+    assert desk.node.clear_aperture == expected
+
+
+def test_a_time_may_be_typed_in_femtoseconds_and_shows_both():
+    desk = Desk(project_with(), SIMULATION_PATH)
+    desk.type(("duration",), "500 fs")
+    assert desk.node.duration == 500e-15
+    placed = desk.field("duration")
+    assert desk.editor.unit_text(placed) == "Periods (500 fs)"
+    assert float(desk.editor.text(placed)) == pytest.approx(500e-15 / T)
+
+
+def test_the_absorption_length_follows_the_design_wavelength_and_the_damping_stays():
+    desk = Desk(project_with(shape(Circle(radius=5e-6), default_absorber(WAVELENGTH))), ELEMENT)
+    assert desk.editor.text(desk.field("material", "damping")) == "0.55"
+    damping = desk.node.material.damping
+    desk.document.select(SCENE_PATH)
+    desk.type(("design_wavelength",), "0.6")
+    desk.document.select(ELEMENT)
+    assert desk.node.material.damping == damping
+    shown = float(desk.editor.text(desk.field("material", "damping")))
+    assert shown == pytest.approx(absorption_length_from_damping(damping, 600e-9) * 1e6)
+
+
+# ============================================
+# THE DRAFT
+# ============================================
+
+
+def test_radius_first_then_the_aperture_is_one_edit():
+    """The acceptance criterion: R = 10 µm and aperture 15 µm to R = 5 µm and aperture 8 µm."""
+    desk = Desk(project_with(LENS), ELEMENT)
+    before = desk.document.project
+    desk.type(("radius_1",), "5")
+    assert desk.document.project is before and desk.editor.has_draft
+    assert desk.editor.is_unapplied(desk.field("radius_1"))
+    assert not desk.editor.is_unapplied(desk.field("clear_aperture"))
+    assert desk.editor.message == (
+        "Front radius R₁ (5 µm) is smaller than half the Clear aperture (7.5 µm), so the surface "
+        "cannot span the aperture."
+    )
+    assert desk.editor.text(desk.field("radius_1")) == "5"
+    desk.type(("clear_aperture",), "8")
+    assert not desk.editor.has_draft and desk.editor.message == ""
+    assert desk.node == replace(LENS, radius_1=5e-6, clear_aperture=8e-6)
+    assert desk.edit_count() == 1 and desk.document.undo_label == "Change Lens 1"
+    desk.document.undo()
+    assert desk.document.project == before
+
+
+def test_the_label_of_a_single_change_names_the_field():
+    desk = Desk(project_with(LENS), ELEMENT)
+    desk.type(("centre_thickness",), "5.5")
+    assert desk.document.undo_label == "Change Centre thickness of Lens 1"
+    desk.type(("name",), "Eyepiece")
+    assert desk.document.undo_label == "Rename Lens 1"
+
+
+def test_nonsense_keeps_everything_back_until_it_is_corrected():
+    desk = Desk(project_with(LENS), ELEMENT)
+    desk.type(("centre_thickness",), "abc")
+    desk.type(("clear_aperture",), "14")
+    assert desk.node == LENS
+    assert desk.editor.message == "Centre thickness: “abc” is not a number."
+    assert desk.editor.text(desk.field("centre_thickness")) == "abc"
+    desk.type(("centre_thickness",), "7")
+    assert desk.node == replace(LENS, centre_thickness=7e-6, clear_aperture=14e-6)
+    assert desk.edit_count() == 1
+
+
+@pytest.mark.parametrize("wrong", ["5", "abc", "-3", "0", ""])
+def test_typing_the_old_value_again_ends_the_draft(wrong):
+    desk = Desk(project_with(LENS), ELEMENT)
+    desk.type(("clear_aperture",), "300")
+    assert desk.editor.has_draft
+    desk.type(("radius_1",), wrong)
+    desk.type(("radius_1",), "10.0")
+    desk.type(("clear_aperture",), "15")
+    assert not desk.editor.has_draft and desk.document.undo_label is None
+
+
+def test_discard_shows_the_documents_values_again():
+    desk = Desk(project_with(LENS), ELEMENT)
+    desk.type(("radius_1",), "5")
+    desk.type(("centre_thickness",), "?")
+    desk.editor.discard()
+    assert not desk.editor.has_draft and desk.editor.message == ""
+    assert desk.editor.text(desk.field("radius_1")) == "10"
+    assert desk.editor.text(desk.field("centre_thickness")) == "6"
+    assert desk.dropped == []
+
+
+def test_selecting_another_node_drops_the_draft_and_says_so():
+    desk = Desk(project_with(LENS, MIRROR), ELEMENT)
+    desk.type(("radius_1",), "5")
+    desk.document.select(NodePath(NodeGroup.OPTICAL_ELEMENTS, 1))
+    assert desk.dropped == [["Front radius R₁"]] and not desk.editor.has_draft
+    desk.document.select(ELEMENT)
+    assert desk.editor.text(desk.field("radius_1")) == "10"
+
+
+def test_a_draft_ends_when_its_node_changes_or_goes():
+    desk = Desk(project_with(LENS), ELEMENT)
+    desk.type(("centre_thickness",), "7")
+    desk.type(("radius_1",), "5")
+    desk.document.undo()
+    assert not desk.editor.has_draft and desk.node == LENS
+    desk.type(("radius_1",), "5")
+    desk.document.apply(delete_node(desk.document.project, ELEMENT))
+    assert not desk.editor.has_draft and desk.editor.fields() == ()
+
+
+def test_another_change_of_the_document_leaves_the_draft_alone():
+    desk = Desk(project_with(LENS), ELEMENT)
+    desk.type(("radius_1",), "5")
+    desk.document.set_display(replace(desk.document.project.display, gain=2.0))
+    assert desk.editor.has_draft
+
+
+# ============================================
+# MESSAGES
+# ============================================
+
+
+@pytest.mark.parametrize(
+    ("node", "path", "text", "message"),
+    [
+        (LENS, ("clear_aperture",), "-5", "Clear aperture must be greater than 0, not −5 µm."),
+        (LENS, ("radius_1",), "0", "Front radius R₁ can't be 0. For a flat surface, press Flat."),
+        (LENS, ("clear_aperture",), "1e400", "Clear aperture is too large."),
+        (LENS, ("radius_1",), "1e200", "A number is too large or too small."),
+        (LENS, ("material", "refractive_index"), "0.9", "Refractive index n must be at least 1, "
+         "not 0.9."),
+        (LENS, ("clear_aperture",), "", "Clear aperture: a number is missing."),
+        (LENS, ("clear_aperture",), "5 cm", "Clear aperture: “cm” is not a unit for it. Type the "
+         "number in µm or nm or mm."),
+        (LENS, ("material", "refractive_index"), "1.5x", "Refractive index n: “1.5x” is not a "
+         "number."),
+        (
+            shape(Circle(radius=5e-6), AbsorbingMaterial(damping=1e15)),
+            ("material", "damping"),
+            "0",
+            "Absorption length: the value must be greater than 0.",
+        ),
+        (
+            shape(Polygon(vertices=((0, 0), (4e-6, 0), (4e-6, 4e-6), (0, 4e-6)))),
+            ("geometry", "vertices", 0, 0),
+            "9",
+            "Polygon crosses itself: the side after vertex 2 and the side after vertex 4 "
+            "intersect.",
+        ),
+        (
+            shape(Polygon(vertices=((0, 0), (4e-6, 0), (4e-6, 4e-6), (0, 4e-6)))),
+            ("geometry", "vertices", 1, 0),
+            "0",
+            "Vertex 1 repeats the next vertex.",
+        ),
+    ],
+)  # fmt: skip
+def test_the_models_messages_in_the_words_of_the_panel(node, path, text, message):
+    desk = Desk(project_with(node), ELEMENT)
+    before = desk.document.project
+    desk.type(path, text)
+    assert desk.editor.message == message
+    assert desk.document.project is before
+
+
+def test_messages_of_the_settings():
+    desk = Desk(project_with(), SCENE_PATH)
+    desk.type((CELLS_PER_WAVELENGTH,), "0")
+    assert desk.editor.message == "Cells per wavelength must be greater than 0, not 0."
+    desk.type((CELLS_PER_WAVELENGTH,), "10")
+    assert not desk.editor.has_draft
+    desk.type(("width",), "0.01")
+    assert desk.editor.message == (
+        "Scene must be at least one cell wide and high: width 0.01 µm and height 33 µm, "
+        "cell size 0.055 µm."
+    )
+    desk.document.select(DISPLAY_PATH)
+    desk.type(("playback_speed",), "50")
+    assert desk.editor.message == "Playback speed must be within [0.25, 20.0], not 50 Periods/s."
+
+
+def test_no_message_names_an_attribute():
+    """Whatever is typed, the user reads neither ``Lens.radius_1`` nor powers of ten of a metre."""
+    nodes = [LENS, MIRROR, shape(Rectangle(width=1e-6, height=1e-6)), axis()]
+    nodes += [shape(Polygon(vertices=((0, 0), (4e-6, 0), (0, 4e-6))))]
+    nodes += [source(GaussianBeam(waist=2e-6), ContinuousWave(ramp_time=T))]
+    project = project_with(*nodes, Probe(pose=Pose(), length=1e-6))
+    texts = ("0", "-3", "1e400", "-1e400", "1e-400", "", "x", "1e200", "-1e200", "1e30")
+    messages = set()
+    for node_path in every_path(project):
+        for text in texts:
+            desk = Desk(project, node_path)
+            for placed in list(every_number_and_text(desk)):
+                desk.editor.enter_text(placed, text)
+                messages.add(desk.editor.message)
+                desk.editor.discard()
+    assert len(messages) > 40
+    for message in messages:
+        assert "_" not in message and "e-0" not in message and " m " not in message, message
+        assert not any(f"{model_class.__name__}." in message for model_class in FIELDS), message
+
+
+# ============================================
+# KINDS AND SPECIAL VALUES
+# ============================================
+
+
+def test_only_the_allowed_materials_are_offered():
+    def labels(node):
+        desk = Desk(project_with(node), ELEMENT)
+        return [option.label for option in desk.field("material").field.options]
+
+    glasses = ["N-BK7", "N-SF11", "Fused silica", "CaF₂", "Custom n"]
+    assert labels(LENS) == glasses
+    assert labels(MIRROR) == ["Reflective"]
+    assert labels(shape(Circle(radius=1e-6))) == [*glasses, "Reflective", "Absorbing"]
+
+
+@pytest.mark.parametrize(
+    "wavelength", [0.2e-6, 0.55e-6, 4e-6]
+)  # [m] also outside the glasses' range
+@pytest.mark.parametrize("height", [18e-6, 73e-6])  # [m]
+def test_every_kind_starts_with_valid_values(wavelength, height):
+    scene = {"design_wavelength": wavelength, "cell_size": wavelength / 10, "height": height}
+    nodes = {
+        ELEMENT: shape(Circle(radius=5e-6)),
+        SOURCE: source(PointSource()),
+    }
+    for node_path, node in nodes.items():
+        desk = Desk(project_with(node, **scene), node_path)
+        choices = [p for p in desk.editor.fields() if isinstance(p.field, ChoiceField)]
+        assert len(choices) == 2
+        for placed in choices:
+            for index, option in enumerate(placed.field.options):
+                desk.editor.choose(placed, index)
+                if desk.editor.has_draft:  # a glass outside its range
+                    reason = f"is outside the range of {option.label}, the Material of"
+                    assert reason in desk.editor.message
+                    desk.editor.discard()
+                    continue
+                assert desk.editor.option_index(placed) == index, option.label
+
+
+def test_choosing_the_present_kind_again_keeps_its_values():
+    node = source(LineSource(length=1.23e-6))
+    desk = Desk(project_with(node), SOURCE)
+    desk.choose(("shape",), "Line Source")
+    assert desk.node == node and desk.document.undo_label is None
+
+
+def test_another_kind_in_a_draft_forgets_the_values_typed_for_the_old_one():
+    desk = Desk(project_with(shape(Rectangle(width=1e-6, height=2e-6))), ELEMENT)
+    desk.type(("geometry", "width"), "-1")
+    assert desk.editor.has_draft
+    desk.choose(("geometry",), "Circle")
+    assert not desk.editor.has_draft and isinstance(desk.node.geometry, Circle)
+
+
+def test_a_kind_chosen_in_a_draft_shows_its_fields_and_is_applied_with_the_rest():
+    desk = Desk(project_with(shape(Circle(radius=5e-6))), ELEMENT)
+    desk.type(("pose", "x"), "?")
+    desk.choose(("geometry",), "Rectangle")
+    desk.type(("geometry", "width"), "2.5")
+    assert isinstance(desk.node.geometry, Circle) and desk.editor.is_unapplied(
+        desk.field("geometry")
+    )
+    desk.type(("pose", "x"), "31")
+    height = builder_node(BuilderItem.RECTANGLE, SCENE_IN_CODE, 0, 0).geometry.height
+    assert desk.node.geometry == Rectangle(width=2.5e-6, height=height)
+    assert desk.node.pose.x == 31e-6 and desk.edit_count() == 1
+
+
+def test_flat_surfaces_have_a_way_in_and_out():
+    desk = Desk(project_with(LENS), ELEMENT)
+    rear, front = desk.field("radius_2"), desk.field("radius_1")
+    assert desk.editor.is_special(rear) and desk.editor.text(rear) == "∞"
+    desk.editor.set_special(rear, False)
+    assert not desk.editor.has_draft and desk.node.radius_2 < 0  # bulges outwards
+    desk.editor.set_special(front, True)
+    assert desk.node.radius_1 == math.inf and desk.editor.is_special(front)
+    desk.type(("radius_1",), "12")  # typing a number curves it again
+    assert desk.node.radius_1 == 12e-6
+    for word in ("∞", "inf", "Flat", " flat "):
+        desk.type(("radius_1",), word)
+        assert desk.node.radius_1 == math.inf
+        desk.type(("radius_1",), "12")
+
+
+@pytest.mark.parametrize("thickness", [6e-6, 2.6e-6, 0.2e-6])
+@pytest.mark.parametrize("aperture", [5e-6, 15e-6, 33e-6])
+def test_a_flat_surface_becomes_curved_without_a_draft(thickness, aperture):
+    lens = replace(LENS, radius_1=math.inf, centre_thickness=thickness, clear_aperture=aperture)
+    for name in ("radius_1", "radius_2"):
+        desk = Desk(project_with(lens), ELEMENT)
+        desk.editor.set_special(desk.field(name), False)
+        assert not desk.editor.has_draft, desk.editor.message
+        assert math.isfinite(getattr(desk.node, name))
+    mirror = replace(MIRROR, radius=math.inf, clear_aperture=10 * aperture)
+    desk = Desk(project_with(mirror), ELEMENT)
+    desk.editor.set_special(desk.field("radius"), False)
+    assert not desk.editor.has_draft and desk.node.radius < 0
+
+
+def test_a_collimated_beam_has_a_way_in_and_out():
+    desk = Desk(project_with(source(GaussianBeam(waist=3e-6))), SOURCE)
+    placed = desk.field("shape", "focus_distance")
+    assert desk.editor.is_special(placed)
+    desk.editor.set_special(placed, False)
+    assert desk.node.shape.focus_distance == pytest.approx(33e-6)
+    desk.editor.set_special(placed, True)
+    assert desk.node.shape.focus_distance == math.inf
+
+
+def test_the_default_checkpoint_budget_has_a_way_in_and_out():
+    desk = Desk(project_with(), SIMULATION_PATH)
+    placed = desk.field("checkpoint_budget")
+    assert desk.editor.text(placed) == "25% of RAM" and desk.editor.unit_text(placed) == "GiB"
+    desk.editor.set_special(placed, False)
+    assert desk.node.checkpoint_budget > 2**28 and not desk.editor.has_draft
+    desk.editor.set_special(placed, True)
+    assert desk.node.checkpoint_budget is None
+
+
+def test_periodic_edges_lose_their_kinds_and_get_absorbing_ones_back():
+    edges = replace(Edges.uniform(EdgeKind.ABSORBING), left=EdgeKind.REFLECTIVE)
+    desk = Desk(project_with(edges=edges), SCENE_PATH)
+    desk.editor.switch(desk.field("edges", "periodic_x"), True)
+    shown = [placed.path[-1] for placed in desk.editor.fields() if placed.path[0] == "edges"]
+    assert shown == ["periodic_x", "periodic_y", "bottom", "top"]
+    desk.editor.switch(desk.field("edges", "periodic_x"), False)
+    assert desk.node.edges == Edges.uniform(EdgeKind.ABSORBING)
+
+
+def test_the_last_visible_view_is_locked():
+    desk = Desk(project_with(), DISPLAY_PATH)
+    field, intensity = desk.field("field_view_visible"), desk.field("intensity_view_visible")
+    assert not desk.editor.is_locked(field) and not desk.editor.is_locked(intensity)
+    desk.editor.switch(field, False)
+    assert desk.editor.is_locked(intensity) and not desk.editor.is_locked(field)
+
+
+def test_vertices_are_added_and_removed():
+    square = ((0.0, 0.0), (4e-6, 0.0), (4e-6, 4e-6), (0.0, 4e-6))
+    desk = Desk(project_with(shape(Polygon(vertices=square))), ELEMENT)
+    placed = desk.field("geometry", "vertices")
+    desk.editor.insert_vertex(placed, 3)
+    assert desk.node.geometry.vertices == (*square, (0.0, 2e-6))
+    desk.editor.remove_vertex(placed, 1)
+    assert desk.node.geometry.vertices == (square[0], *square[2:], (0.0, 2e-6))
+    desk.editor.remove_vertex(placed, 3)
+    desk.editor.remove_vertex(placed, 1)  # two are left: no Polygon
+    assert desk.editor.message == "Polygon needs at least 3 vertices, got 2."
+    assert len(desk.node.geometry.vertices) == 3
+    desk.editor.insert_vertex(placed, 0)
+    assert desk.editor.message.startswith("Polygon has zero area")
+
+
+# ============================================
+# THE DESIGN WAVELENGTH AND THE TREE ORDER
+# ============================================
+
+
+def test_the_design_wavelength_keeps_the_cells_per_wavelength():
+    project = project_with(LENS)
+    desk = Desk(project, SCENE_PATH)
+    desk.type(("design_wavelength",), "0.633")
+    assert desk.node == with_design_wavelength(project.scene, 0.633e-6)
+    assert desk.editor.text(desk.field(CELLS_PER_WAVELENGTH)) == "10"
+    desk.type(("design_wavelength",), "0.55")
+    assert desk.node == project.scene
+
+
+def test_a_design_wavelength_outside_the_range_of_a_material_is_a_draft_with_its_message():
+    lens = replace(LENS, material=LibraryMaterial(name="N-BK7"))
+    desk = Desk(project_with(lens), SCENE_PATH)
+    before = desk.document.project
+    desk.type(("design_wavelength",), "5")
+    assert desk.document.project is before and desk.editor.has_draft
+    assert desk.editor.message == (
+        "The Design Wavelength (5 µm) is outside the range of N-BK7, the Material of Lens 1, "
+        "whose dispersion formula is valid from 0.3 to 2.5 µm."
+    )
+
+
+def test_wavelength_and_resolution_in_one_draft():
+    desk = Desk(project_with(), SCENE_PATH)
+    desk.type(("width",), "0.03")  # less than one cell
+    desk.type(("design_wavelength",), "0.5")
+    desk.type((CELLS_PER_WAVELENGTH,), "20")
+    assert not desk.editor.has_draft
+    assert desk.node.width == 0.03e-6 and desk.node.cell_size == 0.5e-6 / 20
+    assert desk.edit_count() == 1
+
+
+def test_moving_an_element_down_changes_the_winner_of_an_overlap():
+    """Seen in the rasterized Scene."""
+    glass = replace(shape(Circle(radius=5e-6)), name="Glass")
+    stop = replace(shape(Circle(radius=5e-6), ReflectiveMaterial()), name="Stop")
+    project = project_with(glass, stop, cell_size=0.2e-6)
+    document = Document(project)
+    middle = tuple(slice(147, 153) for _ in range(2))
+
+    def is_reflective(scene):
+        grid = rasterize(scene)
+        visible = grid.reflective_mask[grid.layout.visible_slices]
+        return visible[middle[0], slice(79, 86)]
+
+    assert np.all(is_reflective(document.project.scene))
+    document.apply(move_node_down(document.project, ELEMENT))
+    assert [node.name for node in document.project.scene.optical_elements] == ["Stop", "Glass"]
+    assert not np.any(is_reflective(document.project.scene))

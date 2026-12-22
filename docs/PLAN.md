@@ -80,7 +80,7 @@ The packages build on each other: do them in order, one at a time.
 | WP2.2 Window and files | done | WP2.1 |
 | WP2.3 Display controls | done | WP2.2 |
 | WP2.4 Automatic Precompute | done | WP2.2 |
-| WP2.5 Project tree and Properties panel | open | WP2.4 |
+| WP2.5 Project tree and Properties panel | done | WP2.4 |
 | WP2.6 Scene overlays and selection | open | WP2.5 |
 | WP2.7 Mouse editing | open | WP2.6 |
 | WP2.8 Builder | open | WP2.7 |
@@ -225,7 +225,7 @@ The packages build on each other: do them in order, one at a time.
   - **Tests run:** 920. The 900 in five parallel groups (2:40 min) all passed, then the 20 marked `performance` alone (2 min). There `test_the_gpu_memory_estimate_holds_at_2048` failed once (84 instead of 128 MiB, it reads the whole GPU), then passed three times alone and in a complete second run. The application and `--edits` also ran in a real window, without a Traceback.
 
 ### WP2.5: Project tree and Properties panel
-- [ ] **Status**
+- [x] **Status**
 - **Depends on:** WP2.4. From here on, everything can be edited by typing.
 - **Deliverables:** the left section of SPEC §6:
   1. **Project tree** over the document, with rename in place, a context menu (duplicate, delete, move up, move down), Ctrl+Up/Down, Delete and Ctrl+D, and the shared selection.
@@ -243,6 +243,19 @@ The packages build on each other: do them in order, one at a time.
   - Moving an element down in the tree changes the winner of an overlap, seen in the rasterized Scene.
   - Changing the Design Wavelength keeps the cells per wavelength. One outside a used Material's range is a draft with the Material's message.
 - **Then:** the user tries it. Collect the feedback in the notes before WP2.6 starts.
+- **Notes:**
+  - **User feedback after trying it: _(still empty, to be filled in before WP2.6 starts)_**
+  - **Built:** Qt-free in `app/`: `properties.py` (the table of fields `FIELDS`, with the units), `property_editor.py` (`PropertyEditor`: what each field shows, the Draft, the messages in the words of the panel), `number_text.py`, `project_tree.py` (entries and names), `derived_values.py`. In `gui/`: `text_fields.py`, `properties_panel.py`, `project_tree.py`. `EditorWindow` connects them. The behaviour decided here is in SPEC §6 and §4.2.
+  - **A new model field** needs an entry in `FIELDS`, or `test_the_table_has_an_entry_for_every_attribute_of_the_model` fails. The widgets follow by themselves.
+  - **For WP2.6:** the shared selection is `document.select` with `Change.SELECTION`, and `_on_document_change` updates tree and panel. Clicking a view must take the keyboard from a text field (`WaveView` focus), as that applies the typed value *before* the selection changes. Esc in a field is used up there, so deselecting with Esc is still to be made. `placed_element_paths` maps the rasterizer's element index to a `NodePath`, and `tree_names` gives the names for messages. A Draft never reaches the document, so overlays show the last valid Scene.
+  - **For WP2.7:** Ctrl+Up/Down, Delete, Ctrl+D and F2 are window shortcuts (`EditorWindow.node_actions`). Plain arrow keys walk through the tree while it has the focus, so moving a node by them can only work with the focus in a view. `GuardedLineEdit` already keeps them in text fields: use it for every new text field. Call `EditorWindow.finish_typing()` before an edit made by the mouse. While a drag is only an outline, the panel shows the old position.
+  - **For WP2.8:** dropped nodes appear in the tree and panel through the document. Call `finish_typing()` before a drop too. Starting values are shared with `app/defaults.py`.
+  - **For whoever adds text:** a ⚠ sign loads the colour emoji font, which stalls the GUI 0.16 s once. Plain characters don't.
+  - **When the Design Wavelength changes,** the damping σ and all times in seconds stay as stored (SPEC §6), so the absorption length and the Periods shown for them change.
+  - **Dimensional check** of panel ↔ model (every one is tested against the value written in SI units): µm × 10⁻⁶ = m. Periods × λ/c₀, [m]/[m/s] = s, and fs × 10⁻¹⁵ = s. ° × π/180 = rad. Absorption length → σ by `damping_from_absorption_length`, [m] → [1/s]. Cells per wavelength: dx = λ/N, [m]/[1] = m. GiB × 2³⁰ = byte. Amplitude, n and Gain have no unit.
+  - **Measured:** `estimate_precompute` for a 4096² Scene: 5.9 ms with 8,939 steps, 6.3 ms with 35,754. It grows with the steps (4.5 million: 56 ms), hence the limit of 20 million. Selecting a node takes 2 to 6 ms and is laid out within 25 ms. Playback at 2048² in a real fullscreen window with both panels filled (runs of 3 s, alternating with the commit before): median 61.1 Frames/s (58.5 to 62.7, 7 runs), and 62.0 (60.2 to 62.5) without this package. Eight earlier runs, not alternated and with either scale mode, had a median of 58.4 (56.4 to 62.3). Another program used the GPU at times that day, so a loss of about 1 Frame/s can't be excluded. The headroom WP2.6 needs is still to be gained. Nothing in tree or panel runs per Frame.
+  - **Known:** the Precompute time shown leaves out compiling (SPEC §4.2), so right after opening a Project a run takes longer than shown (2048²: 2.7 to 3.8 s instead of 1.3 s). In panels narrower than about 330 px a Polygon's table scrolls sideways.
+  - **Tests:** 1,159, all passed: 1,139 in four parallel groups, then the 20 marked `performance` alone. There `test_the_gpu_memory_estimate_holds_at_2048` failed 4 times in a row (51 to 253 instead of 128 MiB) while another program was using the GPU at up to 40%, then passed in a complete run and 5 times alone. `gui_scenarios.py --application` and a session with key and mouse events (open, type, Draft, wavelength, rename, duplicate, move, delete, undo everything, save, reopen) also ran in a real window, without a Traceback. The width of the panel can't be tested offscreen, where Qt's letters are much wider, so it was measured in a real window: at the default 400 px everything fits. `gui_scenarios.py` has a new `--fullscreen`, and fills the panel before it measures.
 
 ### WP2.6: Scene overlays and selection
 - [ ] **Status**

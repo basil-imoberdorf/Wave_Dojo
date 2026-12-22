@@ -1,0 +1,683 @@
+"""The Project tree and the Properties panel in the editor window (SPEC §6, WP2.5), worked with keys
+and mouse clicks.
+
+Offscreen, with a fake worker. What the fields are and what they do to the Project is tested
+without Qt in ``test_app_property_editor.py``.
+"""
+
+import os
+import sys
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from gui_fakes import FakeDialogs, FakeWorker  # noqa: E402
+from PySide6.QtCore import QPoint, QPointF, Qt  # noqa: E402
+from PySide6.QtGui import QContextMenuEvent, QWheelEvent  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import QApplication, QLineEdit, QMenu  # noqa: E402
+
+from wave_dojo.app import (  # noqa: E402
+    DISPLAY_PATH,
+    SCENE_PATH,
+    SIMULATION_PATH,
+    BuilderItem,
+    NodeGroup,
+    NodePath,
+    add_node,
+    builder_node,
+    delete_node,
+    new_project,
+    node_at,
+    precompute_controller,
+)
+from wave_dojo.app.project_tree import listed_paths  # noqa: E402
+from wave_dojo.gui.dialogs import SaveChoice  # noqa: E402
+from wave_dojo.gui.editor_window import EditorWindow  # noqa: E402
+from wave_dojo.gui.text_fields import TypedField  # noqa: E402
+from wave_dojo.model import (  # noqa: E402
+    AxisEntry,
+    CustomIndexMaterial,
+    Lens,
+    OpticalAxis,
+    Pose,
+)
+from wave_dojo.model.project_json import load_project  # noqa: E402
+
+EXAMPLES = sorted((Path(__file__).parents[1] / "examples").glob("*.json"))
+LENS = Lens(
+    name="Lens 1",
+    pose=Pose(30e-6, 16.5e-6),
+    radius_1=10e-6,
+    radius_2=float("inf"),
+    centre_thickness=5e-6,
+    clear_aperture=15e-6,
+    material=CustomIndexMaterial(refractive_index=1.5),
+)
+LENS_PATH = NodePath(NodeGroup.OPTICAL_ELEMENTS, 0)
+CIRCLE_PATH = NodePath(NodeGroup.OPTICAL_ELEMENTS, 1)
+SOURCE_PATH = NodePath(NodeGroup.SOURCES, 0)
+CONTROL = Qt.KeyboardModifier.ControlModifier
+SHIFT = Qt.KeyboardModifier.ShiftModifier
+
+
+@pytest.fixture(scope="module")
+def application():
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture(autouse=True)
+def no_exception_in_a_slot(monkeypatch):
+    """Qt prints an exception raised in a slot and carries on, so the test would pass."""
+    errors = []
+    monkeypatch.setattr(sys, "excepthook", lambda *arguments: errors.append(arguments))
+    yield
+    assert errors == []
+
+
+def settle():
+    for _ in range(5):
+        QApplication.processEvents()
+
+
+class Hands:
+    """A user at the window: selects in the tree, clicks into fields and types."""
+
+    def __init__(self, window, dialogs):
+        self.window = window
+        self.dialogs = dialogs
+        self.document = window.document
+        self.panel = window.properties
+        self.tree = window.tree
+
+    @property
+    def project(self):
+        return self.document.project
+
+    @property
+    def node(self):
+        return node_at(self.project, self.document.selection)
+
+    @property
+    def edits(self):
+        """How many Edits can be undone."""
+        return self.document._position
+
+    def click_node(self, path):
+        item = self.tree.item_at(path)
+        self.tree.scrollToItem(item)
+        QTest.mouseClick(
+            self.tree.viewport(),
+            Qt.MouseButton.LeftButton,
+            pos=self.tree.visualItemRect(item).center(),
+        )
+        settle()
+
+    def line(self, *path):
+        return next(line for line in self.panel._lines if line.widget_for(path) is not None)
+
+    def widget(self, *path):
+        return self.line(*path).widget_for(path)
+
+    def click(self, widget):
+        self.panel.scroll_area.ensureWidgetVisible(widget)
+        settle()
+        QTest.mouseClick(widget, Qt.MouseButton.LeftButton)
+        settle()
+
+    def begin(self, text, *path):
+        """Type into a field without finishing."""
+        field = self.widget(*path)
+        self.click(field)
+        field.selectAll()
+        QTest.keyClicks(field, text)
+        return field
+
+    def press(self, key, modifiers=Qt.KeyboardModifier.NoModifier):
+        """Press a key wherever the keyboard is."""
+        QTest.keyClick(QApplication.focusWidget() or self.window, key, modifiers)
+        settle()
+
+    def type(self, text, *path, key=Qt.Key.Key_Return):
+        self.begin(text, *path)
+        self.press(key)
+
+
+@pytest.fixture
+def make_hands(application, tmp_path):
+    windows = []
+
+    def make(project, worker=None):
+        dialogs = FakeDialogs()
+        window = EditorWindow(worker or FakeWorker(), tmp_path / "user", project, None, dialogs)
+        window.resize(1400, 900)
+        window.show()
+        window.activateWindow()
+        window.start()
+        settle()
+        windows.append((window, dialogs))
+        return Hands(window, dialogs)
+
+    yield make
+    for window, dialogs in windows:
+        dialogs.save_choice = SaveChoice.DISCARD
+        window.close()
+
+
+def example_scene():
+    """A Lens that a Circle overlaps, and a beam."""
+    project = new_project(1800)
+    for node in (
+        LENS,
+        builder_node(BuilderItem.CIRCLE, project.scene, 31e-6, 16.5e-6),
+        builder_node(BuilderItem.GAUSSIAN_BEAM, project.scene, 5e-6, 16.5e-6),
+    ):
+        project = add_node(project, node).project
+    return project
+
+
+@pytest.fixture
+def hands(make_hands):
+    hands = make_hands(example_scene())
+    hands.click_node(LENS_PATH)
+    return hands
+
+
+# ============================================
+# Typing
+# ============================================
+
+
+@pytest.mark.parametrize("path", EXAMPLES, ids=lambda path: path.stem)
+def test_tabbing_through_all_fields_of_an_example_changes_nothing(make_hands, path):
+    """The acceptance criterion, with the Tab key."""
+    hands = make_hands(load_project(path))
+    before = hands.project
+    nodes = (SCENE_PATH, SIMULATION_PATH, DISPLAY_PATH, *listed_paths(before))
+    for node in nodes:
+        hands.click_node(node)
+        assert hands.document.selection == node
+        fields = [field for line in hands.panel._lines for field in line.typed_fields()]
+        fields[0].setFocus()
+        seen = []
+        for _ in range(100):  # until the keyboard has left the panel
+            focused = QApplication.focusWidget()
+            if focused is None or not hands.panel.isAncestorOf(focused):
+                break
+            seen.append(focused)
+            hands.press(Qt.Key.Key_Tab)
+            if QApplication.focusWidget() is seen[0]:
+                break
+        assert [field for field in seen if isinstance(field, TypedField)] == fields
+    assert hands.project is before
+    assert hands.edits == 0
+
+
+@pytest.mark.parametrize("key", [Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Tab])
+def test_a_value_applies_when_typing_is_finished_and_not_before(hands, key):
+    before = hands.project
+    hands.begin("12,3", "pose", "x")
+    assert hands.project is before
+    hands.press(key)
+    assert hands.node == replace(LENS, pose=Pose(12.3e-6, 16.5e-6))
+    assert hands.edits == 1
+    assert hands.widget("pose", "x").text() == "12.3"
+
+
+def test_enter_leaves_the_field_and_tab_goes_to_the_next(hands):
+    hands.type("31", "pose", "x")
+    assert not isinstance(QApplication.focusWidget(), QLineEdit)
+    hands.type("32", "pose", "x", key=Qt.Key.Key_Tab)
+    assert QApplication.focusWidget() is hands.widget("pose", "y")
+
+
+def test_leaving_a_field_for_another_node_applies_to_the_node_it_belongs_to(hands):
+    circle = node_at(hands.project, CIRCLE_PATH)
+    hands.begin("12", "pose", "x")
+    hands.click_node(CIRCLE_PATH)
+    assert hands.document.selection == CIRCLE_PATH
+    assert node_at(hands.project, LENS_PATH).pose.x == 12e-6
+    assert hands.node == circle
+    assert hands.widget("pose", "x").text() == "31"
+
+
+def test_a_click_beside_the_fields_applies(hands):
+    hands.begin("12", "pose", "x")
+    QTest.mouseClick(hands.panel._content, Qt.MouseButton.LeftButton, pos=QPoint(2, 2))
+    settle()
+    assert hands.node.pose.x == 12e-6
+
+
+def test_escape_restores_the_text_then_leaves_the_field(hands):
+    before = hands.project
+    field = hands.begin("99", "pose", "x")
+    hands.press(Qt.Key.Key_Escape)
+    assert field.text() == "30" and QApplication.focusWidget() is field
+    hands.press(Qt.Key.Key_Escape)
+    assert QApplication.focusWidget() is not field
+    assert hands.project is before and hands.edits == 0
+
+
+def test_shortcuts_dont_fire_while_typing(hands):
+    before = hands.project
+    field = hands.begin("12", "pose", "x")
+    playing = hands.window.player.playing
+    for key, modifiers in (
+        (Qt.Key.Key_Delete, Qt.KeyboardModifier.NoModifier),
+        (Qt.Key.Key_D, CONTROL),
+        (Qt.Key.Key_Up, CONTROL),
+        (Qt.Key.Key_Down, CONTROL),
+        (Qt.Key.Key_Up, Qt.KeyboardModifier.NoModifier),
+        (Qt.Key.Key_Left, Qt.KeyboardModifier.NoModifier),
+        (Qt.Key.Key_F2, Qt.KeyboardModifier.NoModifier),
+        (Qt.Key.Key_Space, Qt.KeyboardModifier.NoModifier),
+    ):
+        hands.press(key, modifiers)
+        assert QApplication.focusWidget() is field, key
+    assert hands.project is before
+    assert hands.document.selection == LENS_PATH
+    assert hands.window.player.playing == playing
+    assert field.text() == "1 2"
+
+
+def test_control_z_takes_back_typing_first_and_then_the_last_edit(hands):
+    hands.type("12", "pose", "x")
+    field = hands.begin("99", "pose", "x")
+    hands.press(Qt.Key.Key_Z, CONTROL)
+    assert field.text() != "99" and hands.node.pose.x == 12e-6
+    hands.press(Qt.Key.Key_Escape)
+    hands.press(Qt.Key.Key_Z, CONTROL)
+    assert hands.node.pose.x == 30e-6
+    assert field.text() == "30" and QApplication.focusWidget() is field
+    hands.press(Qt.Key.Key_Y, CONTROL)
+    assert hands.node.pose.x == 12e-6
+
+
+def test_what_is_being_typed_is_saved(hands, tmp_path):
+    hands.dialogs.path_to_save = tmp_path / "saved.json"
+    hands.begin("12", "pose", "x")
+    hands.press(Qt.Key.Key_S, CONTROL)
+    assert node_at(load_project(tmp_path / "saved.json"), LENS_PATH).pose.x == 12e-6
+
+
+def test_closing_asks_about_what_is_being_typed(hands):
+    hands.begin("12", "pose", "x")
+    hands.dialogs.save_choice = SaveChoice.CANCEL
+    hands.window.close()
+    assert hands.dialogs.asked[-1:] == ["save changes"]
+
+
+@pytest.mark.parametrize("text", ["1e6", "1e12", "1e300", "1e-300", "-1e30", "abc", "", "nan"])
+def test_absurd_input_never_breaks_anything(hands, text):
+    """In every number field of every node, and the panel can be used afterwards."""
+    before = hands.project
+    for node in (SCENE_PATH, SIMULATION_PATH, LENS_PATH, CIRCLE_PATH, SOURCE_PATH):
+        hands.click_node(node)
+        count = sum(len(line.typed_fields()) for line in hands.panel._lines)
+        for index in range(count):
+            fields = [field for line in hands.panel._lines for field in line.typed_fields()]
+            field = fields[index]
+            field.setFocus()
+            field.selectAll()
+            QTest.keyClicks(field, text) if text else QTest.keyClick(field, Qt.Key.Key_Backspace)
+            hands.press(Qt.Key.Key_Return)
+            while hands.window.undo_action.isEnabled():
+                hands.window.undo_action.trigger()
+            assert hands.project is before or hands.project == before
+            assert not hands.panel.has_draft
+            hands.document.select(node)
+            settle()
+
+
+# ============================================
+# The Draft
+# ============================================
+
+
+def test_radius_first_then_the_aperture(hands):
+    """The acceptance criterion, typed."""
+    before = hands.project
+    hands.type("5", "radius_1")
+    assert hands.project is before
+    assert hands.widget("radius_1").property("unapplied")
+    assert not hands.widget("clear_aperture").property("unapplied")
+    assert hands.panel.footer.isVisible()
+    assert "Front radius R₁" in hands.panel.message.text()
+    assert QApplication.focusWidget() is hands.widget("radius_1")  # there is something to correct
+    hands.type("8", "clear_aperture")
+    assert hands.node == replace(LENS, radius_1=5e-6, clear_aperture=8e-6)
+    assert hands.edits == 1
+    assert not hands.panel.footer.isVisible()
+    assert not hands.widget("radius_1").property("unapplied")
+
+
+def test_undo_discards_a_draft_before_it_takes_back_an_edit(hands):
+    hands.type("12", "pose", "x")
+    hands.type("5", "radius_1")
+    assert "typed values" in hands.window.undo_action.text()
+    hands.press(Qt.Key.Key_Z, CONTROL)
+    assert not hands.panel.has_draft
+    assert hands.widget("radius_1").text() == "10"
+    assert hands.node.pose.x == 12e-6
+    assert "typed values" not in hands.window.undo_action.text()
+    hands.press(Qt.Key.Key_Z, CONTROL)
+    assert hands.node.pose.x == 30e-6
+
+
+@pytest.mark.parametrize("way", ["escape", "button"])
+def test_a_draft_can_be_discarded(hands, way):
+    hands.type("5", "radius_1")
+    if way == "escape":
+        hands.press(Qt.Key.Key_Escape)
+    else:
+        hands.click(hands.panel.discard_button)
+    assert hands.widget("radius_1").text() == "10"
+    assert not hands.panel.footer.isVisible() and hands.edits == 0
+
+
+def test_a_draft_that_is_left_is_dropped_and_the_status_bar_says_so(hands):
+    before = hands.project
+    hands.type("5", "radius_1")
+    hands.click_node(CIRCLE_PATH)
+    assert hands.project is before
+    assert "Front radius R₁" in hands.window.statusBar().currentMessage()
+
+
+def test_deleting_the_node_with_a_draft(hands):
+    hands.type("5", "radius_1")
+    hands.window.delete_action.trigger()
+    settle()
+    assert len(hands.project.scene.optical_elements) == 1
+    assert not hands.panel.has_draft and hands.document.selection is None
+    assert hands.panel.hint.isVisible() and hands.panel._lines == []
+    hands.window.undo()
+    assert hands.project.scene.optical_elements[0] == LENS
+
+
+def test_an_edit_from_elsewhere_removes_the_node_being_typed_in(hands):
+    """As when a view or the builder changes the document while a field has the keyboard."""
+    hands.begin("12", "pose", "x")
+    hands.document.apply(delete_node(hands.project, LENS_PATH))
+    settle()
+    assert len(hands.project.scene.optical_elements) == 1
+    assert hands.edits == 1  # and "12" went nowhere
+
+
+# ============================================
+# Kinds, buttons, vertices
+# ============================================
+
+
+def choose(hands, label, *path):
+    """Choose an option of a dropdown with the keyboard, as a popup needs a real screen."""
+    box = hands.widget(*path)
+    box.setFocus()
+    box.setCurrentIndex(box.findText(label))
+    box.activated.emit(box.currentIndex())
+    settle()
+
+
+def test_another_kind_brings_its_fields_and_the_keyboard_stays(hands):
+    choose(hands, "N-BK7", "material")
+    labels = [line.placed.field.label for line in hands.panel._lines]
+    assert "Refractive index n" not in labels
+    assert QApplication.focusWidget() is hands.widget("material")
+    choose(hands, "Custom n", "material")
+    assert hands.widget("material", "refractive_index").isVisible()
+    assert hands.edits == 2
+
+
+def test_the_flat_button(hands):
+    hands.click(hands.line("radius_1").special_button)
+    assert hands.node.radius_1 == float("inf") and hands.widget("radius_1").text() == "∞"
+    hands.click(hands.line("radius_1").special_button)
+    assert not hands.panel.has_draft
+    assert hands.node.radius_1 != float("inf")
+
+
+def test_a_button_applies_what_is_being_typed_first(hands):
+    hands.begin("12", "pose", "x")
+    hands.click(hands.line("radius_1").special_button)
+    assert hands.node.pose.x == 12e-6 and hands.node.radius_1 == float("inf")
+    assert hands.edits == 2
+
+
+def test_the_table_of_vertices(make_hands):
+    project = new_project(1800)
+    polygon = builder_node(BuilderItem.POLYGON, project.scene, 30e-6, 16.5e-6)
+    hands = make_hands(add_node(project, polygon).project)
+    hands.click_node(LENS_PATH)
+    table = hands.panel._lines[-2]
+    assert not any(button.isEnabled() for button in table.remove_buttons)
+    hands.click(table.add_buttons[0])
+    assert len(hands.node.geometry.vertices) == 4
+    hands.type("1,5", "geometry", "vertices", 1, 1)
+    assert hands.node.geometry.vertices[1][1] == 1.5e-6
+    table = hands.line("geometry", "vertices", 0, 0)
+    hands.click(table.remove_buttons[1])
+    assert hands.node == polygon or len(hands.node.geometry.vertices) == 3
+
+
+def test_the_wheel_scrolls_past_a_dropdown(hands):
+    before = hands.project
+    box = hands.widget("material")
+    wheel = QWheelEvent(
+        QPointF(5, 5),
+        QPointF(box.mapToGlobal(QPoint(5, 5))),
+        QPoint(),
+        QPoint(0, -120),
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+        Qt.ScrollPhase.NoScrollPhase,
+        False,
+    )
+    QApplication.sendEvent(box, wheel)
+    assert hands.project is before
+
+
+# ============================================
+# Derived values
+# ============================================
+
+
+def test_derived_values_follow_the_scene_and_not_the_progress(make_hands, monkeypatch):
+    monkeypatch.setattr(precompute_controller, "EDIT_DELAY", 0.001)
+    worker = FakeWorker()
+    hands = make_hands(example_scene(), worker)
+    hands.click_node(SCENE_PATH)
+
+    def shown():
+        return {value.label: value.text for value in hands.panel.calculated.values}
+
+    assert shown()["Cell size"] == "0.055 µm" and "Precompute time" in shown()
+    hands.type("20", "cells_per_wavelength")
+    assert shown()["Cell size"] == "0.0275 µm"
+
+    calls = []
+    monkeypatch.setattr(hands.panel, "_calculate", lambda: calls.append(1))
+    hands.window._show_precompute()
+    hands.window._show_precompute()
+    assert calls == []
+
+
+def test_a_design_wavelength_outside_the_range_of_a_material(make_hands):
+    project = new_project(1800)
+    lens = builder_node(BuilderItem.PLANO_CONVEX_LENS, project.scene, 30e-6, 16.5e-6)
+    hands = make_hands(add_node(project, lens).project)
+    hands.click_node(SCENE_PATH)
+    hands.type("9", "design_wavelength")
+    assert hands.panel.has_draft and "N-BK7" in hands.panel.message.text()
+    hands.type("0.6", "design_wavelength")
+    scene = hands.project.scene
+    assert scene.design_wavelength == 0.6e-6
+    assert scene.design_wavelength / scene.cell_size == pytest.approx(10)
+
+
+# ============================================
+# Layout
+# ============================================
+
+
+@pytest.mark.parametrize("node", [SCENE_PATH, LENS_PATH, SOURCE_PATH])
+def test_a_short_panel_scrolls_and_cuts_nothing_off(hands, node):
+    """The width can't be tested here, as Qt has much wider letters offscreen."""
+    window = hands.window
+    window.resizeDocks([window.tree_panel], [300], Qt.Orientation.Horizontal)
+    window.resizeDocks([window.properties_panel], [200], Qt.Orientation.Vertical)
+    hands.click_node(node)
+    settle()
+    assert window.properties_panel.width() <= 300
+    area = hands.panel.scroll_area
+    assert area.verticalScrollBar().maximum() > 0
+    for line in hands.panel._lines:
+        needed = line.label.heightForWidth(line.label.width())
+        assert line.label.height() >= needed
+        for field in line.typed_fields():
+            assert field.height() >= field.minimumSizeHint().height()
+
+
+# ============================================
+# The Project tree
+# ============================================
+
+
+def test_the_tree_and_the_document_share_the_selection(hands):
+    hands.document.select(SOURCE_PATH)
+    settle()
+    assert hands.tree.currentItem() is hands.tree.item_at(SOURCE_PATH)
+    assert hands.panel.title.text() == "Gaussian Beam 1"
+    hands.document.select(None)
+    settle()
+    assert hands.tree.selectedItems() == [] and hands.panel.hint.isVisible()
+
+
+def test_the_shortcuts_of_the_tree(hands):
+    hands.press(Qt.Key.Key_D, CONTROL)
+    names = [node.name for node in hands.project.scene.optical_elements]
+    assert len(names) == 3 and hands.document.selection.index in (1, 2)
+    hands.press(Qt.Key.Key_Delete)
+    assert hands.project.scene.optical_elements[0] == LENS
+    hands.click_node(LENS_PATH)
+    hands.press(Qt.Key.Key_Down, CONTROL)
+    assert hands.document.selection == CIRCLE_PATH and hands.node == LENS
+    hands.press(Qt.Key.Key_Down, CONTROL)  # at the end: nothing, and no other node is selected
+    assert hands.document.selection == CIRCLE_PATH and hands.node == LENS
+    assert not hands.window.move_down_action.isEnabled()
+    hands.press(Qt.Key.Key_Up, CONTROL)
+    assert hands.document.selection == LENS_PATH and hands.node == LENS
+
+
+def test_nothing_can_be_done_with_the_scene_or_the_settings(hands):
+    for path in (SCENE_PATH, SIMULATION_PATH, DISPLAY_PATH, None):
+        hands.document.select(path)
+        assert not any(action.isEnabled() for action in hands.window.node_actions)
+
+
+def name_editor(hands):
+    return next(
+        (editor for editor in hands.tree.viewport().findChildren(QLineEdit) if editor.isVisible()),
+        None,
+    )
+
+
+@pytest.mark.parametrize("key", [Qt.Key.Key_Return, Qt.Key.Key_Tab])
+def test_rename_in_place(hands, key):
+    hands.press(Qt.Key.Key_F2)
+    editor = name_editor(hands)
+    assert editor.text() == "Lens 1"
+    editor.selectAll()
+    QTest.keyClicks(editor, "Main lens")
+    QTest.keyClick(editor, Qt.Key.Key_Delete)
+    QTest.keyClick(editor, Qt.Key.Key_D, CONTROL)
+    assert len(hands.project.scene.optical_elements) == 2
+    QTest.keyClick(editor, key)
+    settle()
+    assert hands.node == replace(LENS, name="Main lens") and hands.edits == 1
+    assert hands.tree.currentItem().text(0) == "Main lens"
+    assert name_editor(hands) is None
+    assert hands.widget("name").text() == "Main lens"
+
+
+def test_a_rename_brings_a_closed_tree_back(hands):
+    hands.window.tree_panel.close()
+    hands.window.rename_action.trigger()
+    settle()
+    assert hands.window.tree_panel.isVisible() and name_editor(hands) is not None
+
+
+def test_escape_ends_a_rename_and_the_shown_number_isnt_part_of_the_name(hands):
+    hands.press(Qt.Key.Key_F2)
+    QTest.keyClicks(name_editor(hands), "x")
+    QTest.keyClick(name_editor(hands), Qt.Key.Key_Escape)
+    settle()
+    assert hands.edits == 0 and name_editor(hands) is None
+
+    hands.document.select(CIRCLE_PATH)
+    hands.type("Lens 1", "name")
+    assert hands.tree.item_at(LENS_PATH).text(0) == "Lens 1 #1"
+    hands.click_node(LENS_PATH)
+    hands.press(Qt.Key.Key_F2)
+    assert name_editor(hands).text() == "Lens 1"
+
+
+def test_a_name_being_typed_in_the_tree_is_saved(hands, tmp_path):
+    hands.dialogs.path_to_save = tmp_path / "saved.json"
+    hands.press(Qt.Key.Key_F2)
+    name_editor(hands).selectAll()
+    QTest.keyClicks(name_editor(hands), "Main lens")
+    QTest.keyClick(name_editor(hands), Qt.Key.Key_S, CONTROL)
+    settle()
+    saved = load_project(tmp_path / "saved.json")
+    assert node_at(saved, LENS_PATH).name == "Main lens"
+
+
+def test_the_context_menu_selects_the_node_and_has_the_actions(hands):
+    def open_menu(path):
+        position = hands.tree.visualItemRect(hands.tree.item_at(path)).center()
+        reason = QContextMenuEvent.Reason.Mouse
+        event = QContextMenuEvent(reason, position, hands.tree.viewport().mapToGlobal(position))
+        QApplication.sendEvent(hands.tree.viewport(), event)
+        return next((menu for menu in hands.tree.findChildren(QMenu) if menu.isVisible()), None)
+
+    menu = open_menu(CIRCLE_PATH)
+    assert hands.document.selection == CIRCLE_PATH
+    assert [action.text().replace("&", "") for action in menu.actions()] == [
+        "Rename",
+        "Duplicate",
+        "Delete",
+        "Move up",
+        "Move down",
+    ]
+    menu.close()
+    settle()
+    assert open_menu(SCENE_PATH) is None
+
+
+def test_collapsed_groups_stay_collapsed_when_nodes_are_added(hands):
+    hands.tree.item_at(SOURCE_PATH).parent().setExpanded(False)
+    hands.window.duplicate_action.trigger()
+    settle()
+    assert not hands.tree.item_at(SOURCE_PATH).parent().isExpanded()
+    assert hands.tree.item_at(CIRCLE_PATH).parent().isExpanded()
+
+
+def test_an_element_on_an_optical_axis(make_hands):
+    lens = replace(LENS, pose=None)
+    axis = OpticalAxis(
+        name="Axis",
+        pose=Pose(10e-6, 16.5e-6),
+        entries=(AxisEntry(gap=2e-6, element=lens), AxisEntry(gap=3e-6, element=lens)),
+    )
+    hands = make_hands(add_node(new_project(1800), axis).project)
+    first, second = (NodePath(NodeGroup.OPTICAL_ELEMENTS, 0, index) for index in (0, 1))
+    hands.click_node(first)
+    hands.type("4", "gap")
+    assert hands.project.scene.optical_elements[0].entries[0].gap == 4e-6
+    hands.click_node(first)
+    hands.press(Qt.Key.Key_Down, CONTROL)
+    assert hands.document.selection == second
+    hands.press(Qt.Key.Key_Delete)
+    assert len(hands.project.scene.optical_elements[0].entries) == 1
