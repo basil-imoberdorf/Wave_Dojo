@@ -21,9 +21,16 @@ until the button is released, every mouse event belongs to this class (``_Press`
 on to ``NodeDragging``. Everything else goes to pyqtgraph as before, whose ``ViewBox`` pans. So the
 two can't get into each other's way, also with several buttons down.
 
-**The keyboard during a drag.** The view takes it with the press. While a node is dragged, only Esc,
-Shift and Alt do something. The view claims all other keys too (Qt asks it before any shortcut, with
-a ``ShortcutOverride`` event), so Undo or Delete can't pull the node away from under the drag.
+**A new node from the Builder** is dragged by the mouse events of its item (``gui/builder.py``), as
+that is where the button was pressed. ``point_below`` tells it where in the Scene the cursor is.
+
+**The hint** (``show_hint``) says what to do in a Scene without a Source. It is only painted, so the
+mouse goes through it.
+
+**The keyboard during a drag.** The view takes it with the press, or when a Builder item sets off,
+so the keys work the same for both. While a node is dragged, only Esc, Shift and Alt do something.
+The view claims all other keys too (Qt asks it before any shortcut, with a ``ShortcutOverride``
+event), so Undo or Delete can't pull the node away from under the drag.
 Losing the keyboard cancels it.
 """
 
@@ -33,7 +40,17 @@ from dataclasses import dataclass
 import pyqtgraph as pg
 from pyqtgraph.GraphicsScene.mouseEvents import MouseClickEvent
 from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, Signal
-from PySide6.QtGui import QFocusEvent, QHideEvent, QKeyEvent, QMouseEvent, QPainter
+from PySide6.QtGui import (
+    QColor,
+    QFocusEvent,
+    QFont,
+    QFontMetrics,
+    QHideEvent,
+    QKeyEvent,
+    QMouseEvent,
+    QPainter,
+)
+from PySide6.QtWidgets import QApplication
 
 from wave_dojo.app import Grip
 from wave_dojo.gui.node_dragging import NodeDragging
@@ -42,6 +59,12 @@ from wave_dojo.gui.overlays import OverlayImage, SceneOverlays, Viewport
 MICROMETRE = 1e-6  # [m]
 BACKGROUND = "#262626"  # around the Scene, distinct from wildfire's black at u = 0
 DRAG_DISTANCE = 5  # [px] the mouse moves this far before a click becomes a drag
+HINT_TEXT = QColor(235, 235, 235)
+HINT_FILL = QColor(20, 20, 20, 190)
+HINT_WIDTH = 560  # [px] at most, longer lines are broken
+HINT_MARGIN = 14  # [px] between the text and the border of its box
+HINT_HEIGHT = 0.12  # [-] of the plot: how far its box is from the top, off the centre line
+HINT_TITLE_SCALE = 1.4  # [-] size of the first line's letters
 
 _LEFT = Qt.MouseButton.LeftButton
 _SHIFT, _ALT = Qt.KeyboardModifier.ShiftModifier, Qt.KeyboardModifier.AltModifier
@@ -90,6 +113,7 @@ class ScenePlot(pg.PlotWidget):
         self._press: _Press | None = None
         self._moving_areas: list[QRect] = []  # [px] where the dragged outline was drawn last
         self.frame_item = None  # the FrameItem, once there is one
+        self.hint: tuple[str, str] | None = None  # a title and a text
         scene = self.scene()
         scene.setMoveDistance(DRAG_DISTANCE)
         scene.minDragTime = math.inf  # [s]
@@ -155,6 +179,7 @@ class ScenePlot(pg.PlotWidget):
     def drawForeground(self, painter: QPainter, rect: QRectF) -> None:  # noqa: N802 (Qt override)
         viewport, shown = self._viewport()
         self.overlay_image.paint(painter, viewport, shown.left(), shown.top(), rect)
+        self._draw_hint(painter, shown)
         outline = self._dragging.outline
         self._moving_areas = outline.areas(viewport)
         if self._moving_areas:
@@ -164,6 +189,43 @@ class ScenePlot(pg.PlotWidget):
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             outline.paint(painter, viewport)
             painter.restore()
+
+    def show_hint(self, hint: tuple[str, str] | None) -> None:
+        """Show a title and a text over the Scene, or nothing."""
+        if hint != self.hint:
+            self.hint = hint
+            self.viewport().update()
+
+    def _draw_hint(self, painter: QPainter, shown: QRect) -> None:
+        width = min(HINT_WIDTH, shown.width() - 4 * HINT_MARGIN)  # [px]
+        if self.hint is None or width <= 0:
+            return
+        title_font = QFont(self.font())
+        title_font.setPointSizeF(HINT_TITLE_SCALE * title_font.pointSizeF())
+        title_font.setBold(True)
+        flags = Qt.AlignmentFlag.AlignHCenter | Qt.TextFlag.TextWordWrap
+        fonts = (title_font, self.font())
+        parts = [
+            QFontMetrics(font).boundingRect(QRect(0, 0, width, 10_000), flags, text)
+            for font, text in zip(fonts, self.hint, strict=True)
+        ]
+        text_width = max(part.width() for part in parts)  # [px]
+        height = sum(part.height() for part in parts) + HINT_MARGIN // 2  # [px]
+        left = shown.left() + (shown.width() - text_width) // 2  # [px]
+        top = shown.top() + round(HINT_HEIGHT * shown.height()) + HINT_MARGIN  # [px]
+        box = QRect(left, top, text_width, height)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(HINT_FILL)
+        margins = (-HINT_MARGIN, -HINT_MARGIN, HINT_MARGIN, HINT_MARGIN)
+        painter.drawRoundedRect(box.adjusted(*margins), HINT_MARGIN / 2, HINT_MARGIN / 2)
+        painter.setPen(HINT_TEXT)
+        for font, part, text in zip(fonts, parts, self.hint, strict=True):
+            painter.setFont(font)
+            painter.drawText(QRect(left, top, text_width, part.height()), flags, text)
+            top += part.height() + HINT_MARGIN // 2
+        painter.restore()
 
     def repaint_moving_outline(self) -> None:
         """Paint the dragged outline where it is now, and what it covers on the screen."""
@@ -179,6 +241,17 @@ class ScenePlot(pg.PlotWidget):
         """The point of the Scene [m] at a pixel of the widget."""
         point = self.view_box.mapSceneToView(position)  # [µm]
         return point.x() * MICROMETRE, point.y() * MICROMETRE
+
+    def point_below(self, global_position: QPointF) -> tuple[float, float] | None:
+        """The point of the Scene [m] at a position on the screen [px]. None: the plot isn't there,
+        or something covers it, for example another window."""
+        position = self.viewport().mapFromGlobal(global_position)
+        if (
+            not self._plot_area().contains(position)
+            or QApplication.widgetAt(global_position.toPoint()) is not self.viewport()
+        ):
+            return None
+        return self._scene_point(position)
 
     def _on_clicked(self, event: MouseClickEvent) -> None:
         position = event.scenePos()  # [px] where the button was pressed
@@ -226,6 +299,7 @@ class ScenePlot(pg.PlotWidget):
         press = self._press
         if press is None:
             if not event.buttons():
+                self._dragging.cancel()  # of a new node, whose release got lost
                 self._show_cursor(event.position())
             super().mouseMoveEvent(event)
             return
@@ -290,7 +364,7 @@ class ScenePlot(pg.PlotWidget):
             if event.key() == Qt.Key.Key_Escape:
                 self._dragging.cancel()
             elif event.key() in _MODIFIER_KEYS:
-                self._follow_cursor(event.modifiers() | _MODIFIER_KEYS[event.key()])
+                self._change_modifiers(event.modifiers() | _MODIFIER_KEYS[event.key()])
             return
         plain = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
         if event.key() in _ARROWS and not plain:
@@ -299,10 +373,13 @@ class ScenePlot(pg.PlotWidget):
             return
         super().keyPressEvent(event)
 
+    def _change_modifiers(self, modifiers: Qt.KeyboardModifier) -> None:
+        self._dragging.change_modifiers(bool(modifiers & _SHIFT), bool(modifiers & _ALT))
+
     def keyReleaseEvent(self, event: QKeyEvent) -> None:  # noqa: N802 (Qt override)
         if self._dragging.active and event.key() in _MODIFIER_KEYS:
             event.accept()
-            self._follow_cursor(event.modifiers() & ~_MODIFIER_KEYS[event.key()])
+            self._change_modifiers(event.modifiers() & ~_MODIFIER_KEYS[event.key()])
             return
         super().keyReleaseEvent(event)
 

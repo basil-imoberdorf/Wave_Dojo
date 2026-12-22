@@ -34,7 +34,8 @@ when they start.
 - ``derived_values``: the values and warnings below the fields (``derived_values``).
 - ``scene_outlines``, ``node_outlines`` and ``node_at_point``: what is drawn over the waves for each
   node, and which node is at a point (``overlays``).
-- ``grip_at``, ``rotation_handle`` and ``NodeDrag``: moving and rotating a node with the mouse, and
+- ``grip_at``, ``rotation_handle`` and ``NodeDrag``: moving and rotating a node with the mouse,
+  ``NewNodeDrag`` and ``middle_of_view``: adding one from the Builder, and
   ``resting_point``: where a dragged position is rounded to (``node_dragging``).
 - ``tree_entries`` and ``tree_names``: what the Project tree lists (``project_tree``).
 - Absorption length, tidy step and cells per vacuum wavelength (``conversions``).
@@ -129,9 +130,11 @@ from wave_dojo.app.gpu_memory import NotEnoughGpuMemoryError, free_gpu_memory
 from wave_dojo.app.node_dragging import (
     HANDLE_RADIUS,
     Grip,
+    NewNodeDrag,
     NodeDrag,
     Placement,
     grip_at,
+    middle_of_view,
     resting_point,
     rotation_handle,
 )
@@ -213,6 +216,7 @@ __all__ = [
     "Line",
     "MachineCalibration",
     "Moment",
+    "NewNodeDrag",
     "NodeDrag",
     "NodeGroup",
     "NodePath",
@@ -265,6 +269,7 @@ __all__ = [
     "maximum_refractive_index",
     "maximum_source_amplitude",
     "measure_machine",
+    "middle_of_view",
     "minimum_checkpoint_interval",
     "move_node_down",
     "move_node_up",

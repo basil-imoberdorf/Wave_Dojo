@@ -1,9 +1,10 @@
-"""NodeDragging: the drag of the selected node that is under way, if any, for both views (SPEC §6).
+"""NodeDragging: the drag of a node that is under way, if any, for both views (SPEC §6): of the
+selected node, or of a new one that comes from the Builder.
 
-``ScenePlot`` turns mouse and key events into calls of this class, ``app/node_dragging.py`` knows
-which Pose follows, and ``MovingOutline`` draws it. Only the outline moves. The Project stays as it
-is until ``drop``, so nothing is computed or redrawn on the way, and a cancelled drag leaves no
-trace.
+``ScenePlot`` and the ``Builder`` turn mouse and key events into calls of this class,
+``app/node_dragging.py`` knows which Pose follows, and ``MovingOutline`` draws it. Only the
+outline moves. The Project stays as it is until ``drop``, so nothing is computed or redrawn on the
+way, and a cancelled drag leaves no trace.
 
 **Not at every mouse move.** A mouse reports up to 1000 moves per second, and painting the outline
 for each made the Frames come unevenly (up to 60 ms apart). During playback the outline moves
@@ -15,11 +16,22 @@ in any case.
 Edit. ``cancel`` is called for Esc, when the view loses the keyboard (another program, a dialog) or
 is hidden, when a mouse move arrives without the button (its release got lost), and when the
 document changes under the drag. Doing it twice does no harm.
+
+**A new node** has an outline only while the cursor is over a view. ``leave`` takes it away, and a
+``drop`` then adds nothing.
 """
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 
-from wave_dojo.app import Grip, NodeDrag, NodePath, Placement, grip_at
+from wave_dojo.app import (
+    BuilderItem,
+    Grip,
+    NewNodeDrag,
+    NodeDrag,
+    NodePath,
+    Placement,
+    grip_at,
+)
 from wave_dojo.gui.overlays import MovingOutline, SceneOverlays, Viewport
 from wave_dojo.model import Project
 
@@ -38,6 +50,7 @@ class NodeDragging(QObject):
     began = Signal()
     moved = Signal(str)  # the new position or angle for the status bar; "" when the outline goes
     dropped = Signal(object)  # the Edit that puts the node where its outline is
+    added = Signal(object)  # instead of ``dropped`` for a new node: the Edit that adds it
     ended = Signal()  # dropped or cancelled
     refused = Signal(object)  # the NodePath of a node on an Optical Axis that was to be dragged
 
@@ -45,7 +58,8 @@ class NodeDragging(QObject):
         super().__init__()
         self._project = project
         self._overlays = overlays
-        self._drag: NodeDrag | None = None
+        self._drag: NodeDrag | NewNodeDrag | None = None
+        self._cursor: tuple[float, float, float] | None = None  # x, y [m], zoom [m per pixel]
         self._placement: Placement | None = None  # at the last mouse move
         self._shown: Placement | None = None  # what the outline shows
         self.outline = MovingOutline()
@@ -84,12 +98,32 @@ class NodeDragging(QObject):
         self._overlays.show_dragging(True)
         self.began.emit()
 
+    def begin_new(self, item: BuilderItem) -> None:
+        """Drag a new node, which isn't over a view yet."""
+        self.cancel()
+        self._drag = NewNodeDrag(self._project, item)
+        self.began.emit()
+
     def move_to(self, x: float, y: float, pixel_size: float, straight: bool, exact: bool) -> None:
         """The cursor is at a point [m]. The other arguments are those of ``NodeDrag``."""
         if self._drag is not None:
+            self._cursor = (x, y, pixel_size)
             self._placement = self._drag.placed_at(x, y, pixel_size, straight, exact)
             if not self._timer.isActive():
                 self._show_placement()
+
+    def change_modifiers(self, straight: bool, exact: bool) -> None:
+        """Shift or Alt was pressed or released, with the cursor where it was."""
+        if self._cursor is not None:
+            self.move_to(*self._cursor, straight, exact)
+
+    def leave(self) -> None:
+        """The cursor has left the views: a drop would do nothing now."""
+        self._cursor = self._placement = None
+        if self._shown is not None:
+            self._shown = None
+            self.outline.clear()
+            self.moved.emit("")
 
     def follow_frame(self) -> None:
         """A Frame is about to be painted: take the outline along, and wait for the next one."""
@@ -111,7 +145,8 @@ class NodeDragging(QObject):
         if drag is not None:
             self._clear()
             if placement is not None:
-                self.dropped.emit(drag.edit(placement.node.pose))
+                signal = self.added if isinstance(drag, NewNodeDrag) else self.dropped
+                signal.emit(drag.edit(placement.node.pose))
             self.ended.emit()
 
     def cancel(self) -> None:
@@ -122,7 +157,7 @@ class NodeDragging(QObject):
 
     def _clear(self) -> None:
         self._timer.stop()
-        self._drag = self._placement = self._shown = None
+        self._drag = self._cursor = self._placement = self._shown = None
         self.outline.clear()
         self._overlays.show_dragging(False)
         self.moved.emit("")

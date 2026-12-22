@@ -11,12 +11,14 @@ from wave_dojo.app import (
     BuilderItem,
     Document,
     Grip,
+    NewNodeDrag,
     NodeDrag,
     NodeGroup,
     NodePath,
     add_node,
     builder_node,
     cells_per_vacuum_wavelength,
+    middle_of_view,
     new_project,
     node_at,
     node_at_point,
@@ -370,3 +372,36 @@ def test_arrow_moves_there_and_back_leave_no_edit():
         document.apply(shift_node(document.project, ELEMENT, steps, 0), merge_key="arrows")
         assert (document.undo_label is None) == (document.project.scene == before.scene)
     assert document.project.scene == before.scene
+
+
+# ============================================
+# NEW NODES
+# ============================================
+
+
+@pytest.mark.parametrize("kind", BuilderItem)
+def test_a_new_node_goes_to_the_resting_point_with_its_defaults(kind):
+    project = project_with(item(BuilderItem.BICONVEX_LENS, 30e-6, 10e-6))
+    scene, pixel_size = project.scene, 5e-8
+    drag = NewNodeDrag(project, kind)
+    for x, y in ((40.04e-6, 9.97e-6), (40e-6, scene.height / 2 + 5 * pixel_size), (-3e-6, 50e-6)):
+        for exact in (False, True):
+            placement = drag.placed_at(x, y, pixel_size, exact=exact)
+            place = resting_point(scene, x, y, pixel_size, exact)
+            assert placement.node == builder_node(kind, scene, *place)
+            assert placement.on_centre_line == (place[1] == scene.height / 2)
+            edit = drag.edit(placement.node.pose)
+            assert edit.selection == drag.path
+            assert node_at(edit.project, drag.path) == placement.node
+            assert edit.project.scene.cell_size == scene.cell_size
+
+
+def test_the_middle_of_a_view():
+    scene = new_project(1800).scene  # 99 × 33 µm
+    for view, expected in (
+        ((-2e-6, -2e-6, 101e-6, 35e-6), (49.5e-6, 16.5e-6)),
+        ((10e-6, 4e-6, 30e-6, 8e-6), (20e-6, 6e-6)),
+        ((90e-6, 4e-6, 130e-6, 8e-6), (94.5e-6, 6e-6)),  # mostly beside the Scene
+        ((200e-6, 4e-6, 220e-6, 8e-6), (210e-6, 6e-6)),  # nothing of it in view
+    ):
+        assert middle_of_view(scene, view) == pytest.approx(expected, rel=1e-12)

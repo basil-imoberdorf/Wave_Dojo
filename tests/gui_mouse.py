@@ -1,5 +1,5 @@
 """A Scene to click in, and a simulated mouse for the views of the editor window (test_gui_overlays,
-test_gui_node_dragging). Every event stays inside Qt: the real cursor never moves.
+test_gui_node_dragging, test_gui_builder). Every event stays inside Qt: the real cursor never moves.
 """
 
 import numpy as np
@@ -82,6 +82,49 @@ def drag(view, start, *points, modifiers=NO_KEY):
         move(view, point, modifiers)
     release(view, (points or (start,))[-1], modifiers)
     settle()
+
+
+def show_views_on_screen(window):
+    """Bring the views onto Qt's offscreen screen, which is only 800 × 800 px. A Builder item asks
+    Qt what is under the cursor, and beyond the screen there is nothing."""
+    window.resize(1500, 780)
+    window.move(-window.tree_panel.width(), 0)
+    settle()
+
+
+def send_to_item(window, item, kind, view, point, button, buttons, modifiers=NO_KEY):
+    """One mouse event of a Builder item, which hears of the mouse wherever it is. The point is a
+    pixel of a view, or of the item if the view is None."""
+    widget = window.builder.buttons[item]
+    on_screen = (widget if view is None else view.plot_widget.viewport()).mapToGlobal(point)
+    event = QMouseEvent(
+        kind, widget.mapFromGlobal(on_screen), on_screen, button, buttons, modifiers
+    )
+    QApplication.sendEvent(widget, event)
+
+
+def carry_item(window, item, view, *points, modifiers=NO_KEY):
+    """Take a Builder item to a view and over some pixels of it, without letting go."""
+    start = QPointF(20, 20)  # [px] on the item
+    send_to_item(window, item, QEvent.Type.MouseButtonPress, None, start, LEFT, LEFT, modifiers)
+    away = start + QPointF(-10, 0)
+    send_to_item(window, item, QEvent.Type.MouseMove, None, away, NO_BUTTON, LEFT, modifiers)
+    for point in points:
+        send_to_item(window, item, QEvent.Type.MouseMove, view, point, NO_BUTTON, LEFT, modifiers)
+
+
+def drop_item(window, item, view, point, modifiers=NO_KEY):
+    """Release a Builder item at a pixel of a view."""
+    kind = QEvent.Type.MouseButtonRelease
+    send_to_item(window, item, kind, view, point, LEFT, NO_BUTTON, modifiers)
+    settle()
+
+
+def add_item(window, item, view, x, y, modifiers=NO_KEY):
+    """Drag a Builder item to a point [m] of the Scene in a view."""
+    point = position(view, x, y)
+    carry_item(window, item, view, point + QPointF(9, 9), point, modifiers=modifiers)
+    drop_item(window, item, view, point, modifiers)
 
 
 def click(view, x, y):

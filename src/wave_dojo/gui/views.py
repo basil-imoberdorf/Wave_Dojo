@@ -26,17 +26,21 @@ from dataclasses import replace
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QRectF, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QGraphicsRectItem, QSplitter, QVBoxLayout, QWidget
 
 from wave_dojo.app import (
+    BuilderItem,
+    Edit,
     Frame,
     FrameRequest,
+    NewNodeDrag,
     NodePath,
     PrecomputeRun,
     ViewRequest,
     colormap_of,
+    middle_of_view,
     scale_unit,
     value_range_of,
 )
@@ -347,8 +351,8 @@ class LinkedViews(QSplitter):
     **What is shown** follows from the Project given to ``show_project``: call it after every
     change of the Scene or the Display settings. ``show_selection`` marks the selected node.
 
-    **Dragging.** ``dragging`` reports what the user does with the selected node. Its outline moves
-    in both views.
+    **Dragging.** ``dragging`` reports what the user does with the selected node, or with a new one
+    from the Builder (``begin_adding``, ``carry_to``). Its outline moves in both views.
     """
 
     clicked = Signal(float, float, float)  # x and y [m] in the Scene, and the zoom [m per pixel]
@@ -487,6 +491,42 @@ class LinkedViews(QSplitter):
             view.clear()
             view.show_display(self._project.display)
         self._grey_out()
+
+    def show_hint(self, hint: tuple[str, str] | None) -> None:
+        """Show a title and a text in both views, or nothing."""
+        for view in self.views:
+            view.plot_widget.show_hint(hint)
+
+    # --------------------------------------------
+    # New nodes from the Builder
+    # --------------------------------------------
+
+    def begin_adding(self, item: BuilderItem) -> None:
+        """A Builder item sets off. ``dragging`` knows about it from here on, to drop or cancel."""
+        self.visible_views[0].setFocus()  # it handles Esc and Alt, and keeps other keys away
+        self.dragging.begin_new(item)
+
+    def carry_to(self, global_position: QPointF, exact: bool) -> bool:
+        """The Builder item is at a position on the screen [px], with Alt down or not (``exact``).
+        Returns whether it would be added there."""
+        for view in self.visible_views:
+            plot = view.plot_widget
+            point = plot.point_below(global_position)  # [m]
+            if point is not None:
+                self.dragging.move_to(*point, plot.pixel_size(), straight=False, exact=exact)
+                return self.dragging.active
+        self.dragging.leave()
+        return False
+
+    def edit_to_add(self, item: BuilderItem) -> Edit:
+        """The Edit that adds a Builder item in the middle of the views, which all show the same
+        centre."""
+        view = self.visible_views[0]
+        (x_min, x_max), (y_min, y_max) = view.view_box.viewRange()  # [µm]
+        shown = tuple(value * MICROMETRE for value in (x_min, y_min, x_max, y_max))  # [m]
+        drag = NewNodeDrag(self._project, item)
+        point = middle_of_view(self._project.scene, shown)  # [m]
+        return drag.edit(drag.placed_at(*point, view.plot_widget.pixel_size()).node.pose)
 
     # --------------------------------------------
     # Zoom

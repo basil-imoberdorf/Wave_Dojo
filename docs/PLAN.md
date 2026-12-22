@@ -85,7 +85,7 @@ The packages build on each other: do them in order, one at a time.
 | WP2.5b A wavelength per Source | done | WP2.5a |
 | WP2.6 Scene overlays and selection | done | WP2.5b |
 | WP2.7 Mouse editing | done | WP2.6 |
-| WP2.8 Builder | open | WP2.7 |
+| WP2.8 Builder | done | WP2.7 |
 | WP2.9 Acceptance and polish | open | all |
 
 **For every M2 package**
@@ -413,7 +413,7 @@ The packages build on each other: do them in order, one at a time.
     - **Not run:** all other files, and everything marked `performance`.
 
 ### WP2.8: Builder
-- [ ] **Status**
+- [x] **Status**
 - **Depends on:** WP2.7
 - **Deliverables:** the right section of SPEC §6: the groups Optical Elements and Sources with a small icon per item, dragged onto either view, with the outline at real size under the cursor, the same rounding and centre line as in WP2.7, and the new node selected. A double-click adds the item at the centre of the view. The hint in an empty Scene. Optical Axis and Probes follow in M3 and are not shown yet.
 - **Acceptance:**
@@ -421,6 +421,23 @@ The packages build on each other: do them in order, one at a time.
   - A drop outside the views adds nothing. Undo after a drop removes the node.
   - The first Source dropped into an empty Scene starts the Precompute, and playback begins.
   - Dropping an item doesn't change the zoom.
+- **Notes:**
+  - **Built.** Without Qt, in `app/node_dragging.py`: `NewNodeDrag` (a Builder item on its way, with the methods of `NodeDrag`) and `middle_of_view`. In the GUI: `gui/builder.py` (the panel, its texts, `scene_hint`), `gui/builder_icons.py` (the pictures), and small additions to `NodeDragging` (`begin_new`, `leave`, `added`), `ScenePlot` (`point_below`, `show_hint`) and `LinkedViews` (`begin_adding`, `carry_to`, `edit_to_add`). The defaults come from `builder_node` alone. What was decided about behaviour is in SPEC §6, *Right section*.
+  - **Deviation: ordinary mouse events, not Qt's drag and drop** (`QDrag`), which the WP2.7 notes expected. Qt sends all mouse events to the item that was pressed until the release, also from outside the window. So there is no nested event loop during which playback, the worker's signals and the held Precompute would have to keep working, and Esc, Alt, focus loss and the Frames' rhythm are handled by the code of WP2.7. `QDrag` would only add drops into other programs.
+  - **The view gets the keyboard** when an item sets off, so `ScenePlot` handles the keys of both kinds of drag.
+  - **A new node is told apart** by `NodeDragging.added`, instead of `dropped`. The window then also shows hidden overlays.
+  - **Tried with the real worker** in a real window (1900 × 1000, one run, simulated events): Line Source dropped at x = 8 µm into a new Project, plano-convex Lens at x = 25 µm, focus clearly visible in both views. The first Frame came 3.1 s after the first drop, playing from step 0. While the Lens was held over the playing Scene: 62.8 Frames/s, longest gap of a 5 ms timer 9 ms.
+  - **Width:** measured in a real window, the longest name needs 120 px and an item has 133 px at the default 280. All items need a height of 682 px.
+  - **Dimensional check:** screen [px] → plot [µm] · 10⁻⁶ [m/µm] = [m], then the arithmetic of WP2.7. Middle of a view: view range [µm] · 10⁻⁶ = [m]. The pictures have their own units and touch nothing in the model.
+  - **No ADR:** both kinds of drag share `NodeDragging`, so changing to `QDrag` later would only touch `gui/builder.py`.
+  - **For WP2.9:**
+    - `tests/gui_mouse.py` has `add_item(window, item, view, x, y)` to drag an item to a point [m], and `carry_item` and `drop_item` for its two halves. **The point must be on the screen:** the item asks Qt which widget is under the cursor, and Qt's offscreen screen has only 800 × 800 px. Call `show_views_on_screen(window)` first, or give the offscreen platform a larger screen (`run_on_screen` in `test_gui_editor_window.py`).
+    - A drop may be a rounding step beside the point asked for, and within 6 px of the centre line it goes onto the line. For exact values, type them afterwards.
+    - By hand, look at: the mouse cursor during a drag (a copy sign over a view, a barred circle elsewhere) and Alt+Tab in the middle of one. Both were only simulated.
+    - Two double-clicks put two items on top of each other, a Source even inside a Lens. The new one is selected, so it can be dragged away. Watch whether the user stumbles over it.
+  - **For M3:** the Builder shows whatever is in `BUILDER_GROUPS`. A new item (Optical Axis, Probe) needs its defaults in `app/defaults.py`, a picture in `builder_icons.py` and a text in `DESCRIPTIONS`. `add_node` and the outline already know both types.
+  - **Tests:** new `test_gui_builder.py` (9 s), and two tests in `test_app_node_dragging.py`. Run and passed, without `performance`: these, and `test_gui_node_dragging`, `_overlays`, `_editor_window`, `_properties`, `_precompute`, `_view_header`, `_viewer`, `_transport`, `test_model_imports`. `gui_scenarios.py --application --offscreen` opened and played all five examples, without a Traceback.
+    - **Not run:** all other files, and everything marked `performance`.
 
 ### WP2.9: Acceptance and polish
 - [ ] **Status**

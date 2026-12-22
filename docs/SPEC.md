@@ -332,7 +332,18 @@ Dark theme throughout: the window background, panels, menus, dialogs and control
 2. **Sources:** Point Source, Line Source, Gaussian Beam.
 3. **Probes.**
 
-An item's outline follows the cursor at its real size. Dropping adds and selects it. The defaults follow the Scene height H and are rounded to the tidy step (see *Editing*):
+An item's outline follows the cursor at its real size. Dropping adds and selects it.
+
+- **Each item** has its name, a picture and a tooltip in plain words. The pictures of Lenses and Curved Mirrors show what they do to parallel light from the left, and are far more curved than the real ones. The panel scrolls when it is too short.
+- **A drop** follows the rules for moving a node (see *Mouse and keyboard* and *Editing*): tidy step, centre line with its guide, Alt. The cursor holds the item at its Pose's position. Shift has no meaning here.
+- **Only over a view:** the outline shows, in both views, while the cursor is over the plot of one, also over the empty space around the Scene. Anywhere else, or where another window covers the view, there is no outline and a drop adds nothing.
+- **What ends a drag** is the same as for a node that is moved. Esc, losing the keyboard and a change of the Scene add nothing, and the selection stays.
+- **A double-click** adds the item in the middle of what the views show, by the same rules. If that is beside the Scene, it goes to the middle of the part of the Scene in view. A single click only says in the status bar what to do.
+- **A new node must be seen:** adding one shows the overlays again if they were hidden. The zoom stays. The views have the keyboard afterwards, so the arrow keys move the new node.
+- **Typed values** are applied when the mouse is pressed on an item. An invalid Draft stays during the drag, and is dropped only when the new node is added and selected.
+- **The hint** (§4.1): without a Source, both views say in words what to drag where, whether the waves then start by themselves or need the Precompute button, and how to open the Builder if it is closed.
+
+The defaults follow the Scene height H and are rounded to the tidy step (see *Editing*):
 
 | Item | Default |
 |---|---|

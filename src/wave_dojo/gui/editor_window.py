@@ -7,6 +7,7 @@
 - ``ProjectTree`` and ``PropertiesPanel``: the nodes, and what the selected one is made of,
 - ``LinkedViews``: the Field view and Intensity view, showing the Project with its overlays, each
   below a ``ViewHeader`` with its display controls,
+- ``Builder``: the items that are dragged into the Scene,
 - ``PrecomputeController`` (``wave_dojo.app``): when to Precompute, and which run is current,
   with its ``PrecomputeBar`` in the status bar,
 - ``Player``: playback and the Frame loop,
@@ -30,8 +31,8 @@ into a view selects the topmost node there, or nothing (``node_at_point``), and 
 field keeps the keys of those actions for itself (``text_fields.py``). What is typed and not applied
 yet is applied before an action or a file command. Undo with a Draft open discards the Draft first.
 
-**Dragging a node** (``LinkedViews.dragging``) changes the document only on release. In between, the
-``PrecomputeController`` starts nothing.
+**Dragging a node** (``LinkedViews.dragging``), also a new one from the Builder, changes the
+document only on release. In between, the ``PrecomputeController`` starts nothing.
 """
 
 from collections.abc import Callable
@@ -52,6 +53,7 @@ from PySide6.QtWidgets import (
 
 from wave_dojo.app import (
     SIMULATION_PATH,
+    BuilderItem,
     Change,
     DerivedValues,
     Document,
@@ -84,6 +86,7 @@ from wave_dojo.app import (
     with_linked_views,
     with_scale_mode,
 )
+from wave_dojo.gui.builder import Builder, scene_hint
 from wave_dojo.gui.dialogs import Dialogs
 from wave_dojo.gui.event_loop import QtEventLoop
 from wave_dojo.gui.file_menu import FileMenu
@@ -166,6 +169,7 @@ class EditorWindow(QMainWindow):
         self._show_simulation()
         self._show_display()
         self._show_nodes()
+        self._show_hint()
         self.views.show_selection(self.document.selection)
 
     @property
@@ -222,8 +226,8 @@ class EditorWindow(QMainWindow):
         self.properties = PropertiesPanel(self.document, self._derived_values, self._settings)
         self.tree_panel = self._add_panel("Project tree", self.tree, left)
         self.properties_panel = self._add_panel("Properties", self.properties, left)
-        # WP2.8 replaces the empty widget
-        self.builder_panel = self._add_panel("Builder", QWidget(), right)
+        self.builder = Builder(self.views)
+        self.builder_panel = self._add_panel("Builder", self.builder, right)
         self.panels = (self.tree_panel, self.properties_panel, self.builder_panel)
         self.resizeDocks(
             [self.tree_panel, self.builder_panel],
@@ -335,8 +339,13 @@ class EditorWindow(QMainWindow):
         dragging.began.connect(self.precomputes.hold)
         dragging.moved.connect(self.statusBar().showMessage)
         dragging.dropped.connect(self.document.apply)
+        dragging.added.connect(self._add_node)
         dragging.ended.connect(self.precomputes.release)
         dragging.refused.connect(self._explain_attached)
+        self.builder.pressed.connect(self.finish_typing)
+        self.builder.clicked.connect(self._explain_builder)
+        self.builder.double_clicked.connect(self._add_in_the_middle)
+        self.builder_panel.toggleViewAction().toggled.connect(self._show_hint)
 
     def _connect_header(self, header: ViewHeader) -> None:
         """Let the display controls of one view change the document."""
@@ -432,6 +441,24 @@ class EditorWindow(QMainWindow):
             NOTICE_TIME,
         )
 
+    def _add_node(self, edit: Edit) -> None:
+        """Add a node from the Builder. It must be seen, so hidden overlays come back."""
+        self.document.apply(edit)
+        self.overlays_action.setChecked(True)
+
+    def _add_in_the_middle(self, item: BuilderItem) -> None:
+        """A Builder item was double-clicked."""
+        self.finish_typing()
+        self.statusBar().clearMessage()  # of the first click
+        self._add_node(self.views.edit_to_add(item))
+        self.views.visible_views[0].setFocus()  # as after a drop: the arrow keys move the node
+
+    def _explain_builder(self, item: BuilderItem) -> None:
+        """A Builder item was only clicked."""
+        self.statusBar().showMessage(
+            f"{item}: drag it onto a view, or double-click it to add it in the middle.", NOTICE_TIME
+        )
+
     def _start_renaming(self) -> None:
         self.properties.finish_typing()
         self.tree_panel.show()  # the name is typed there
@@ -465,6 +492,8 @@ class EditorWindow(QMainWindow):
         elif change & (Change.SCENE | Change.SIMULATION):
             self.precomputes.update(self.document.project)
             self._show_status(self._status)  # it also says if the recovery copy failed
+        if change & (Change.OPENED | Change.SCENE | Change.SIMULATION):
+            self._show_hint()
         if change & (Change.OPENED | Change.SCENE | Change.SELECTION):
             self._show_nodes()
             self.views.show_selection(self.document.selection)
@@ -483,6 +512,10 @@ class EditorWindow(QMainWindow):
                 (self.move_down_action, move_node_down),
             ):
                 action.setEnabled(move(project, path).project is not project)
+
+    def _show_hint(self) -> None:
+        """Say in the views what to do while there is no Source."""
+        self.views.show_hint(scene_hint(self.document.project, not self.builder_panel.isHidden()))
 
     def _derived_values(self) -> DerivedValues:
         """What the Properties panel shows below the fields of the selected node."""

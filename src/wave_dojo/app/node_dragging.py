@@ -1,5 +1,6 @@
-"""Moving and rotating a node by hand, without Qt (SPEC §6, *Mouse and keyboard*, *Editing*): what a
-press of the mouse takes hold of, and which Pose follows from the cursor and the modifier keys.
+"""Moving, rotating and adding a node by hand, without Qt (SPEC §6, *Mouse and keyboard*,
+*Editing*): what a press of the mouse takes hold of, and which Pose follows from the cursor and the
+modifier keys.
 
 **Taking hold.** ``grip_at`` says what a drag that begins at a point does with the *selected* node:
 rotate it (on its round handle), move it (anywhere on it, also where another node lies on top), or
@@ -16,7 +17,11 @@ rounded, not the distance: a node that was at an odd position ends at a round on
 - *Rotate:* about the Pose's position, by the angle that the cursor has gone around it, to whole
   degrees, or with ``straight`` to multiples of 15°, also together with ``exact``.
 
-``resting_point`` is the rule for positions alone, also for a node that isn't in the Scene yet.
+``resting_point`` is the rule for positions alone.
+
+**A new node.** A ``NewNodeDrag`` brings a Builder item into the Scene, by the same rule and with
+the same methods. The cursor holds it at its Pose's position. ``middle_of_view`` is where an item
+goes that is added without dragging it.
 
 **The handle** (``rotation_handle``) lies ``HANDLE_GAP`` beyond the outline, so that it never covers
 its node, however small. Of the four local directions, +y comes first, and the next one where that
@@ -34,7 +39,8 @@ from enum import Enum, auto
 import numpy as np
 
 from wave_dojo.app.conversions import round_to_step, tidy_step
-from wave_dojo.app.edits import Edit, ListedNode, NodePath, node_at, place_node
+from wave_dojo.app.defaults import BuilderItem, builder_node
+from wave_dojo.app.edits import Edit, ListedNode, NodePath, add_node, node_at, place_node
 from wave_dojo.app.number_text import field_text
 from wave_dojo.app.overlays import HIT_DISTANCE, Outline, node_outlines, pieces_within
 from wave_dojo.model import (
@@ -199,6 +205,26 @@ def resting_point(
     return round_to_step(x, step), centre if near_centre else round_to_step(y, step)
 
 
+def middle_of_view(scene: Scene, view: View) -> Point:
+    """Where an item goes [m] that is added without dragging it: the middle of what a view shows
+    [m]. If that is beside the Scene, the middle of the part of the Scene in view, if any."""
+    x_min, y_min, x_max, y_max = view
+    x, y = (x_min + x_max) / 2, (y_min + y_max) / 2
+    if 0 <= x <= scene.width and 0 <= y <= scene.height:
+        return x, y
+    left, right = max(x_min, 0.0), min(x_max, scene.width)
+    bottom, top = max(y_min, 0.0), min(y_max, scene.height)
+    if left >= right or bottom >= top:
+        return x, y
+    return (left + right) / 2, (bottom + top) / 2
+
+
+def _position_text(x: float, y: float) -> str:
+    """A position [m] for the user, in µm."""
+    shown_x, shown_y = (field_text(round(value * 1e6, 3)) for value in (x, y))
+    return f"x = {shown_x} µm, y = {shown_y} µm"
+
+
 def _rounded_angle(angle: float, step: float) -> float:
     """An angle [rad] at a multiple of a step [°], or as it is for a step of 0. In (−180°, 180°]."""
     degrees = math.degrees(angle)
@@ -261,12 +287,11 @@ class NodeDrag:
             new_y = pose.y
         elif straight:
             new_x = pose.x
-        shown_x, shown_y = (field_text(round(value * 1e6, 3)) for value in (new_x, new_y))  # [µm]
         return Placement(
             node=replace(self._node, pose=replace(pose, x=new_x, y=new_y)),
             on_centre_line=not exact and new_y == scene.height / 2,
             handle=None,
-            text=f"x = {shown_x} µm, y = {shown_y} µm",
+            text=_position_text(new_x, new_y),
         )
 
     def _rotated(
@@ -291,3 +316,35 @@ class NodeDrag:
         """The Edit that puts the node there."""
         verb = "Rotate" if self.grip is Grip.ROTATE else "Move"
         return place_node(self.project, self.path, pose, verb)
+
+
+class NewNodeDrag:
+    """A Builder item on its way into the Scene. It has the methods of ``NodeDrag``.
+
+    Args:
+        project: to add it to.
+        item: which one.
+    """
+
+    def __init__(self, project: Project, item: BuilderItem) -> None:
+        self.project = project
+        self._node = builder_node(item, project.scene, 0.0, 0.0)
+        self.path = add_node(project, self._node).selection  # what it gets when it is dropped
+
+    def placed_at(
+        self, x: float, y: float, pixel_size: float, straight: bool = False, exact: bool = False
+    ) -> Placement:
+        """Where the node is with the cursor at a point [m]. The arguments are those of
+        ``NodeDrag.placed_at``. ``straight`` has no meaning, as the node comes from nowhere."""
+        scene = self.project.scene
+        x, y = resting_point(scene, x, y, pixel_size, exact)  # [m]
+        return Placement(
+            node=replace(self._node, pose=replace(self._node.pose, x=x, y=y)),
+            on_centre_line=not exact and y == scene.height / 2,
+            handle=None,
+            text=_position_text(x, y),
+        )
+
+    def edit(self, pose: Pose) -> Edit:
+        """The Edit that adds the node there."""
+        return add_node(self.project, replace(self._node, pose=pose))

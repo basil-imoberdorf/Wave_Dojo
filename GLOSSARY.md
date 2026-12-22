@@ -134,7 +134,7 @@ One change to the Scene or the Simulation settings that can be undone as a whole
 _Avoid_: Command, action, transaction
 
 **Builder**:
-The panel whose items are dragged onto a view to add them to the Scene.
+The panel whose items are dragged onto a view, or double-clicked, to add them to the Scene.
 _Avoid_: Palette, toolbox, library
 
 **Preset**:
