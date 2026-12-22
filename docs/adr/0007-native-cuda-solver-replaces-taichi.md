@@ -15,8 +15,8 @@ This replaces the part of [ADR 0004](0004-numba-for-cpu-hot-paths.md) that makes
 ## Consequences
 
 - CUDA C is a second language in the project. The user doesn't write it, so its kernels need thorough comments.
-- The native solver needs an NVIDIA card, from Turing (2018) on as compiled in the prototype. Compiling the kernels needs NVIDIA's `nvidia-cuda-nvrtc-cu12` package. The compiled text file (PTX) can be shipped instead.
-- **The tests need another reference when Taichi goes.** Proposed: a short solver in plain NumPy or Numba, in float64, that takes one step at a time and is easy to read, besides V1–V6 (SPEC §7).
-- Removing Taichi also removes its workarounds, its cache on the disk, its start-up time and the reason for pinning Python 3.13.
+- The native solver needs an NVIDIA card, from Turing (2018) on as compiled in the prototype. Without one the application says so at its start. There is no CPU fallback. **The compiled text file (PTX) is committed**, so the application needs no compiler. Compiling the kernels again needs NVIDIA's `nvidia-cuda-nvrtc-cu12` package, a development dependency, and a test notices when the PTX no longer matches its source.
+- **The tests' reference when Taichi goes** is the float64 NumPy step in `solver/scheme.py` (`reference_step`, one step at a time, with the Sources' `source_increment`), which the tests already compare with Taichi, besides V1–V6 (SPEC §7).
+- Removing Taichi also removes its workarounds, its cache on the disk, its start-up time and one reason for pinning Python 3.13. The pin stays for now, because Numba's narrow range of versions is the other one.
 - While both exist, each has a CUDA context of its own, and they would compete for GPU memory in the same process.
-- **Checkpoints stay in GPU memory.** The user leaves the program 4 to 6 GB of the 8 GB (only a browser runs beside it). To be settled in M3: the exact budget, what happens beyond it, and the calibration.
+- **Checkpoints stay in GPU memory, and only there.** Solver and Checkpoints take at most 5 GB (5·10⁹ byte), and 1 GB always stays free. Beyond that there are fewer Checkpoints, none in host RAM: at 4096² the 5 GB hold about 19, and the longest recompute in the examples is then 0.2 to 0.28 s (calculated at 46 G cell-updates/s). A second place for Checkpoints would only help much longer runs at that size. The Checkpoint budget, which meant host RAM, is therefore no longer a setting. Decided with the user on 2026-12-22, with the work packages in `docs/PLAN.md`.

@@ -117,18 +117,133 @@ The package in brackets has the details in `docs/plan/M2.md`.
 
 ---
 
-## M3: Faster waves and optical design convenience (outline)
+## M3: Faster waves and optical design convenience
 
-**First, speed** ([ADR 0007](adr/0007-native-cuda-solver-replaces-taichi.md)). The study with prototypes is on the branch `study/performance`, in `studies/performance/`. Start with its `README.md`. Goal: from an edit to the new waves in about 0.1 to 0.15 s at 1024² and 0.13 to 0.6 s at 2048², instead of 0.85 and 1.9 s.
-- The native CUDA solver behind the Solver interface, with the grid shape at run time. While both exist, it must agree with `TaichiSolver` within rounding.
-- Checkpoints in GPU memory (58 MB each at 2048², 234 MB at 4096²). **The user leaves the program 4 to 6 GB in all** and has only a browser beside it. Proposed: at most 5 GB, and always 1 GB left free. To decide: fewer Checkpoints or host RAM beyond that.
-- **Taichi goes** once the new solver is faster and at least as good everywhere on this machine (decided with the user). Tag the last commit with it. Before that, the tests need another reference: a short, readable float64 solver in NumPy or Numba.
-- Calibration and estimates for the new solver, and with them the 10 s limit of the automatic Precompute.
-- **The waves follow an edit at once** (decided with the user): `EDIT_DELAY` from 0.5 to about 0.05 s. A drag computes only after the release, never on the way, as today. A lag after a drag would be fine too, but isn't needed with the fast solver. That an undo then computes again (0.1 to 0.6 s) is accepted.
-- Previews while the Precompute runs. The prototype still fails 9 of 177 GUI tests.
-- To update with it: SPEC §3, §4 and §8, and the *Speed* rule in `CLAUDE.md`.
+**First part: the waves follow an edit at once.** Goal: from an edit to the new waves in about 0.1 to 0.15 s at 1024² and 0.13 to 0.6 s at 2048², instead of 0.85 and 1.9 s. A native CUDA solver replaces Taichi ([ADR 0007](adr/0007-native-cuda-solver-replaces-taichi.md)). Planned with the user on 2026-12-22. The second part, optical design, is an outline and gets planned when this one is done.
 
-**Then, optical design**
+**Decided with the user**
+- **Checkpoints stay in GPU memory, and only there.** Solver and Checkpoints take at most 5 GB (5·10⁹ byte), and 1 GB always stays free. If that isn't enough there are fewer Checkpoints, never some in host RAM.
+- **Saving Checkpoints costs at most 5% of a Precompute** (10% until now). At 2048² that means about 10 Checkpoints (0.6 GB) and a recompute of at most about 50 ms.
+- **The Checkpoint budget is no longer a setting.** It goes from the Properties panel and the Project file. Old files still open: the key is read and ignored. `format_version` stays 1.
+- **At most 4,096 different material values** (pairs of 1/n² and σ) in a Scene, enough for roughly 250 different glasses. More is a clear error. The prototype's second, slower kernel for that case is dropped.
+- **The compiled kernels (PTX) are committed.** The application needs no compiler. NVIDIA's `nvidia-cuda-nvrtc-cu12` is a development dependency.
+- **Previews go straight to the moment on screen.** Only if that takes longer than 0.3 s do the views show the waves on their way.
+- **Old waves stay in colour for up to 0.2 s after an edit**, then they are greyed out as today.
+- **Taichi goes only when all of this holds** (WP3.6): the full test suite passes; Precompute, seek and Frames are faster on all examples at 1024² and 2048² and on the Lens at 4096²; the fields agree within 5·10⁻⁵ of the largest |u|; the user has tried the application by hand and says go. Until then both solvers exist side by side in tests and benchmarks, but the application has no switch between them.
+- **As before:** the 10 s limit of the automatic Precompute, one worker thread for all GPU calls, Python 3.13. Without a suitable NVIDIA card (Turing or newer) the application says so at its start. There is no CPU fallback.
+
+**For every package of this part**
+- The prototypes and measurements are on the branch `study/performance`, in `studies/performance/`. Read them without checking the branch out: `git show study/performance:studies/performance/README.md`. They are material to port, not code to merge: they are dense, hardly commented, and their scripts point to folders that are gone.
+- The user doesn't write CUDA C. Every kernel gets comments that explain what it does and why, for a reader who knows the physics but not the GPU.
+- Each package updates the SPEC sections it changes. Until then the SPEC describes the Taichi solver.
+- Timings count only on an idle GPU, one at a time.
+
+### WP3.1: Tests that fit any solver
+- [ ] **Status**: open
+- **Depends on:** M2
+- **Why:** ADR 0007 asks for a float64 reference before Taichi goes. **It exists already:** `scheme.reference_step` with `sources.source_increment`, and `rendering.render_reference`, all compared with Taichi in the tests. What is missing are tests that don't depend on `TaichiSolver`, and a comparison over a longer run of a whole Scene.
+- **Deliverables:**
+  1. One fixture in `tests/conftest.py` that supplies the solver class. Every solver test builds its solver through it, so that a second solver is added in one place and all tests run on both.
+  2. No private attributes of `TaichiSolver` in shared tests. Today: `_active_box`, `_intensity`, `_reads_damping`, `_render`, and `_allocate` in `tests/gui_scenarios.py`. Either the test asks the same question through the interface, or it moves to a file for Taichi only.
+  3. **A whole Scene against the reference** over 500 steps, on a small grid: glass, a reflective layer one cell thick, an absorbing Material, the Sponge Layer, a periodic axis, and Sources of every shape and time signal, one-sided ones too. `ReferenceRun` in `tests/test_source_wavelengths.py` is the start of it.
+  4. Grid shapes that are hard for a solver working in tiles: smaller than a tile (64 × 96 cells) along one or both axes, and not a multiple of its inner part (40 × 72).
+- **Acceptance:**
+  - All tests pass on `TaichiSolver`, and no check was lost on the way (list what moved in the notes).
+  - Field and Intensity stay within 5·10⁻⁵ of their largest value over the 500 steps.
+  - The new tests fail for deliberate errors in a wrapped solver: a Source one step late, the Intensity updated on odd steps, a neglected Sponge Layer, and the ±2 neighbour read across a thin reflective layer (SPEC §3.3).
+
+### WP3.2: The CUDA solver
+- [ ] **Status**: open
+- **Depends on:** WP3.1
+- **Prototype:** `cuda_solver.py`, `wave_kernels.cu`, `cuda_api.py`
+- **Deliverables**, all in `solver/`:
+  1. **The driver binding** with `ctypes`: only the calls that are needed. Errors name the call that failed. No NVIDIA driver or a card older than Turing gives a message that says so.
+  2. **The kernels** in CUDA C: step (temporal blocking, 6 steps per launch), render, sample_line. A script compiles them to the committed PTX file and writes the hash of its inputs into it: the source, the compiler options, and the constants from `scheme.py`. A test compares the hash, without needing the compiler.
+  3. **`CudaSolver`** behind the Solver interface, with the grid shape at run time and the material as one 2-byte code per cell with a table of exact values. More than 4,096 values raise an error that the interface can show. The Numba encoder gets a NumPy reference in the tests (CLAUDE.md).
+  4. `benchmarks/bench_solver.py` measures either solver.
+- **Watch out:**
+  - **The structure of the step kernel is what makes it fast:** each thread keeps its cells in registers, and shared memory only carries u^n (43–46 instead of 24–32 G/s). Give it names and comments, but measure after every structural change.
+  - Taichi and the new solver each have a CUDA context. In the test process every call must run in its own one. That they take turns in one process has not been tried yet.
+  - Multiply-adds are written out as `fmaf` and the compiler may not form its own (`-fmad=false`). That is how the bits stay independent of the number of steps per launch.
+  - Taichi flushes denormals to zero, CUDA C doesn't by default. The active region needs exact zeros outside its box.
+- **Acceptance:**
+  - All solver tests pass on both solvers, V1–V6 included.
+  - The bits don't depend on how steps are grouped: 1 per launch, 6 per launch, and runs split at random steps, with Sources, from odd and even steps.
+  - After the complete runs of all five examples, the field is within 5·10⁻⁵ of the largest |u| of `TaichiSolver`'s, and the Intensity within 5·10⁻⁵ of its largest value (prototype: 1.7·10⁻⁵ and 0.4·10⁻⁵).
+  - At least 40 G cell-updates/s at 1024² and 2048² with the whole grid active (prototype: 43 and 46). Report 4096².
+  - Nothing compiles when the grid shape changes. Loading a Medium takes under 20 ms at 2048² (prototype: 9).
+  - Dimensional check of every value passed to a kernel, noted in the handoff.
+
+### WP3.3: Checkpoints in GPU memory, and the application on the new solver
+- [ ] **Status**: open
+- **Depends on:** WP3.2
+- **Prototype:** `gpu_checkpoints.patch` (no memory limit yet)
+- **Deliverables:**
+  1. **A Checkpoint on the GPU:** the Solver interface gets a call that saves the state in the form its `set_state` takes back fastest. `SolverState` stays for the tests and for reading.
+  2. **The memory rule** (above). Counted as available: what NVML reports as free, plus what this program's solver and Checkpoints hold now. A Scene whose solver alone would leave less than 1 GB free is refused, as today when memory is short.
+  3. **The spacing rule** (above): `CHECKPOINT_SAVE_SHARE` from 0.1 to 0.05. The cap of 0.25 s of stepping stays. Round the interval up to whole launches.
+  4. **Remove the setting** `checkpoint_budget`: model, Project file, Properties panel, `simulation_inputs`, SPEC §4.1 and §5, the examples.
+  5. **The application uses `CudaSolver`** and no longer starts Taichi. What only Taichi needed there goes: the warm-up of the copy and render kernels, the pauses for the GIL. Raise `CALIBRATION_VERSION`, or the cached Taichi speeds stay in use.
+- **Watch out:**
+  - **Windows may not report that the GPU is full.** Since driver 536.40, according to several forum reports, an allocation can succeed and end up in host RAM, which is far slower. So check the limit before allocating, and don't rely on an error. Try it once: fill the GPU with another process and see what happens.
+  - Free memory changes at any time. Take the budget once per Precompute, on the worker thread, after the old Checkpoints are freed. The plan that is followed and the one that is reported must be the same.
+  - Free Checkpoints explicitly and on the worker thread, not whenever Python deletes the object.
+- **Acceptance:**
+  - The full test suite passes with the application on the new solver.
+  - Lens at 4096²: solver and Checkpoints take at most 5 GB and at least 1 GB stays free, by NVML. With 4 GB taken by another process the same run has fewer Checkpoints, the same waves and no lower stepping speed.
+  - After 20 changes of grid shape and 20 cancelled Precomputes, the memory in use is what it was after the first.
+  - Longest seek under 0.1 s at 1024² and 2048², and under 0.35 s for the examples at 4096² (calculated: 0.28 s of stepping).
+  - Whole Precompute of the Lens under 0.1 s at 1024² and under 0.55 s at 2048² (prototype: 0.077 and 0.496 s, with 4 Checkpoints).
+  - A Project file with `checkpoint_budget` opens, and saving it drops the key.
+
+### WP3.4: Calibration and estimates
+- [ ] **Status**: open
+- **Depends on:** WP3.3
+- **Deliverables:**
+  1. **GPU memory:** the bytes the solver really allocates (5 float32 fields, 2 bytes of material code, the Source lists) and what its CUDA context takes. Taichi's blocks and start memory go.
+  2. **Time:** a launch advances up to 6 steps and works on whole tiles, so the cost follows the tiles that the active region touches, and a launch of 2 steps costs about as much as one of 6. An absorbing Material no longer makes a difference (48–49 against 46 G/s), so its separate rate can probably go.
+  3. **Shorter calibration.** It takes 7 s today, most of it for Taichi. Aim for under 2 s.
+  4. Checkpoint memory is GPU memory in the Properties panel, the status bar and the warnings. The advice to raise the Checkpoint budget goes. SPEC §4.2.
+- **Acceptance:**
+  - Estimated and measured Precompute time differ by at most 10%, for all examples at 1024² and 2048² and for the Lens at 4096², on an idle GPU.
+  - Estimated GPU memory, Checkpoints included, is within 5% of what NVML shows.
+  - Around the 10 s limit, a Scene just below starts by itself and one just above waits for the button.
+
+### WP3.5: The waves follow at once
+- [ ] **Status**: open
+- **Depends on:** WP3.3 (WP3.4 for the 10 s limit)
+- **Prototype:** `app_progressive_display.patch`, measured with `timeline_native.py`
+- **Deliverables:**
+  1. **`EDIT_DELAY`** from 0.5 to 0.05 s. A drag still computes only after the release. An undo now computes again (accepted by the user).
+  2. **Previews:** as soon as the Precompute reaches the moment on screen, the views show it. If that takes longer than 0.3 s, they show the waves on their way from then on, about every 33 ms. Then the Precompute runs to its end, and playback goes on from the same moment if it was playing.
+  3. **Greying out** begins 0.2 s after the edit if no new waves are there yet. Where none are coming (manual mode, above 10 s, not enough memory), it begins at once. Playback pauses from the moment of the edit, as today.
+  4. SPEC §4.1, the tooltip that names half a second, and "Preview" in `GLOSSARY.md`.
+- **Watch out:**
+  - 9 of 177 GUI tests failed with the prototype, probably because the test doubles lack its new argument. That was never confirmed.
+  - A Preview of a cancelled Precompute may arrive after the next edit. It must never be shown.
+  - The prototype draws the views as they were when the Precompute started. A zoom in the meantime needs a new request.
+- **Acceptance:**
+  - From an edit to the new waves at the moment on screen, playhead at 5% / 90%: under 0.12 / 0.2 s at 1024² and under 0.17 / 0.65 s at 2048² (prototype: 0.09 / 0.15 and 0.13 / 0.57 s).
+  - No grey at all when the new waves arrive within 0.2 s.
+  - Ten edits 100 ms apart leave the waves of the last one, and no Frame of an earlier one after it.
+  - No stall of the window above 50 ms during an automatic Precompute at 2048², also after a change of grid shape. Playback stays at 60 Frames per second.
+  - All GUI tests pass.
+- **Then the user tries the application by hand**, before WP3.6.
+
+### WP3.6: Taichi goes
+- [ ] **Status**: open
+- **Depends on:** WP3.1–WP3.5, and the user's trial by hand
+- **Deliverables:**
+  1. **The gate:** one table with every condition of "Taichi goes only when" above, measured on an idle GPU. The old numbers come from the last commit with the application on Taichi. **Show it to the user and wait for the go.** If a condition fails, stop here.
+  2. **Tag** the last commit that contains Taichi, `last-taichi`. Ask before pushing the tag. Without that, it exists on this computer only.
+  3. **Remove** `taichi_solver.py`, its tests and fixture, the dependency, `benchmarks/bench_stencil.py`, `studies/fourth_order_laplacian.py` and `studies/step_throughput.py`. **Keep `reference/`**, the user's own prototypes, with a line that they need Taichi.
+  4. **Update** SPEC §3.3, §4 and §8 (new throughput target), the Python conventions in `CLAUDE.md`, the notes at the top of ADR 0001 and 0004, the project description in `pyproject.toml`, and "Carried forward from M1" in this file: about half of it is about Taichi.
+- **Acceptance:**
+  - `git grep -i taichi` finds only history: `docs/plan/`, the ADRs, `reference/`, and this file.
+  - In a fresh clone, `uv sync --no-dev` and a start of the application work, without NVIDIA's compiler package.
+  - The full test suite passes, `performance` included. Time from start to window, before and after, in the notes.
+
+### Second part: optical design (outline)
 
 - Shape handles and focal points came with M2 (WP2.10, WP2.11). What is left of them: handles for elements on an Optical Axis, and for a Probe.
 - Optical Axis in the interface: add one from the Builder, attach and detach elements, drag Gaps, move or rotate the whole axis. Reordering by dragging in the Project tree.
