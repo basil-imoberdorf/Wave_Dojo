@@ -34,6 +34,8 @@ when they start.
 - ``derived_values``: the values and warnings below the fields (``derived_values``).
 - ``scene_outlines``, ``node_outlines`` and ``node_at_point``: what is drawn over the waves for each
   node, and which node is at a point (``overlays``).
+- ``grip_at``, ``rotation_handle`` and ``NodeDrag``: moving and rotating a node with the mouse, and
+  ``resting_point``: where a dragged position is rounded to (``node_dragging``).
 - ``tree_entries`` and ``tree_names``: what the Project tree lists (``project_tree``).
 - Absorption length, tidy step and cells per vacuum wavelength (``conversions``).
 """
@@ -103,8 +105,10 @@ from wave_dojo.app.edits import (
     move_node_down,
     move_node_up,
     node_at,
+    place_node,
     rename_node,
     replace_node,
+    shift_node,
     type_name,
 )
 from wave_dojo.app.estimates import (
@@ -122,6 +126,15 @@ from wave_dojo.app.estimates import (
     total_steps,
 )
 from wave_dojo.app.gpu_memory import NotEnoughGpuMemoryError, free_gpu_memory
+from wave_dojo.app.node_dragging import (
+    HANDLE_RADIUS,
+    Grip,
+    NodeDrag,
+    Placement,
+    grip_at,
+    resting_point,
+    rotation_handle,
+)
 from wave_dojo.app.overlays import (
     Line,
     Outline,
@@ -176,6 +189,7 @@ __all__ = [
     "COLORMAP_NAMES",
     "DISPLAY_PATH",
     "EDIT_DELAY",
+    "HANDLE_RADIUS",
     "MINIMUM_CELLS_PER_WAVELENGTH",
     "SCENE_PATH",
     "SEEK_TIME_LIMIT",
@@ -194,15 +208,18 @@ __all__ = [
     "Frame",
     "FramePipeline",
     "FrameRequest",
+    "Grip",
     "Leftover",
     "Line",
     "MachineCalibration",
     "Moment",
+    "NodeDrag",
     "NodeGroup",
     "NodePath",
     "NotEnoughGpuMemoryError",
     "Outline",
     "OverlayStyle",
+    "Placement",
     "PlaybackClock",
     "PrecomputeController",
     "PrecomputeEstimate",
@@ -243,6 +260,7 @@ __all__ = [
     "free_gpu_memory",
     "gain_of",
     "gpu_memory_estimate",
+    "grip_at",
     "load_calibration",
     "maximum_refractive_index",
     "maximum_source_amplitude",
@@ -256,16 +274,20 @@ __all__ = [
     "node_outlines",
     "overlap_texts",
     "pieces_within",
+    "place_node",
     "placed_element_paths",
     "plan_checkpoints",
     "rename_node",
     "render_frame",
     "replace_node",
+    "resting_point",
+    "rotation_handle",
     "round_to_step",
     "save_calibration",
     "scale_mode_of",
     "scale_unit",
     "scene_outlines",
+    "shift_node",
     "simulation_inputs",
     "solver_gpu_memory",
     "steps_per_period",

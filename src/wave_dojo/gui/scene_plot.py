@@ -14,20 +14,59 @@ at the present zoom, also while the Frame below is still an older one, stretched
 **Clicks.** ``clicked`` reports a press and release of the left button without a drag in between.
 The mouse has to move ``DRAG_DISTANCE`` before a press becomes a drag, however long it takes. By
 pyqtgraph's own rule, any movement half a second after the press counts as one.
+
+**Dragging a node (WP2.7).** Whether a drag moves the selected node or pans is decided where it
+begins. A press of the left button on the node or its handle never reaches pyqtgraph: from then on,
+until the button is released, every mouse event belongs to this class (``_Press``), which passes it
+on to ``NodeDragging``. Everything else goes to pyqtgraph as before, whose ``ViewBox`` pans. So the
+two can't get into each other's way, also with several buttons down.
+
+**The keyboard during a drag.** The view takes it with the press. While a node is dragged, only Esc,
+Shift and Alt do something. The view claims all other keys too (Qt asks it before any shortcut, with
+a ``ShortcutOverride`` event), so Undo or Delete can't pull the node away from under the drag.
+Losing the keyboard cancels it.
 """
 
 import math
+from dataclasses import dataclass
 
 import pyqtgraph as pg
 from pyqtgraph.GraphicsScene.mouseEvents import MouseClickEvent
-from PySide6.QtCore import QRect, QRectF, Qt, Signal
-from PySide6.QtGui import QPainter
+from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, Signal
+from PySide6.QtGui import QFocusEvent, QHideEvent, QKeyEvent, QMouseEvent, QPainter
 
+from wave_dojo.app import Grip
+from wave_dojo.gui.node_dragging import NodeDragging
 from wave_dojo.gui.overlays import OverlayImage, SceneOverlays, Viewport
 
 MICROMETRE = 1e-6  # [m]
 BACKGROUND = "#262626"  # around the Scene, distinct from wildfire's black at u = 0
 DRAG_DISTANCE = 5  # [px] the mouse moves this far before a click becomes a drag
+
+_LEFT = Qt.MouseButton.LeftButton
+_SHIFT, _ALT = Qt.KeyboardModifier.ShiftModifier, Qt.KeyboardModifier.AltModifier
+_MODIFIER_KEYS = {Qt.Key.Key_Shift: _SHIFT, Qt.Key.Key_Alt: _ALT}
+_ARROWS = {  # [tidy steps] along x and y
+    Qt.Key.Key_Left: (-1, 0),
+    Qt.Key.Key_Right: (1, 0),
+    Qt.Key.Key_Up: (0, 1),
+    Qt.Key.Key_Down: (0, -1),
+}
+_CURSORS = {
+    Grip.MOVE: Qt.CursorShape.SizeAllCursor,
+    Grip.ROTATE: Qt.CursorShape.PointingHandCursor,
+    Grip.LOCKED: Qt.CursorShape.ForbiddenCursor,
+}
+
+
+@dataclass
+class _Press:
+    """The left button is down on the selected node."""
+
+    grip: Grip
+    position: QPointF  # [px] where it was pressed
+    cursor: QPointF  # [px] where the mouse is now
+    is_drag: bool = False  # it has moved by DRAG_DISTANCE, whatever became of the drag since
 
 
 class ScenePlot(pg.PlotWidget):
@@ -35,15 +74,21 @@ class ScenePlot(pg.PlotWidget):
 
     Args:
         overlays: what to draw over the Frame.
+        dragging: the drag of the selected node, shared with the other view.
     """
 
     clicked = Signal(float, float)  # where, x and y [m] in the Scene
+    left_pressed = Signal()  # before it is decided what the press does
+    arrow_pressed = Signal(int, int)  # an arrow key, as tidy steps along x and y
 
-    def __init__(self, overlays: SceneOverlays) -> None:
+    def __init__(self, overlays: SceneOverlays, dragging: NodeDragging) -> None:
         super().__init__(background=BACKGROUND)
         self.viewport().setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         self.view_box: pg.ViewBox = self.getPlotItem().getViewBox()
         self.overlay_image = OverlayImage(overlays)
+        self._dragging = dragging
+        self._press: _Press | None = None
+        self._moving_areas: list[QRect] = []  # [px] where the dragged outline was drawn last
         self.frame_item = None  # the FrameItem, once there is one
         scene = self.scene()
         scene.setMoveDistance(DRAG_DISTANCE)
@@ -92,7 +137,8 @@ class ScenePlot(pg.PlotWidget):
             if not strip.isEmpty():
                 painter.fillRect(strip, brush)
 
-    def drawForeground(self, painter: QPainter, rect: QRectF) -> None:  # noqa: N802 (Qt override)
+    def _viewport(self) -> tuple[Viewport, QRect]:
+        """What the plot shows now, and the whole pixels of the widget it shows it on."""
         area = self._plot_area()
         shown = area.toAlignedRect()
         (x_min, _), (_, y_max) = self.view_box.viewRange()  # [µm]
@@ -104,14 +150,166 @@ class ScenePlot(pg.PlotWidget):
             size=(shown.width(), shown.height()),
             pixel_ratio=self.devicePixelRatioF(),
         )
+        return viewport, shown
+
+    def drawForeground(self, painter: QPainter, rect: QRectF) -> None:  # noqa: N802 (Qt override)
+        viewport, shown = self._viewport()
         self.overlay_image.paint(painter, viewport, shown.left(), shown.top(), rect)
+        outline = self._dragging.outline
+        self._moving_areas = outline.areas(viewport)
+        if self._moving_areas:
+            painter.save()
+            painter.setClipRect(shown, Qt.ClipOperation.IntersectClip)
+            painter.translate(shown.topLeft())
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            outline.paint(painter, viewport)
+            painter.restore()
+
+    def repaint_moving_outline(self) -> None:
+        """Paint the dragged outline where it is now, and what it covers on the screen."""
+        viewport, shown = self._viewport()
+        for area in (*self._moving_areas, *self._dragging.outline.areas(viewport)):
+            self.viewport().update(area.translated(shown.topLeft()))
 
     # ============================================
     # The mouse
     # ============================================
 
+    def _scene_point(self, position: QPointF) -> tuple[float, float]:
+        """The point of the Scene [m] at a pixel of the widget."""
+        point = self.view_box.mapSceneToView(position)  # [µm]
+        return point.x() * MICROMETRE, point.y() * MICROMETRE
+
     def _on_clicked(self, event: MouseClickEvent) -> None:
         position = event.scenePos()  # [px] where the button was pressed
-        if event.button() == Qt.MouseButton.LeftButton and self._plot_area().contains(position):
-            point = self.view_box.mapSceneToView(position)  # [µm]
-            self.clicked.emit(point.x() * MICROMETRE, point.y() * MICROMETRE)
+        if event.button() == _LEFT and self._plot_area().contains(position):
+            self.clicked.emit(*self._scene_point(position))
+
+    def _grip_at(self, position: QPointF) -> Grip | None:
+        """What a drag from a pixel does with the selected node. None: it pans."""
+        if not self._plot_area().contains(position):
+            return None
+        return self._dragging.grip_at(*self._scene_point(position), self._viewport()[0])
+
+    def _takes_press(self, event: QMouseEvent) -> bool:
+        """Whether a press belongs to the selected node, or to a drag that has begun already."""
+        if self._press is not None and event.button() != _LEFT:
+            return True  # another button during the drag does nothing
+        self._press = None  # a second left press: the release of the first got lost
+        self._dragging.cancel()
+        if event.button() != _LEFT:
+            return False
+        self.left_pressed.emit()
+        if event.buttons() != _LEFT:
+            return False  # the other button is panning
+        grip = self._grip_at(event.position())
+        if grip is None:
+            return False
+        self._press = _Press(grip, event.position(), event.position())
+        self.setFocus(Qt.FocusReason.MouseFocusReason)
+        return True
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802 (Qt override)
+        if self._takes_press(event):
+            event.accept()
+        else:
+            super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:  # noqa: N802 (Qt override)
+        """The second press of two quick ones, for example of a click to select and a drag."""
+        if self._takes_press(event):
+            event.accept()
+        else:
+            super().mouseDoubleClickEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802 (Qt override)
+        press = self._press
+        if press is None:
+            if not event.buttons():
+                self._show_cursor(event.position())
+            super().mouseMoveEvent(event)
+            return
+        event.accept()
+        if not event.buttons() & _LEFT:
+            self._press = None  # the release got lost
+            self._dragging.cancel()
+            return
+        press.cursor = event.position()
+        distance = math.dist(press.cursor.toTuple(), press.position.toTuple())  # [px]
+        if not press.is_drag and distance >= DRAG_DISTANCE:
+            press.is_drag = True
+            self._dragging.begin(press.grip, *self._scene_point(press.position))
+        self._follow_cursor(event.modifiers())
+
+    def _follow_cursor(self, modifiers: Qt.KeyboardModifier) -> None:
+        """Bring the dragged node to the cursor. Does nothing if none is dragged."""
+        if self._press is not None and self._dragging.active:
+            x, y = self._scene_point(self._press.cursor)  # [m]
+            straight, exact = bool(modifiers & _SHIFT), bool(modifiers & _ALT)
+            self._dragging.move_to(x, y, self.pixel_size(), straight, exact)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802 (Qt override)
+        press = self._press
+        if press is None:
+            super().mouseReleaseEvent(event)
+            return
+        event.accept()
+        if event.button() != _LEFT:
+            return
+        press.cursor = event.position()
+        self._follow_cursor(event.modifiers())
+        self._press = None
+        if press.is_drag:
+            self._dragging.drop()
+        elif press.grip is not Grip.ROTATE:  # a click on the handle does nothing
+            self.clicked.emit(*self._scene_point(press.position))
+        self._show_cursor(event.position())
+
+    def _show_cursor(self, position: QPointF) -> None:
+        """Let the cursor say what a drag from here would do."""
+        shape = _CURSORS.get(self._grip_at(position), Qt.CursorShape.ArrowCursor)
+        if self.viewport().cursor().shape() != shape:
+            self.viewport().setCursor(shape)
+
+    # ============================================
+    # The keyboard
+    # ============================================
+
+    def event(self, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.ShortcutOverride:
+            # Alt that is still down after a drag would open the menu bar when it is let go
+            held_alt = event.key() == Qt.Key.Key_Alt and event.isAutoRepeat()
+            if self._dragging.active or held_alt:
+                event.accept()
+                return True
+        return super().event(event)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802 (Qt override)
+        if self._dragging.active:
+            event.accept()
+            if event.key() == Qt.Key.Key_Escape:
+                self._dragging.cancel()
+            elif event.key() in _MODIFIER_KEYS:
+                self._follow_cursor(event.modifiers() | _MODIFIER_KEYS[event.key()])
+            return
+        plain = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+        if event.key() in _ARROWS and not plain:
+            event.accept()
+            self.arrow_pressed.emit(*_ARROWS[event.key()])
+            return
+        super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event: QKeyEvent) -> None:  # noqa: N802 (Qt override)
+        if self._dragging.active and event.key() in _MODIFIER_KEYS:
+            event.accept()
+            self._follow_cursor(event.modifiers() & ~_MODIFIER_KEYS[event.key()])
+            return
+        super().keyReleaseEvent(event)
+
+    def focusOutEvent(self, event: QFocusEvent) -> None:  # noqa: N802 (Qt override)
+        self._dragging.cancel()
+        super().focusOutEvent(event)
+
+    def hideEvent(self, event: QHideEvent) -> None:  # noqa: N802 (Qt override)
+        self._dragging.cancel()
+        super().hideEvent(event)

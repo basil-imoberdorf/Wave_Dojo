@@ -8,7 +8,7 @@ folder.
 Usage:
     python tests/gui_scenarios.py [--project PATH] [--play-seconds SECONDS] [--screenshot PNG]
                                   [--size WIDTH HEIGHT] [--fullscreen] [--scale-mode MODE]
-                                  [--offscreen]
+                                  [--drag INTERVAL] [--offscreen]
     python tests/gui_scenarios.py --application [--offscreen]
     python tests/gui_scenarios.py --edits [--offscreen]
     python tests/gui_scenarios.py --new-machine [--offscreen]
@@ -20,6 +20,8 @@ Arguments:
     --size          window size [px] (two int), default 1800 1000
     --fullscreen    measure in fullscreen instead of a window of that size
     --scale-mode    fixed or auto (str), for both views, default: what the Project file says
+    --drag          drag the first Optical Element while playback is measured, with a mouse move
+                    every so many milliseconds [ms] (int): 8 is a usual mouse, 1 a gaming mouse
     --offscreen     use Qt's offscreen platform: no window appears
     --application   run the application itself instead of measuring (see below)
     --edits         edit during and after Precomputes instead (see below)
@@ -69,6 +71,7 @@ def main() -> None:
     parser.add_argument("--size", type=int, nargs=2, default=(1800, 1000))
     parser.add_argument("--fullscreen", action="store_true")
     parser.add_argument("--scale-mode", choices=("fixed", "auto"), default=None)
+    parser.add_argument("--drag", type=int, default=None)
     parser.add_argument("--offscreen", action="store_true")
     parser.add_argument("--application", action="store_true")
     parser.add_argument("--edits", action="store_true")
@@ -86,6 +89,43 @@ def main() -> None:
         else:
             report = measure(arguments, Path(folder))
     print(json.dumps(report))
+
+
+def start_drag(window, interval: int):
+    """Drag the first Optical Element in a circle about its place, across the Scene's centre line,
+    with a mouse move every interval [ms]. Returns a function that cancels the drag and says how
+    many moves there were."""
+    from gui_mouse import LENS_PATH, move, position, press, release, settle
+    from PySide6.QtCore import QPointF, Qt, QTimer
+
+    view = window.views.field_view
+    window.document.select(LENS_PATH)
+    settle()
+    pose = window.document.project.scene.optical_elements[0].pose
+    start = position(view, pose.x, pose.y)  # [px]
+    press(view, start)
+    count = 0  # [-]
+    timer = QTimer(window)
+    timer.setTimerType(Qt.TimerType.PreciseTimer)
+    timer.setInterval(interval)
+
+    def step() -> None:
+        nonlocal count
+        count += 1
+        angle = 2 * np.pi * time.perf_counter()  # [rad] once around per second
+        move(view, start + QPointF(120 * np.cos(angle), 120 * np.sin(angle)))
+
+    timer.timeout.connect(step)
+    timer.start()
+
+    def stop() -> int:
+        timer.stop()
+        assert window.views.dragging.active
+        window.views.dragging.cancel()
+        release(view, start)
+        return count
+
+    return stop
 
 
 def measure(arguments: argparse.Namespace, user_folder: Path) -> dict:
@@ -162,6 +202,9 @@ def measure(arguments: argparse.Namespace, user_folder: Path) -> dict:
         # ---- Playback ----
         wait_until(lambda: player.frames_shown > 0, 5)
         wait_until(lambda: False, 0.5)  # past the first Frames
+        if arguments.drag is not None:
+            stop_drag = start_drag(window, arguments.drag)
+            wait_until(lambda: window.views.dragging.active, 5)
         frames_before = player.frames_shown
         paints_before = window.views.field_view.frame_item.paint_count
         shown_times: list[float] = []
@@ -193,6 +236,11 @@ def measure(arguments: argparse.Namespace, user_folder: Path) -> dict:
         wait_until(record, arguments.play_seconds + 5)
         play_elapsed = time.perf_counter() - play_start  # [s]
         steps_played = player.clock.step_number - step_before
+        if arguments.screenshot is not None:
+            window.grab().save(str(arguments.screenshot))
+        if arguments.drag is not None:
+            report["drag_move_rate"] = stop_drag() / play_elapsed  # [1/s]
+            report["drag_left_the_project"] = window.document.project.scene is project.scene
         report["colour_bars_match_their_frames"] = colour_bars_match
         report["different_value_ranges"] = len(ranges_shown)
         report["playing"] = player.clock.playing
@@ -208,8 +256,6 @@ def measure(arguments: argparse.Namespace, user_folder: Path) -> dict:
         report["set_speed"] = player.clock.speed
         report["frame_compute_time"] = player.last_frame.compute_time
         report["frame_size"] = [view.output_size for view in player.last_frame.request.views]
-        if arguments.screenshot is not None:
-            window.grab().save(str(arguments.screenshot))
 
         # ---- Scrubbing ----
         player.pause()

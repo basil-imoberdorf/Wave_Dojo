@@ -608,6 +608,8 @@ def random_event(desk, random_source, scenes):
         fail_next: 1,
         change_memory: 1,
         lose_calibration: 1,
+        desk.controller.hold: 1,  # a drag begins
+        desk.controller.release: 2,
     }
     event = random_source.choices(list(events), list(events.values()))[0]
     event()
@@ -669,6 +671,7 @@ def test_after_any_sequence_of_events_only_the_present_scene_counts_as_current()
 
         # left alone, with nothing going wrong any more, it comes to the end that SPEC §4.1 names
         desk.worker.error, desk.worker.free_memory = None, 7 * GIB
+        desk.controller.release()
         desk.finish()
         was_asked = desk.phase in (Phase.CANCELLED, Phase.FAILED, Phase.REFUSED, Phase.READY)
         desk.loop.advance(1.0)
@@ -691,3 +694,76 @@ def test_after_any_sequence_of_events_only_the_present_scene_counts_as_current()
         assert desk.phase is expected, (seed, trail[-12:])
     assert phases_seen == set(Phase) - {Phase.IDLE}  # the sequences do reach every phase
     print(f"{runs_seen} Precomputes in 60 sequences of 150 events")
+
+
+# ============================================
+# DRAGS (WP2.7)
+# ============================================
+
+
+def test_a_drag_holds_the_precompute_that_an_earlier_edit_waits_for(ready):
+    ready.move_source()
+    ready.loop.advance(0.3)
+    ready.controller.hold()
+    ready.loop.advance(5.0)
+    assert len(ready.worker.jobs) == 1 and ready.phase is Phase.SETTLING
+    ready.controller.release()  # the drag was cancelled, and the 0.5 s are long over
+    assert len(ready.worker.jobs) == 2 and ready.phase is Phase.RUNNING
+    assert ready.told == ready.state()
+
+
+def test_the_edit_of_a_drag_starts_one_precompute_half_a_second_later(ready):
+    ready.move_source()
+    ready.controller.hold()
+    ready.loop.advance(3.0)
+    ready.move_source()
+    ready.controller.release()
+    assert len(ready.worker.jobs) == 1 and ready.phase is Phase.SETTLING
+    ready.loop.advance(0.49)
+    assert len(ready.worker.jobs) == 1
+    ready.loop.advance(0.02)
+    assert len(ready.worker.jobs) == 2
+    assert ready.worker.jobs[1].project is ready.document.project
+
+
+def test_a_drag_that_is_shorter_than_the_delay_changes_nothing(ready):
+    ready.move_source()
+    ready.controller.hold()
+    ready.loop.advance(0.2)
+    ready.controller.release()
+    ready.controller.release()
+    ready.loop.advance(0.2)
+    assert len(ready.worker.jobs) == 1
+    ready.loop.advance(0.11)
+    assert len(ready.worker.jobs) == 2
+
+
+def test_an_undo_back_to_the_kept_checkpoints_during_a_drag_starts_nothing_at_its_end(ready):
+    ready.move_source()
+    ready.controller.hold()
+    ready.loop.advance(1.0)
+    ready.document.undo()
+    ready.controller.release()
+    ready.loop.advance(1.0)
+    assert ready.phase is Phase.READY and len(ready.worker.jobs) == 1
+
+
+def test_a_running_precompute_goes_on_during_a_drag_and_a_measured_machine_waits():
+    desk = Desk()
+    desk.controller.hold()
+    desk.finish()
+    assert desk.phase is Phase.READY
+    new_machine = Desk(calibrated=False)
+    new_machine.controller.hold()
+    new_machine.finish()
+    assert new_machine.phase is Phase.MEASURING and new_machine.worker.jobs == []
+    new_machine.controller.release()
+    assert new_machine.phase is Phase.RUNNING
+
+
+def test_opening_a_project_during_a_drag_waits_too(ready):
+    ready.controller.hold()
+    ready.document.open(with_source(empty_project()))
+    assert ready.phase is Phase.SETTLING and len(ready.worker.jobs) == 1
+    ready.controller.release()
+    assert ready.phase is Phase.RUNNING

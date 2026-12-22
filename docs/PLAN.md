@@ -84,7 +84,7 @@ The packages build on each other: do them in order, one at a time.
 | WP2.5a One-sided Sources | done | WP2.5 |
 | WP2.5b A wavelength per Source | done | WP2.5a |
 | WP2.6 Scene overlays and selection | done | WP2.5b |
-| WP2.7 Mouse editing | open | WP2.6 |
+| WP2.7 Mouse editing | done | WP2.6 |
 | WP2.8 Builder | open | WP2.7 |
 | WP2.9 Acceptance and polish | open | all |
 
@@ -376,7 +376,7 @@ The packages build on each other: do them in order, one at a time.
     - **Not run:** all other files, and everything marked `performance`.
 
 ### WP2.7: Mouse editing
-- [ ] **Status**
+- [x] **Status**
 - **Depends on:** WP2.6
 - **Deliverables:** the mouse and keyboard behaviour of SPEC §6: move, rotate handle, Shift, Alt, Esc, middle-drag, arrow keys, the tidy step, the centre line with its guide. The arithmetic (from cursor position and modifier keys to a Pose) is Qt-free and tested on its own.
 - **Watch out:**
@@ -390,6 +390,27 @@ The packages build on each other: do them in order, one at a time.
   - A node released near the centre line sits exactly on it (y = height/2), and with Alt it doesn't.
   - No Precompute starts during a drag, and one starts after its end.
   - Dragging an outline over a playing 2048² Scene keeps 60 Frames per second.
+- **Notes:**
+  - **Built.** Without Qt, `app/node_dragging.py`: `grip_at` (what a press takes hold of), `rotation_handle`, `NodeDrag` (from cursor and modifier keys to a Pose), `resting_point` (tidy step and centre line). `place_node` and `shift_node` in `edits.py`. In the GUI: `gui/node_dragging.py` (`NodeDragging`, the drag under way, one for both views), `MovingOutline` in `gui/overlays.py` (its small layer), and mouse and keys in `gui/scene_plot.py`. All behaviour decided here is in SPEC §6.
+  - **Move or pan is decided at the press.** A press on the selected node never reaches pyqtgraph, and everything until its release belongs to `ScenePlot`. pyqtgraph gets all other presses, as before.
+  - **No drag can hang:** every end goes through `NodeDragging.drop` or `cancel`, and both emit `ended`, which releases the Precompute delay. During a drag the view claims every key, so shortcuts do nothing. Alt that is still held after a drag is claimed too, or Qt would open the menu bar when it is let go.
+  - **The Precompute delay:** `PrecomputeController.hold` and `release`. What falls due in between starts at the release, unless the drag's Edit came first (call `release` after the Edit).
+  - **Changed in the Properties panel:** a Draft now survives a move or rotation of its node, unless it concerns the Pose. And whenever another change of the same node drops a Draft, the status bar says so, which it did only for another selection.
+  - **Beyond the deliverables, small:** the status bar shows the position or angle during a drag, and the mouse cursor shows what a drag would do.
+  - **60 Frames per second: met.** 2048², both views, Lens example, a simulated drag across the centre line, idle GPU, one run of 3 s each. Real fullscreen window (plots 1806 × 605 px): 62.6 Frames/s with 125 mouse moves per second, 62.9 with about 350, and 62.3 without a drag. 95% of the Frames came within 18 ms of the one before (17 without a drag), the longest gap was 27 and 47 ms (18 without). At first the outline was painted at every mouse move: the same average rate, but gaps of up to 60 ms. Now it moves together with the Frames.
+  - **Dimensional check:** cursor [px] → plot [µm] · 10⁻⁶ [m/µm] = [m]. New position = position [m] + (cursor − press) [m], rounded to a multiple of the tidy step [m]. Reach of the centre line, handle gap and margin: [px] · [m/px] = [m]. Angle = angle [rad] + difference of two atan2([m], [m]) [rad], rounded in ° (· 180/π and back). Text: [m] · 10⁶ = [µm].
+  - **No ADR:** nothing here is hard to change.
+  - **For WP2.8:**
+    - A dropped node goes to `resting_point(scene, x, y, pixel_size, exact=Alt)`. To draw it under the cursor, give `MovingOutline.show` a `Placement` and a `NodePath` for it (the node needn't be in the Scene). Its `on_centre_line` shows the guide line. `ScenePlot` paints whatever `NodeDragging.outline` holds, and `repaint_moving_outline` repaints just that. Limit it to once per `REPAINT_INTERVAL_MS`, and take it along with the Frames (`follow_frame`). At present only `NodeDragging` does that, for a node that is in the Project.
+    - Call `finish_typing()` before the drop, and `precomputes.hold` and `release` around the drag.
+    - A drag from the Builder is a Qt drag and drop: the view gets `dragMoveEvent` instead of mouse moves, so nothing of `ScenePlot`'s mouse code applies. Leaving the view must clear the outline.
+    - `tests/gui_mouse.py` has a Scene and a simulated mouse for the views.
+  - **For WP2.9:**
+    - New test marked `performance`, not run as a test: `test_dragging_a_node_over_a_playing_scene_keeps_60_frames_per_second` in `test_gui_viewer.py`. The same scenario (`gui_scenarios.py --drag 8`) was run by hand and met its limits.
+    - Everything was tried with simulated events only. By hand, look at: Alt during and after a drag, Alt+Tab in the middle of one, and a real mouse released outside the window.
+    - Esc while *panning* still deselects, as before: a pan can't be cancelled.
+  - **Tests:** new `test_app_node_dragging.py` (1 s) and `test_gui_node_dragging.py` (9 s). Run and passed, without `performance`: these, and `test_app_precompute_controller` (its random sequences now hold and release too), `_property_editor`, `_edits`, `_document`, `_overlays`, `test_model_imports`, `test_gui_overlays`, `_editor_window`, `_properties`, `_precompute`, `_transport`, `_viewer`.
+    - **Not run:** all other files, and everything marked `performance`.
 
 ### WP2.8: Builder
 - [ ] **Status**

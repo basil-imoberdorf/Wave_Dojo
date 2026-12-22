@@ -149,6 +149,14 @@ _Avoid_: Pending changes, buffer
 The round length (1, 2 or 5 times a power of ten, nearest to a fifth of the Design Wavelength) to which dragged positions are rounded.
 _Avoid_: Grid (that is the solver's), snap distance
 
+**Centre line**:
+The horizontal line through the middle of the Scene, which attracts dragged and dropped nodes. While a node is on it, it shows as a guide line.
+_Avoid_: Optical Axis (that is something else), midline, snap line
+
+**Handle**:
+The round grip beside the selected node that rotates it when dragged.
+_Avoid_: Knob, anchor, control point
+
 **Recovery copy**:
 A copy of the open Project, written after every Edit and offered at the next start after a crash.
 _Avoid_: Autosave, backup

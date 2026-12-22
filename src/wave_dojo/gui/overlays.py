@@ -13,24 +13,33 @@ long as copying an image. So there are two caches, and a Frame only copies:
 - ``OverlayImage`` belongs to one view and keeps a transparent picture of them, until those change,
   or the part of the Scene that the view shows, its size or the selection. Most of the picture is
   empty, so only the tiles with something in them are copied.
+
+**A dragged node** is drawn apart, by ``MovingOutline``, over everything else. It changes with every
+mouse move, and one outline is quickly drawn. Making the whole picture again costs about 10 ms.
+Below it, the picture shows the node where the waves still see it: thin, and without its handle.
 """
 
 import math
 from dataclasses import dataclass
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt
+from PySide6.QtCore import QLineF, QPointF, QRect, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QPolygonF
 
 from wave_dojo.app import (
+    HANDLE_RADIUS,
     NodePath,
     Outline,
     OverlayStyle,
+    Placement,
     edge_outlines,
+    node_at,
+    node_outlines,
     pieces_within,
+    rotation_handle,
     scene_outlines,
 )
-from wave_dojo.model import Scene
+from wave_dojo.model import Project, Scene
 
 LINE_COLOURS = {
     OverlayStyle.TRANSPARENT: QColor(205, 205, 205),
@@ -50,29 +59,41 @@ ZOOM_TOLERANCE = 1e-6  # [-] relative: zooms this close share their outlines
 DASHES = (7.0, 5.0)  # [px] line and gap of an Optical Axis
 CLIP_MARGIN = 12.0  # [px] lines go on this far beyond the picture, so that no end shows
 TILE_SIZE = 64  # [px] device pixels
+MOVING_MARGIN = 10.0  # [px] around the points of a dragged outline, for its lines and its handle
+HANDLE_COLOUR = QColor(255, 255, 255)
+HANDLE_FILL = QColor(45, 110, 185)
+HANDLE_STEM = 14.0  # [px] a line from the handle towards the point it turns the node about
+GUIDE_COLOUR = QColor(110, 255, 140)  # the centre line, unlike everything else that is drawn
+GUIDE_WIDTH = 2.0  # [px]
 
 
 class SceneOverlays:
-    """What to draw over the waves, for both views: the outlines of a Scene, and which node is
-    selected. ``revision`` changes with everything that changes the picture."""
+    """What to draw over the waves, for both views: the outlines of a Project's Scene, and which
+    node is selected. ``revision`` changes with everything that changes the picture."""
 
-    def __init__(self, scene: Scene) -> None:
-        self._scene = scene
+    def __init__(self, project: Project) -> None:
+        self._project = project
         self._outlines: tuple[float, tuple[Outline, ...]] | None = None  # (pixel size [m], they)
         self.selection: NodePath | None = None
+        self.dragging = False  # the selected node is drawn elsewhere, by a MovingOutline
         self.visible = True
         self.revision = 0  # [-]
         self.build_count = 0  # [-] for tests: how often the outlines were made
 
-    def show_scene(self, scene: Scene) -> None:
-        if scene is not self._scene:  # a change of the Display settings keeps the Scene
-            self._scene = scene
+    def show_project(self, project: Project) -> None:
+        previous, self._project = self._project, project
+        if project.scene is not previous.scene:  # a change of the Display settings keeps the Scene
             self._outlines = None
             self.revision += 1
 
     def show_selection(self, selection: NodePath | None) -> None:
         if selection != self.selection:
             self.selection = selection
+            self.revision += 1
+
+    def show_dragging(self, dragging: bool) -> None:
+        if dragging != self.dragging:
+            self.dragging = dragging
             self.revision += 1
 
     def set_visible(self, visible: bool) -> None:
@@ -87,10 +108,21 @@ class SceneOverlays:
         if self._outlines is None or not math.isclose(
             self._outlines[0], pixel_size, rel_tol=ZOOM_TOLERANCE
         ):
-            outlines = (*edge_outlines(self._scene), *scene_outlines(self._scene, pixel_size))
+            scene = self._project.scene
+            outlines = (*edge_outlines(scene), *scene_outlines(scene, pixel_size))
             self._outlines = (pixel_size, outlines)
             self.build_count += 1
         return self._outlines[1]
+
+    def draw_handle(self, painter: QPainter, viewport: "Viewport") -> None:
+        """Draw the handle of the selected node, if it has one in this view."""
+        if self.dragging or self.selection is None:
+            return
+        view, pixel_size = viewport.rectangle(0.0), viewport.pixel_size  # [m]
+        handle = rotation_handle(self._project, self.selection, view, pixel_size)
+        if handle is not None:
+            pose = node_at(self._project, self.selection).pose
+            _draw_handle(painter, viewport, handle, (pose.x, pose.y))
 
 
 @dataclass(frozen=True)
@@ -119,6 +151,15 @@ class Viewport:
         x = (points[:, 0] - self.left) / self.pixel_size
         y = (self.top - points[:, 1]) / self.pixel_size
         return QPolygonF([QPointF(*point) for point in zip(x.tolist(), y.tolist(), strict=True)])
+
+    def bounds(self, points: np.ndarray, margin: float) -> QRect:
+        """The box around points [m], widened by a margin [px], in whole pixels. It is cut off far
+        outside the picture, as Qt's integers end where a deep zoom doesn't."""
+        x = (points[:, 0] - self.left) / self.pixel_size
+        y = (self.top - points[:, 1]) / self.pixel_size
+        left, right = np.clip([x.min() - margin, x.max() + margin], -1e6, 1e6).tolist()
+        top, bottom = np.clip([y.min() - margin, y.max() + margin], -1e6, 1e6).tolist()
+        return QRectF(left, top, right - left, bottom - top).toAlignedRect()
 
 
 class OverlayImage:
@@ -170,16 +211,98 @@ class OverlayImage:
         image.fill(Qt.GlobalColor.transparent)
         painter = QPainter(image)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        draw_outlines(
-            painter,
-            self._overlays.outlines(viewport.pixel_size),
-            viewport,
-            self._overlays.selection,
-        )
+        overlays = self._overlays
+        selection = None if overlays.dragging else overlays.selection
+        draw_outlines(painter, overlays.outlines(viewport.pixel_size), viewport, selection)
+        overlays.draw_handle(painter, viewport)
         painter.end()
         image.setDevicePixelRatio(1.0)  # from here on, only copied
         self._tiles = _tiles_in_use(image)
         self.draw_count += 1
+
+
+class MovingOutline:
+    """What is drawn while a node is dragged: its outline where it would go, its handle while it
+    turns, and the guide line while it is on the Scene's centre line. One for both views."""
+
+    def __init__(self) -> None:
+        self._moving: tuple[NodePath, Placement, Scene] | None = None
+        self._outlines: tuple[float, tuple[Outline, ...]] | None = None  # (pixel size [m], they)
+
+    def show(self, path: NodePath, placement: Placement, scene: Scene) -> None:
+        """Draw a node, which needn't be in the Scene, at a placement."""
+        self._moving = (path, placement, scene)
+        self._outlines = None
+
+    def clear(self) -> None:
+        self._moving = self._outlines = None
+
+    def _outlines_at(self, pixel_size: float) -> tuple[Outline, ...]:
+        path, placement, scene = self._moving
+        if self._outlines is None or not math.isclose(
+            self._outlines[0], pixel_size, rel_tol=ZOOM_TOLERANCE
+        ):
+            outlines = node_outlines(placement.node, path, pixel_size, scene)
+            self._outlines = (pixel_size, outlines)
+        return self._outlines[1]
+
+    def paint(self, painter: QPainter, viewport: Viewport) -> None:
+        """The painter's coordinates are logical pixels from the viewport's top left corner."""
+        if self._moving is None:
+            return
+        path, placement, scene = self._moving
+        if placement.on_centre_line:
+            line = viewport.to_pixels(_centre_line(scene))
+            for colour, width in (
+                (HALO_COLOUR, GUIDE_WIDTH + 2 * HALO_WIDTH),
+                (GUIDE_COLOUR, GUIDE_WIDTH),
+            ):
+                painter.setPen(QPen(colour, width))
+                painter.drawPolyline(line)
+        draw_outlines(painter, self._outlines_at(viewport.pixel_size), viewport, path)
+        if placement.handle is not None:
+            pose = placement.node.pose
+            _draw_handle(painter, viewport, placement.handle, (pose.x, pose.y))
+
+    def areas(self, viewport: Viewport) -> list[QRect]:
+        """The parts of a view [px] that ``paint`` draws in."""
+        if self._moving is None:
+            return []
+        _, placement, scene = self._moving
+        pose = placement.node.pose
+        outlines = self._outlines_at(viewport.pixel_size)
+        groups = [np.concatenate([line.points for each in outlines for line in each.lines])]
+        if placement.on_centre_line:
+            groups.append(_centre_line(scene))
+        if placement.handle is not None:
+            groups.append(np.array([placement.handle, (pose.x, pose.y)]))
+        everything = QRect(0, 0, *viewport.size)
+        return [viewport.bounds(points, MOVING_MARGIN) & everything for points in groups]
+
+
+def _centre_line(scene: Scene) -> np.ndarray:
+    """The two ends [m] of the Scene's horizontal centre line."""
+    return np.array([(0.0, scene.height / 2), (scene.width, scene.height / 2)])
+
+
+def _draw_handle(
+    painter: QPainter, viewport: Viewport, handle: tuple[float, float], centre: tuple[float, float]
+) -> None:
+    """The round handle that turns a node about a centre, both [m]."""
+    position, middle = viewport.to_pixels(np.array([handle, centre]))  # [px]
+    towards = QLineF(position, middle)
+    towards.setLength(min(HANDLE_RADIUS + HANDLE_STEM, towards.length()))
+    shape = QPainterPath()
+    shape.moveTo(towards.p2())
+    shape.lineTo(position)
+    disc = QPainterPath()
+    disc.addEllipse(position, HANDLE_RADIUS, HANDLE_RADIUS)
+    both = QPainterPath(shape)
+    both.addPath(disc)
+    painter.strokePath(both, _pen(HALO_COLOUR, LINE_WIDTH + 2 * HALO_WIDTH))
+    painter.strokePath(shape, _pen(HANDLE_COLOUR, LINE_WIDTH))
+    painter.fillPath(disc, HANDLE_FILL)
+    painter.strokePath(disc, _pen(HANDLE_COLOUR, LINE_WIDTH))
 
 
 @dataclass(frozen=True)

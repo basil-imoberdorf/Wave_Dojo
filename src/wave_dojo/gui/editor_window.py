@@ -29,6 +29,9 @@ views and the actions of the Edit menu (which the tree's context menu shares) fo
 into a view selects the topmost node there, or nothing (``node_at_point``), and Esc nothing. A text
 field keeps the keys of those actions for itself (``text_fields.py``). What is typed and not applied
 yet is applied before an action or a file command. Undo with a Draft open discards the Draft first.
+
+**Dragging a node** (``LinkedViews.dragging``) changes the document only on release. In between, the
+``PrecomputeController`` starts nothing.
 """
 
 from collections.abc import Callable
@@ -74,6 +77,8 @@ from wave_dojo.app import (
     rename_node,
     render_frame,
     replace_node,
+    shift_node,
+    tree_names,
     with_colormap,
     with_gain,
     with_linked_views,
@@ -321,8 +326,17 @@ class EditorWindow(QMainWindow):
             self._connect_header(view.header)
         # A text field with the focus takes the Space key for itself: Qt asks it first.
         QShortcut(QKeySequence(Qt.Key.Key_Space), self, activated=self.player.toggle_play)
-        QShortcut(QKeySequence(Qt.Key.Key_Escape), self, activated=self._deselect)
+        escape = QShortcut(QKeySequence(Qt.Key.Key_Escape), self, activated=self._deselect)
+        escape.setAutoRepeat(False)  # Esc held a little too long only cancels a drag
         self.views.clicked.connect(self._on_view_clicked)
+        self.views.left_pressed.connect(self.finish_typing)
+        self.views.arrow_pressed.connect(self._shift_selected)
+        dragging = self.views.dragging
+        dragging.began.connect(self.precomputes.hold)
+        dragging.moved.connect(self.statusBar().showMessage)
+        dragging.dropped.connect(self.document.apply)
+        dragging.ended.connect(self.precomputes.release)
+        dragging.refused.connect(self._explain_attached)
 
     def _connect_header(self, header: ViewHeader) -> None:
         """Let the display controls of one view change the document."""
@@ -396,6 +410,27 @@ class EditorWindow(QMainWindow):
 
     def _deselect(self) -> None:
         self.document.select(None)
+
+    def _shift_selected(self, steps_x: int, steps_y: int) -> None:
+        """Move the selected node by tidy steps. Moves of the same node in a row are one Edit."""
+        self.finish_typing()
+        path = self.document.selection
+        if path is None or path.index is None:
+            return
+        if path.is_attached:
+            self._explain_attached(path)
+            return
+        edit = shift_node(self.document.project, path, steps_x, steps_y)
+        self.document.apply(edit, merge_key=("arrow keys", path))
+
+    def _explain_attached(self, path: NodePath) -> None:
+        """Say why a node on an Optical Axis doesn't move."""
+        name = tree_names(self.document.project)[path]
+        self.statusBar().showMessage(
+            f"{name} is on an Optical Axis: change its Gap in the Properties panel, or move the "
+            "whole axis.",
+            NOTICE_TIME,
+        )
 
     def _start_renaming(self) -> None:
         self.properties.finish_typing()

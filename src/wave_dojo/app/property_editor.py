@@ -23,7 +23,8 @@ are shown relative to the Scene's size, whether nodes move along when the Scene 
 whether the wavelength or the frequency of a wave is typed. The other one of the two is locked.
 
 **A Draft ends** when it becomes valid, when the user discards it (Esc, or undo), and when the
-document changes under it: another node is selected, or the node itself is changed or deleted.
+document changes under it: another node is selected, or the node itself is changed or deleted. The
+mouse and the arrow keys only change its Pose, so a Draft of anything else stays.
 """
 
 import re
@@ -103,7 +104,7 @@ class PropertyEditor:
         on_change: called whenever something that the panel shows may be different, after the
             document's listeners.
         on_dropped: called with the labels of the fields whose Draft was lost because another
-            node was selected.
+            node was selected or the node was changed.
         settings: where the preferences are remembered. None: nowhere.
     """
 
@@ -420,14 +421,21 @@ class PropertyEditor:
         base = None
         if path is not None:
             base = (axis_entry_at if path.is_attached else node_at)(self._project, path)
-        if opened or path != self.path or base != self._base:
+        same_node = not opened and path == self.path
+        if not (same_node and (base == self._base or self._only_the_pose_differs(base))):
             dropped = list(dict.fromkeys(self._touched.values()))
-            other_node = path != self.path
             self._clear()
-            if dropped and other_node and not opened:
+            if dropped and not opened:
                 self._on_dropped(dropped)
         self.path, self._base = path, base
         self._on_change()
+
+    def _only_the_pose_differs(self, base: object) -> bool:
+        """Whether the node was only moved or rotated, and the Draft has nothing to do with that."""
+        if any(path[0] == "pose" for path in (*self._changes, *self._texts)):
+            return False
+        pose = getattr(self._base, "pose", None)
+        return pose is not None and replace(base, pose=pose) == self._base
 
     def _is_replaced(self, path: Path) -> bool:
         """Whether the Draft has another object at or above a path, such as another kind."""

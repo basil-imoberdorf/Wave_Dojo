@@ -40,6 +40,7 @@ from wave_dojo.app import (
     scale_unit,
     value_range_of,
 )
+from wave_dojo.gui.node_dragging import NodeDragging
 from wave_dojo.gui.overlays import SceneOverlays
 from wave_dojo.gui.scene_plot import MICROMETRE, ScenePlot
 from wave_dojo.gui.view_header import ViewHeader
@@ -200,6 +201,7 @@ class WaveView(QWidget):
         scene_size: (width, height) [m] of the visible Scene.
         cell_size: dx [m], which sets the deepest zoom.
         overlays: what to draw over the waves.
+        dragging: the drag of the selected node, shared with the other view.
     """
 
     def __init__(
@@ -208,11 +210,12 @@ class WaveView(QWidget):
         scene_size: tuple[float, float],
         cell_size: float,
         overlays: SceneOverlays,
+        dragging: NodeDragging,
     ) -> None:
         super().__init__()
         self.quantity = quantity
         self.header = ViewHeader(quantity)
-        self.plot_widget = ScenePlot(overlays)
+        self.plot_widget = ScenePlot(overlays, dragging)
         self.setFocusProxy(self.plot_widget)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -343,9 +346,14 @@ class LinkedViews(QSplitter):
 
     **What is shown** follows from the Project given to ``show_project``: call it after every
     change of the Scene or the Display settings. ``show_selection`` marks the selected node.
+
+    **Dragging.** ``dragging`` reports what the user does with the selected node. Its outline moves
+    in both views.
     """
 
     clicked = Signal(float, float, float)  # x and y [m] in the Scene, and the zoom [m per pixel]
+    left_pressed = Signal()  # the left button, before anything follows from it
+    arrow_pressed = Signal(int, int)  # an arrow key, as tidy steps along x and y
 
     def __init__(self, project: Project) -> None:
         super().__init__(Qt.Orientation.Vertical)
@@ -353,9 +361,16 @@ class LinkedViews(QSplitter):
         self._project = project
         self._current_run: PrecomputeRun | None = None
         scene = project.scene
-        self.overlays = SceneOverlays(scene)
+        self.overlays = SceneOverlays(project)
+        self.dragging = NodeDragging(project, self.overlays)
         self.field_view, self.intensity_view = (
-            WaveView(quantity, (scene.width, scene.height), scene.cell_size, self.overlays)
+            WaveView(
+                quantity,
+                (scene.width, scene.height),
+                scene.cell_size,
+                self.overlays,
+                self.dragging,
+            )
             for quantity in (Quantity.FIELD, Quantity.INTENSITY)
         )
         self.views = (self.field_view, self.intensity_view)
@@ -373,6 +388,11 @@ class LinkedViews(QSplitter):
             view.plot_widget.clicked.connect(
                 lambda x, y, view=view: self.clicked.emit(x, y, view.plot_widget.pixel_size())
             )
+            view.plot_widget.left_pressed.connect(self.left_pressed)
+            view.plot_widget.arrow_pressed.connect(self.arrow_pressed)
+            self.dragging.moved.connect(view.plot_widget.repaint_moving_outline)
+        for signal in (self.dragging.began, self.dragging.ended):
+            signal.connect(self._repaint)  # the handle, and the node where it was
         self._show_display()
 
     # --------------------------------------------
@@ -383,7 +403,8 @@ class LinkedViews(QSplitter):
         """Take over a changed Project. Frames shown stay until new ones arrive or ``clear``."""
         previous, scene = self._project.scene, project.scene
         self._project = project
-        self.overlays.show_scene(scene)
+        self.dragging.show_project(project)
+        self.overlays.show_project(project)
         self._repaint()
         size = (scene.width, scene.height)
         if (*size, scene.cell_size) != (previous.width, previous.height, previous.cell_size):
@@ -394,6 +415,8 @@ class LinkedViews(QSplitter):
 
     def show_selection(self, path: NodePath | None) -> None:
         """Mark a node of the Project shown, or none."""
+        if path != self.overlays.selection:
+            self.dragging.cancel()
         self.overlays.show_selection(path)
         self._repaint()
 
@@ -446,6 +469,7 @@ class LinkedViews(QSplitter):
         for image, request in zip(frame.images, frame.request.views, strict=True):
             view_of[request.quantity].show_frame(image, request, run)
         self._grey_out()
+        self.dragging.follow_frame()
 
     def set_current_run(self, run: PrecomputeRun | None) -> None:
         """Say which run is the present Scene's, if any. The images of all others are greyed out,

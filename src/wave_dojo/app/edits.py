@@ -302,6 +302,33 @@ def rename_node(project: Project, path: NodePath, name: str) -> Edit:
     )
 
 
+def _node_with_a_pose(project: Project, path: NodePath) -> ListedNode:
+    """The node at a path. Raises ValueError if it has no Pose of its own, as on an Optical Axis."""
+    if path.is_attached or path.group not in LISTED_GROUPS:
+        raise ValueError(f"{path}: only a node with a Pose of its own can be moved")
+    return node_at(project, path)
+
+
+def place_node(project: Project, path: NodePath, pose: Pose, verb: str = "Move") -> Edit:
+    """Give a node another Pose. An Optical Axis takes everything on it along."""
+    node = _node_with_a_pose(project, path)
+    return replace_node(
+        project, path, replace(node, pose=pose), label=f"{verb} {display_name(node)}"
+    )
+
+
+def shift_node(project: Project, path: NodePath, steps_x: int, steps_y: int) -> Edit:
+    """Move a node by a number of tidy steps along x and y, from wherever it is (arrow keys)."""
+    pose = _node_with_a_pose(project, path).pose
+    step = Decimal(repr(tidy_step(project.scene.design_wavelength)))  # [m]
+    # in decimal numbers, so that three steps from 0 are 3e-07 and not 3.0000000000000004e-07
+    x, y = (
+        float(Decimal(repr(value)) + count * step)
+        for value, count in ((pose.x, steps_x), (pose.y, steps_y))
+    )  # [m]
+    return place_node(project, path, replace(pose, x=x, y=y))
+
+
 def add_node(project: Project, node: ListedNode) -> Edit:
     """Add a node at the end of its group, where an Optical Element wins every overlap."""
     if isinstance(node, Source):

@@ -27,6 +27,7 @@ from wave_dojo.app import (
     move_node_down,
     new_project,
     node_at,
+    place_node,
     replace_node,
     with_design_wavelength,
     with_linked_views,
@@ -969,6 +970,28 @@ def test_a_draft_ends_when_its_node_changes_or_goes():
     desk.type(("radius_1",), "5")
     desk.document.apply(delete_node(desk.document.project, ELEMENT))
     assert not desk.editor.has_draft and desk.editor.fields() == ()
+
+
+def test_moving_the_node_keeps_a_draft_of_something_else():
+    """With the mouse or the arrow keys (WP2.7). The Draft is completed at the new place."""
+    desk = Desk(project_with(LENS), ELEMENT)
+    desk.type(("radius_1",), "5")
+    moved = Pose(x=41e-6, y=9e-6, angle=0.5)
+    desk.document.apply(place_node(desk.document.project, ELEMENT, moved))
+    assert desk.editor.has_draft and desk.dropped == [] and desk.editor.message
+    assert desk.editor.text(desk.field("pose", "x")) == "41"
+    desk.type(("clear_aperture",), "8")
+    assert not desk.editor.has_draft
+    assert desk.node == replace(LENS, radius_1=5e-6, clear_aperture=8e-6, pose=moved)
+
+
+def test_moving_the_node_drops_a_draft_of_its_position_and_says_so():
+    desk = Desk(project_with(LENS), ELEMENT)
+    desk.type(("radius_1",), "5")
+    desk.type(("pose", "x"), "somewhere")
+    desk.document.apply(place_node(desk.document.project, ELEMENT, Pose(x=41e-6, y=9e-6)))
+    assert not desk.editor.has_draft and len(desk.dropped) == 1 and len(desk.dropped[0]) == 2
+    assert desk.editor.text(desk.field("pose", "x")) == "41"
 
 
 def test_another_change_of_the_document_leaves_the_draft_alone():

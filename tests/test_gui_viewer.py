@@ -22,9 +22,16 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from wave_dojo.app import value_range_of  # noqa: E402
 from wave_dojo.gui.main import main  # noqa: E402
+from wave_dojo.gui.node_dragging import NodeDragging  # noqa: E402
 from wave_dojo.gui.overlays import SceneOverlays  # noqa: E402
 from wave_dojo.gui.views import MICROMETRE, LinkedViews, WaveView  # noqa: E402
-from wave_dojo.model import FieldColormap, ScaleMode, Scene  # noqa: E402
+from wave_dojo.model import (  # noqa: E402
+    FieldColormap,
+    Project,
+    ScaleMode,
+    Scene,
+    SimulationSettings,
+)
 from wave_dojo.model.project_json import load_project  # noqa: E402
 from wave_dojo.solver import Quantity  # noqa: E402
 
@@ -43,7 +50,10 @@ def view(application):
     scene = Scene(
         width=SCENE_SIZE[0], height=SCENE_SIZE[1], cell_size=50e-9, design_wavelength=1e-6
     )
-    view = WaveView(Quantity.FIELD, SCENE_SIZE, scene.cell_size, SceneOverlays(scene))
+    project = Project(scene=scene, simulation=SimulationSettings(duration=1e-13))
+    overlays = SceneOverlays(project)
+    dragging = NodeDragging(project, overlays)
+    view = WaveView(Quantity.FIELD, SCENE_SIZE, scene.cell_size, overlays, dragging)
     view.resize(600, 400)
     view.show()
     application.processEvents()
@@ -193,6 +203,17 @@ def test_a_new_machine_is_measured_first_and_the_status_bar_says_so():
     report = run_scenario("--new-machine")
     assert report["first_status"].startswith("Measuring this machine's speed first")
     assert report["precomputes"] == 1 and report["calibration_saved"]
+
+
+@pytest.mark.performance
+def test_dragging_a_node_over_a_playing_scene_keeps_60_frames_per_second():
+    """WP2.7's acceptance at 2048², offscreen, with a mouse that reports 125 times per second."""
+    project = str(ROOT / "examples" / "plano_convex_lens_2048.json")
+    report = run_scenario("--project", project, "--play-seconds", "3", "--drag", "8")
+    assert report["drag_left_the_project"] and report["drag_move_rate"] > 100
+    assert report["frame_rate"] >= 57.0
+    assert report["frame_interval_95th_percentile"] < 0.025  # [s] evenly, not in bursts
+    assert report["playback_speed"] == pytest.approx(report["set_speed"], rel=0.03)
 
 
 @pytest.mark.performance

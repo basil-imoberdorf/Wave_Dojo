@@ -37,6 +37,11 @@ The button (``precompute_now``) evaluates at once, in every phase in which there
 compute, and overrides MANUAL and TOO_LONG but not REFUSED. Switching the automatic Precompute
 on or off evaluates again in MANUAL and TOO_LONG, and leaves the rest alone.
 
+**While the user drags a node** (``hold`` until ``release``) nothing is evaluated, so no Precompute
+starts and stalls the drag, also not one that an earlier edit is waiting for. What falls due in the
+meantime is made up for at the release, unless an edit has changed the inputs first. A Precompute
+that already runs goes on.
+
 **Threads and late reports.** Everything here runs on one thread, the GUI's. The worker's reports
 arrive on its own thread and are brought over by ``EventLoop.call_soon``, so they can arrive after
 the next edit or even the next start. Each belongs to a ``_Job``, and only the newest job's reports
@@ -133,6 +138,8 @@ class PrecomputeController:
         self._measuring = False
         self._requested = False  # with the button, for the present inputs
         self._settling_number = 0  # [-] only the newest delay counts
+        self._held = False  # a drag is under way
+        self._overdue = False  # there was something to evaluate since then
         self._estimate: tuple[object, PrecomputeEstimate] | None = None  # (what it is for, it)
         self.phase = PrecomputePhase.IDLE
         self.progress = (0, 0)  # [-] (steps done, total steps) while RUNNING
@@ -237,7 +244,7 @@ class PrecomputeController:
     def close(self) -> None:
         """The window closes: cancel, and ignore whatever still arrives."""
         self._stop_job()
-        self._settling_number += 1
+        self._stop_waiting()
         self._run = self._job = None
         self.phase = PrecomputePhase.IDLE
 
@@ -251,6 +258,28 @@ class PrecomputeController:
     def _stop_job(self) -> None:
         if self._worker is not None:
             self._worker.cancel_precompute()  # does nothing if none is running
+
+    def _stop_waiting(self) -> None:
+        """Forget every evaluation that is still to come."""
+        self._settling_number += 1
+        self._overdue = False
+
+    # ============================================
+    # Drags
+    # ============================================
+
+    def hold(self) -> None:
+        """A drag begins: start nothing until ``release``."""
+        self._held = True
+
+    def release(self) -> None:
+        """The drag is over. Call it after its Edit, so that what the Edit makes pointless isn't
+        started first. Does nothing if nothing is held."""
+        self._held = False
+        if self._overdue:
+            self._overdue = False
+            self._evaluate()
+            self._on_change()
 
     # ============================================
     # The buttons
@@ -276,7 +305,7 @@ class PrecomputeController:
 
     def _reconsider(self, delay: float) -> None:
         """The inputs have changed: find the phase that follows, and evaluate after a delay [s]."""
-        self._settling_number += 1  # an older delay no longer counts
+        self._stop_waiting()  # an older delay no longer counts
         if self.current_run is not None:
             self.phase = PrecomputePhase.READY
         elif not self._project.scene.sources:
@@ -286,6 +315,7 @@ class PrecomputeController:
             number = self._settling_number
             self._event_loop.call_later(delay, lambda: self._on_settled(number))
         else:
+            self.phase = PrecomputePhase.SETTLING  # only seen while a drag holds everything
             self._evaluate()
 
     def _on_settled(self, number: int) -> None:
@@ -295,6 +325,9 @@ class PrecomputeController:
 
     def _evaluate(self) -> None:
         """Start the Precompute, or find out what it has to wait for."""
+        if self._held:
+            self._overdue = True
+            return
         try:
             self.phase = self._next_phase()
             if self.phase is PrecomputePhase.MEASURING:
@@ -386,7 +419,7 @@ class PrecomputeController:
         if usable and not job.of_another_document:
             self._run = PrecomputeRun(project=job.project, inputs=job.inputs, result=result)
         if self.current_run is not None:
-            self._settling_number += 1
+            self._stop_waiting()
             self.phase = PrecomputePhase.READY
         elif wanted and isinstance(error, NotEnoughGpuMemoryError):
             self.gpu_memory_shortage = error
