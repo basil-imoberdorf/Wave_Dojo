@@ -10,8 +10,13 @@ there can be several solvers behind the same interface.
   arrays, to read, compare or make up.
 - ``SavedState``: the same in whatever form and place suits the solver best. A Checkpoint is one of
   these.
-- ``Solver``: allocate and load a Medium, load Sources, get, save and set the state, step, wait for
-  queued work, sample along a line, and render a Frame (``rendering.py``).
+- ``Waves``: what is done with waves once they are set up: step, save and set their state, wait for
+  queued work, sample along a line, and render a Frame (``rendering.py``). Playback, Previews and
+  Probes need nothing else.
+- ``Solver``: the Waves of one run. Allocates and loads a Medium and Sources, and can add the waves
+  of other solvers when it samples or renders.
+
+Several solvers, one per wavelength, are Waves too: the ``SolverGroup`` (``solver_group.py``).
 """
 
 from abc import ABC, abstractmethod
@@ -168,6 +173,16 @@ class Medium:
         """Grid shape [-] (cells along x, cells along y)."""
         return self.coefficient.shape
 
+    def has_same_grid_as(self, other: "Medium") -> bool:
+        """Whether both have the same cells in the same places, and so the same time step. Waves can
+        only be added cell by cell if they do."""
+        return (self.shape, self.cell_size, self.origin, self.visible_size) == (
+            other.shape,
+            other.cell_size,
+            other.origin,
+            other.visible_size,
+        )
+
     @property
     def time_step(self) -> float:
         """The automatic time step Δt [s] (SPEC §3.3)."""
@@ -295,17 +310,11 @@ class SavedState(Protocol):
 _EDGE_TOLERANCE_CELLS = 1e-6  # [-] sample points this close outside the grid still count as inside
 
 
-class Solver(ABC):
-    """A wave solver for SPEC §3.3 on one grid. The application's is the ``CudaSolver``
-    (ADR 0007).
+class Waves(ABC):
+    """Waves on a grid, ready to run: one ``Solver``, or several that act as one (``SolverGroup``).
 
-    A solver is made from a Medium, ``SomeSolver(medium)``, and is then at rest at step 0. It holds
-    one Medium and one state. It knows nothing of Scenes, Optical Elements or Qt. All calls must
-    come from one thread (SPEC §4). Call ``close`` to free its memory, or use it as a context
-    manager.
-
-    Every implementation has to pass the tests that use the fixture ``solver_class``
-    (``tests/conftest.py``).
+    All calls must come from one thread (SPEC §4). Call ``close`` to free the memory, or use it as a
+    context manager.
     """
 
     @property
@@ -333,18 +342,6 @@ class Solver(ABC):
         """Simulated time t = n Δt [s], in float64."""
         return self.step_number * self.time_step
 
-    @abstractmethod
-    def load_medium(self, medium: Medium) -> None:
-        """Load a new Medium and reset the state to rest at step 0. A Medium of the same shape
-        reuses the allocated memory."""
-
-    @abstractmethod
-    def load_sources(self, sources: Sequence[Source], design_wavelength: float) -> None:
-        """Replace the Sources (SPEC §3.5) with these model Sources, for the loaded Medium. Those
-        without a wavelength of their own emit the vacuum Design Wavelength [m]. The state is kept.
-        ``load_medium`` removes all Sources, because their normalization depends on the Medium:
-        load them again afterwards."""
-
     @property
     @abstractmethod
     def sources(self) -> "tuple[GridSource, ...]":
@@ -355,17 +352,13 @@ class Solver(ABC):
         """Set u = 0 and I = 0 everywhere, at step 0."""
 
     @abstractmethod
-    def get_state(self) -> SolverState:
-        """A copy of the complete state, to read."""
-
-    @abstractmethod
     def save_state(self) -> SavedState:
-        """A copy of the complete state for ``set_state``, made and loaded as fast as this solver
-        can (a Checkpoint). ``free`` it when it is no longer needed."""
+        """A copy of the complete state for ``set_state``, made and loaded as fast as possible (a
+        Checkpoint). ``free`` it when it is no longer needed."""
 
     @abstractmethod
-    def set_state(self, state: SolverState | SavedState) -> None:
-        """Replace the state. In a SolverState, u^n and u^(n−1) must be 0 in reflective cells."""
+    def set_state(self, state: SavedState) -> None:
+        """Go back to a saved state."""
 
     @abstractmethod
     def step(self, count: int = 1) -> None:
@@ -398,9 +391,9 @@ class Solver(ABC):
     def sample_positions(
         self, start: tuple[float, float], end: tuple[float, float], sample_count: int
     ) -> tuple[np.ndarray, np.ndarray]:
-        """Where the points of a ``sample_line`` lie on this solver's grid: x and y [cells] from the
-        centre of cell (0, 0), as float32, moved to the outermost cell centres where they lie
-        beyond. Raises ValueError for points outside the grid."""
+        """Where the points of a ``sample_line`` lie on the grid: x and y [cells] from the centre of
+        cell (0, 0), as float32, moved to the outermost cell centres where they lie beyond. Raises
+        ValueError for points outside the grid."""
         if not isinstance(sample_count, int) or sample_count < 1:
             raise ValueError(f"sample_count must be an integer ≥ 1, got {sample_count!r}")
         medium = self.medium
@@ -453,7 +446,7 @@ class Solver(ABC):
         """
 
     def render_geometry(self, view: ViewRectangle, output_size: tuple[int, int]) -> RenderGeometry:
-        """Where the pixels of a render lie on this solver's grid (``rendering.py``)."""
+        """Where the pixels of a render lie on the grid (``rendering.py``)."""
         medium = self.medium
         return render_geometry(
             view, output_size, medium.shape, medium.cell_size, medium.origin, medium.visible_size
@@ -461,11 +454,85 @@ class Solver(ABC):
 
     @abstractmethod
     def close(self) -> None:
-        """Free the solver's memory. The solver can't be used afterwards, except that closing it
-        again does nothing."""
+        """Free the memory. Nothing can be stepped or read afterwards. Doing it again does
+        nothing."""
 
     def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *exception_info: object) -> None:
         self.close()
+
+
+class Solver(Waves):
+    """A wave solver for SPEC §3.3 on one grid. The application's is the ``CudaSolver``
+    (ADR 0007).
+
+    A solver is made from a Medium, ``SomeSolver(medium)``, and is then at rest at step 0. It holds
+    one Medium and one state. It knows nothing of Scenes, Optical Elements or Qt.
+
+    **The sum of several waves** (ADR 0008): ``sample_line`` and ``render`` take ``others``, solvers
+    of the same class on the same grid and at the same step. Their u or I is added to this one's, in
+    the order given, before anything is coloured. So only one image has to reach the host, and an
+    ``AutomaticRange`` is that of the sum.
+
+    Every implementation has to pass the tests that use the fixture ``solver_class``
+    (``tests/conftest.py``).
+    """
+
+    @abstractmethod
+    def load_medium(self, medium: Medium) -> None:
+        """Load a new Medium and reset the state to rest at step 0. A Medium of the same shape
+        reuses the allocated memory."""
+
+    @abstractmethod
+    def load_sources(self, sources: Sequence[Source], design_wavelength: float) -> None:
+        """Replace the Sources (SPEC §3.5) with these model Sources, for the loaded Medium. Those
+        without a wavelength of their own emit the vacuum Design Wavelength [m]. The state is kept.
+        ``load_medium`` removes all Sources, because their normalization depends on the Medium:
+        load them again afterwards."""
+
+    @abstractmethod
+    def get_state(self) -> SolverState:
+        """A copy of the complete state, to read."""
+
+    @abstractmethod
+    def set_state(self, state: SolverState | SavedState) -> None:
+        """Replace the state. In a SolverState, u^n and u^(n−1) must be 0 in reflective cells."""
+
+    @abstractmethod
+    def sample_line(
+        self,
+        start: tuple[float, float],
+        end: tuple[float, float],
+        sample_count: int,
+        quantity: Quantity = Quantity.FIELD,
+        others: Sequence["Solver"] = (),
+    ) -> np.ndarray:
+        """See ``Waves.sample_line``. The values of ``others`` are added (class docstring)."""
+
+    @abstractmethod
+    def render(
+        self,
+        view: ViewRectangle,
+        output_size: tuple[int, int],
+        quantity: Quantity,
+        colormap: np.ndarray,
+        value_range: ValueRange,
+        interpolated: bool = True,
+        others: Sequence["Solver"] = (),
+    ) -> RenderedImage:
+        """See ``Waves.render``. The values of ``others`` are added (class docstring)."""
+
+    def check_addable(self, others: Sequence["Solver"]) -> None:
+        """Raise ValueError unless the waves of ``others`` can be added to this solver's."""
+        for other in others:
+            if not isinstance(other, type(self)):
+                raise ValueError(f"can't add the waves of a {type(other).__name__}")
+            if not other.medium.has_same_grid_as(self.medium):
+                raise ValueError("only waves on the same grid can be added")
+            if other.step_number != self.step_number:
+                raise ValueError(
+                    f"only waves of the same step can be added, not {other.step_number} to "
+                    f"{self.step_number}"
+                )

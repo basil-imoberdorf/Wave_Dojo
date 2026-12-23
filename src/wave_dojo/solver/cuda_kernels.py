@@ -122,18 +122,21 @@ class StepArguments(ctypes.Structure):
 class SampleArguments(ctypes.Structure):
     _fields_ = [
         ("values", _pointer),
+        ("other_values", _pointer),
         ("x", _pointer),
         ("y", _pointer),
         ("output", _pointer),
         ("cells_x", ctypes.c_int),
         ("cells_y", ctypes.c_int),
         ("sample_count", ctypes.c_int),
+        ("other_count", ctypes.c_int),
     ]
 
 
 class RenderArguments(ctypes.Structure):
     _fields_ = [
         ("values", _pointer),
+        ("other_values", _pointer),
         ("image", _pointer),
         ("colormap", _pointer),
         ("largest", _pointer),
@@ -143,6 +146,7 @@ class RenderArguments(ctypes.Structure):
         ("height", ctypes.c_int),
         ("samples_per_pixel", ctypes.c_int),
         ("colormap_size", ctypes.c_int),
+        ("other_count", ctypes.c_int),
         ("first_visible_x", ctypes.c_int),
         ("first_visible_y", ctypes.c_int),
         ("last_visible_x", ctypes.c_int),

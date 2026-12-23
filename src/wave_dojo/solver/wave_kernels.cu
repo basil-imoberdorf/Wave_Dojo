@@ -362,6 +362,12 @@ extern "C" __global__ __launch_bounds__(THREADS_PER_BLOCK) void tile_step(StepAr
 // ============================================
 // READING VALUES BETWEEN CELL CENTRES
 // ============================================
+//
+// THE SUM OF SEVERAL WAVES. Light of several wavelengths is computed by as many solvers on the same
+// grid, and shown added up (ADR 0008). The kernels below read the array of one solver, `values`, and
+// add those of the others, `other_values`, which is a list of addresses in GPU memory. Each wave gets
+// its own value at a point or in a pixel first, and then they are added, always in the same order.
+// Without others, the operations and the bits are those of a single wave.
 
 // The value at (x, y), interpolated bilinearly from the four nearest cell centres. x and y count in
 // cells from the centre of cell (0, 0), and must lie in [0, cells - 1].
@@ -384,10 +390,12 @@ __device__ __forceinline__ float interpolated(const float *values, int cells_x, 
 
 struct SampleArguments {
     const float *values;                    // [u] or [u²] u^n or I of every cell
+    const float *const *other_values;       // [other_count] the same of the solvers to add
     const float *x, *y;                     // [cells] from the centre of cell (0, 0), per point
     float *output;                          // [u] or [u²] per point
     int cells_x, cells_y;                   // [cells] grid shape
     int sample_count;                       // [-]
+    int other_count;                        // [-]
 };
 static_assert(sizeof(SampleArguments) == SAMPLE_ARGUMENTS_BYTES, "SampleArguments differs from Python's");
 
@@ -395,7 +403,11 @@ static_assert(sizeof(SampleArguments) == SAMPLE_ARGUMENTS_BYTES, "SampleArgument
 extern "C" __global__ void sample_line(SampleArguments a) {
     const int index = blockIdx.x * blockDim.x + threadIdx.x;
     if (index >= a.sample_count) return;                   // the last block has threads left over
-    a.output[index] = interpolated(a.values, a.cells_x, a.cells_y, a.x[index], a.y[index]);
+    float total = interpolated(a.values, a.cells_x, a.cells_y, a.x[index], a.y[index]);
+    for (int other = 0; other < a.other_count; ++other) {
+        total += interpolated(a.other_values[other], a.cells_x, a.cells_y, a.x[index], a.y[index]);
+    }
+    a.output[index] = total;
 }
 
 
@@ -413,6 +425,7 @@ extern "C" __global__ void sample_line(SampleArguments a) {
 
 struct RenderArguments {
     const float *values;                    // [u] or [u²] u^n or I of every cell
+    const float *const *other_values;       // [other_count] the same of the solvers to add
     uint32 *image;                          // [width x height] values first, then colours (RGBA)
     const uint32 *colormap;                 // RGBA, from low to high
     uint32 *largest;                        // the bits of the largest |value| in the image. Starts at 0
@@ -420,6 +433,7 @@ struct RenderArguments {
     int width, height;                      // [px]
     int samples_per_pixel;                  // [-] per axis
     int colormap_size;                      // [-]
+    int other_count;                        // [-]
     int first_visible_x, first_visible_y;   // [-] index of the first cell of the visible Scene,
     int last_visible_x, last_visible_y;     // and of the last one. For the raw values
     float grid_left, grid_bottom;           // [cells] the view's lower left corner on the grid
@@ -455,7 +469,28 @@ __device__ __forceinline__ uint32 counted(const RenderArguments &a, float value)
 }
 
 
-// One pixel per thread: the mean of samples_per_pixel² samples.
+// The value of one wave in a pixel: the mean of samples_per_pixel² samples [u] or [u²].
+__device__ __forceinline__ float mean_in_pixel(const RenderArguments &a, const float *values, int column,
+                                               int row) {
+    const float samples = (float)a.samples_per_pixel;      // [-]
+    const float last_x = (float)(a.cells_x - 1);           // [cells]
+    const float last_y = (float)(a.cells_y - 1);           // [cells]
+    float total = 0.0f;                                    // [u] or [u²]
+    for (int sample_y = 0; sample_y < a.samples_per_pixel; ++sample_y) {
+        const float offset_y = ((float)sample_y + 0.5f) / samples;  // [px]
+        float y = a.grid_bottom + ((float)row + offset_y) * a.cells_per_pixel_y;  // [cells]
+        y = clamped(clamped(y, a.visible_bottom, a.visible_top) - 0.5f, 0.0f, last_y);
+        for (int sample_x = 0; sample_x < a.samples_per_pixel; ++sample_x) {
+            const float offset_x = ((float)sample_x + 0.5f) / samples;  // [px]
+            float x = a.grid_left + ((float)column + offset_x) * a.cells_per_pixel_x;  // [cells]
+            x = clamped(clamped(x, a.visible_left, a.visible_right) - 0.5f, 0.0f, last_x);
+            total += interpolated(values, a.cells_x, a.cells_y, x, y);
+        }
+    }
+    return total * (1.0f / (samples * samples));
+}
+
+// One pixel per thread: the sum of what the waves have there.
 extern "C" __global__ void render_values(RenderArguments a) {
     const int column = blockIdx.x * blockDim.x + threadIdx.x;
     const int row = blockIdx.y * blockDim.y + threadIdx.y;
@@ -464,28 +499,17 @@ extern "C" __global__ void render_values(RenderArguments a) {
     const float centre_y = a.grid_bottom + ((float)row + 0.5f) * a.cells_per_pixel_y;  // [cells]
     uint32 bits = OUTSIDE_THE_SCENE;
     if (in_the_visible_scene(a, centre_x, centre_y)) {
-        const float samples = (float)a.samples_per_pixel;  // [-]
-        const float last_x = (float)(a.cells_x - 1);       // [cells]
-        const float last_y = (float)(a.cells_y - 1);       // [cells]
-        float total = 0.0f;                                // [u] or [u²]
-        for (int sample_y = 0; sample_y < a.samples_per_pixel; ++sample_y) {
-            const float offset_y = ((float)sample_y + 0.5f) / samples;  // [px]
-            float y = a.grid_bottom + ((float)row + offset_y) * a.cells_per_pixel_y;  // [cells]
-            y = clamped(clamped(y, a.visible_bottom, a.visible_top) - 0.5f, 0.0f, last_y);
-            for (int sample_x = 0; sample_x < a.samples_per_pixel; ++sample_x) {
-                const float offset_x = ((float)sample_x + 0.5f) / samples;  // [px]
-                float x = a.grid_left + ((float)column + offset_x) * a.cells_per_pixel_x;  // [cells]
-                x = clamped(clamped(x, a.visible_left, a.visible_right) - 0.5f, 0.0f, last_x);
-                total += interpolated(a.values, a.cells_x, a.cells_y, x, y);
-            }
+        float total = mean_in_pixel(a, a.values, column, row);  // [u] or [u²]
+        for (int other = 0; other < a.other_count; ++other) {
+            total += mean_in_pixel(a, a.other_values[other], column, row);
         }
-        bits = counted(a, total * (1.0f / (samples * samples)));
+        bits = counted(a, total);
     }
     a.image[row * a.width + column] = bits;
 }
 
 
-// One pixel per thread: the value of the one cell in which its centre lies. Cell (ix, iy) spans
+// One pixel per thread: the values of the one cell in which its centre lies. Cell (ix, iy) spans
 // [ix, ix + 1] x [iy, iy + 1]. On the very Edge, rounding must not lead into the Sponge Layer.
 extern "C" __global__ void render_raw_values(RenderArguments a) {
     const int column = blockIdx.x * blockDim.x + threadIdx.x;
@@ -497,7 +521,10 @@ extern "C" __global__ void render_raw_values(RenderArguments a) {
     if (in_the_visible_scene(a, x, y)) {
         const int ix = min(max((int)floorf(x), a.first_visible_x), a.last_visible_x);
         const int iy = min(max((int)floorf(y), a.first_visible_y), a.last_visible_y);
-        bits = counted(a, a.values[(size_t)ix * a.cells_y + iy]);
+        const size_t cell = (size_t)ix * a.cells_y + iy;
+        float total = a.values[cell];                      // [u] or [u²]
+        for (int other = 0; other < a.other_count; ++other) total += a.other_values[other][cell];
+        bits = counted(a, total);
     }
     a.image[row * a.width + column] = bits;
 }

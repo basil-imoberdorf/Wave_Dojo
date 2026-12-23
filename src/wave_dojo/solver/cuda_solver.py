@@ -26,6 +26,10 @@ flushed to zero. The box doesn't depend on that, only on how far the stencil rea
 **A Checkpoint stays in GPU memory** (``GpuState``): 12 bytes per cell, copied there and back within
 the GPU. It remembers its active region, because finding that needs the values on the CPU.
 
+**Adding waves** (ADR 0008): ``sample_line`` and ``render`` can add the arrays of other solvers. The
+kernel gets a list of their addresses and adds up on the GPU, so one image is copied to the host,
+however many there are. A single solver has no list, and its launches are the same as ever.
+
 **Nothing is compiled when the grid changes:** its shape is an argument of the kernels.
 ``prepare_cuda_solver`` does everything that is slow the first time in a process.
 
@@ -400,6 +404,11 @@ class CudaSolver(Solver):
             return self._field_pairs[0][0]
         return self._grid_arrays["intensity"]
 
+    def _values_of(self, others: Sequence["CudaSolver"], quantity: Quantity) -> np.ndarray:
+        """The addresses of the other solvers' arrays, which a kernel adds to this one's."""
+        self.check_addable(others)
+        return np.array([other._values(quantity).address for other in others], dtype=np.uint64)
+
     @_in_context
     def sample_line(
         self,
@@ -407,23 +416,29 @@ class CudaSolver(Solver):
         end: tuple[float, float],
         sample_count: int,
         quantity: Quantity = Quantity.FIELD,
+        others: Sequence["CudaSolver"] = (),
     ) -> np.ndarray:
         self._check_open()
         x, y = self.sample_positions(start, end, sample_count)  # [cells]
+        other_values = self._values_of(others, quantity)
         arrays: list[GpuArray] = []
         try:
             for values in (x, y):
                 arrays.append(GpuArray.holding(values))
             arrays.append(GpuArray(x.nbytes))
             x_array, y_array, output = arrays
+            if others:
+                arrays.append(GpuArray.holding(other_values))
             arguments = SampleArguments(
                 values=self._values(quantity).address,
+                other_values=arrays[-1].address if others else 0,
                 x=x_array.address,
                 y=y_array.address,
                 output=output.address,
                 cells_x=self.shape[0],
                 cells_y=self.shape[1],
                 sample_count=sample_count,
+                other_count=len(others),
             )
             self._kernels.sample_line.launch_over((sample_count, 1), arguments)
             return output.download((sample_count,))
@@ -441,6 +456,18 @@ class CudaSolver(Solver):
             array = self._frame_arrays[name] = GpuArray(byte_count)
         return array
 
+    def _frame_input(self, name: str, values: np.ndarray) -> GpuArray:
+        """An array with these values for ``render``, in the same memory from Frame to Frame unless
+        their number changes."""
+        array = self._frame_arrays.get(name)
+        if array is None or array.byte_count != values.nbytes:
+            if array is not None:
+                array.free()
+                del self._frame_arrays[name]
+            array = self._frame_arrays[name] = GpuArray(values.nbytes)
+        array.upload(values)
+        return array
+
     @_in_context
     def render(
         self,
@@ -450,6 +477,7 @@ class CudaSolver(Solver):
         colormap: np.ndarray,
         value_range: ValueRange,
         interpolated: bool = True,
+        others: Sequence["CudaSolver"] = (),
     ) -> RenderedImage:
         """See ``Solver.render``. Two launches: the pixels' values with the largest of them, then
         their colours (``wave_kernels.cu``)."""
@@ -458,16 +486,16 @@ class CudaSolver(Solver):
         automatic = isinstance(value_range, AutomaticRange)
         low, high = check_value_range(value_range.fallback if automatic else value_range)
         table = pack_colormap(colormap)
+        other_values = self._values_of(others, quantity)
         pixel_count = geometry.width * geometry.height
         image = self._frame_array("image", 4 * pixel_count)
-        colormap_array = self._frame_array("colormap", table.nbytes)
         largest = self._frame_array("largest", 4)
-        colormap_array.upload(table)
         largest.clear()
         arguments = RenderArguments(
             values=self._values(quantity).address,
+            other_values=self._frame_input("other_values", other_values).address if others else 0,
             image=image.address,
-            colormap=colormap_array.address,
+            colormap=self._frame_input("colormap", table).address,
             largest=largest.address,
             cells_x=geometry.cells_x,
             cells_y=geometry.cells_y,
@@ -475,6 +503,7 @@ class CudaSolver(Solver):
             height=geometry.height,
             samples_per_pixel=geometry.samples_per_pixel,
             colormap_size=table.size,
+            other_count=len(others),
             first_visible_x=geometry.visible_cells_x[0],
             first_visible_y=geometry.visible_cells_y[0],
             last_visible_x=geometry.visible_cells_x[1],

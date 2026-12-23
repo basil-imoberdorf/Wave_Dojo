@@ -1,13 +1,13 @@
 """Validation tests V1 (plane-wave speed), V2 (Snell's law), V3 (Lens focus), V4 (Sponge Layer),
-V5 (energy), V6 (determinism) and V7 (Diffraction grating), SPEC §7 (WP1.5, V2 in WP1.6, V3 in
-WP1.9, V4 in WP1.7, V7 in WP4.2)."""
+V5 (energy), V6 (determinism), V7 (Diffraction grating) and V8 (prism), SPEC §7 (WP1.5, V2 in
+WP1.6, V3 in WP1.9, V4 in WP1.7, V7 in WP4.2, V8 in WP4.4a)."""
 
 import math
 
 import numpy as np
 import pytest
 
-from wave_dojo.app import indices_on_grid
+from wave_dojo.app import indices_on_grid, wavelength_runs
 from wave_dojo.model import (
     SPEED_OF_LIGHT,
     AbsorbingMaterial,
@@ -22,6 +22,7 @@ from wave_dojo.model import (
     GaussianBeam,
     Lens,
     LineSource,
+    Polygon,
     Pose,
     Pulse,
     Rectangle,
@@ -29,12 +30,13 @@ from wave_dojo.model import (
     Scene,
     Source,
 )
-from wave_dojo.raster import rasterize
+from wave_dojo.raster import rasterize, rasterize_several
 from wave_dojo.solver import (
     COURANT_NUMBER,
     COURANT_SQUARED,
     Medium,
     Solver,
+    SolverGroup,
     SolverState,
     discrete_angular_frequency,
     discrete_energy,
@@ -672,6 +674,45 @@ def test_v6_split_runs_and_a_fresh_solver_give_the_same_bits(solver_class, dampe
 GREEN = 0.55e-6  # [m]
 
 
+def plane_waves_on_a_line(
+    samples: np.ndarray, phase_per_step: float, cell_size: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """The plane waves that light in vacuum consists of where it passes an upright line.
+
+    Args:
+        samples: u [steps, cells] on the line, in every cell and in successive steps over two
+            Periods, once the wave is steady [u].
+        phase_per_step: ωΔt of the light [rad].
+        cell_size: dx [m].
+
+    Returns:
+        Their directions [rad] from the x axis, and the power that each one carries through the line
+        [arbitrary unit].
+
+    On the line, u is the real part of U exp(−iωt), with U from a least-squares fit. The Fourier
+    transform of U gives the k_y of the plane waves, and the scheme's dispersion relation,
+    g(s_x) + g(s_y) = (sin(ωΔt/2) / Courant number)², their k_x.
+    """
+    steps, count = samples.shape
+    phases = np.arange(steps) * phase_per_step  # [rad]
+    basis = np.column_stack([np.cos(phases), np.sin(phases), np.ones(steps)])
+    cosine, sine, _ = np.linalg.lstsq(basis, samples, rcond=None)[0]
+    spectrum = np.fft.fft(cosine + 1j * sine, 8 * count)  # 8 times finer steps of k_y
+    along_y = np.fft.fftfreq(8 * count, cell_size) * 2 * math.pi  # [rad/m] k_y
+    of_the_wave = (math.sin(phase_per_step / 2) / COURANT_NUMBER) ** 2  # [-]
+    remaining = of_the_wave - stencil_symbol(np.sin(along_y * cell_size / 2) ** 2)  # [-] g(s_x)
+    travelling = remaining > 0  # the others fade away behind the element
+    sine_squared = 1.5 * (np.sqrt(1 + 4 / 3 * remaining[travelling]) - 1)  # [-] s_x
+    along_x = 2 / cell_size * np.arcsin(np.sqrt(sine_squared))  # [rad/m] k_x
+    directions = np.arctan2(along_y[travelling], along_x)  # [rad]
+    return directions, np.abs(spectrum[travelling]) ** 2 * np.cos(directions)
+
+
+def steps_in_two_periods(phase_per_step: float) -> int:
+    """[-] for light that advances by this phase [rad] per step."""
+    return round(4 * math.pi / phase_per_step)
+
+
 def waves_behind_a_grating(
     solver_class, grating: BasicShape | None, beam_angle: float = 0.0
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -685,10 +726,6 @@ def waves_behind_a_grating(
     Returns:
         Their directions [rad] from the x axis, and the power that each one carries through an
         upright line 14 µm behind the element [arbitrary unit].
-
-    On the line, u is the real part of U exp(−iωt), with U from a least-squares fit over two
-    Periods. The Fourier transform of U gives the k_y of the plane waves, and the scheme's
-    dispersion relation, g(s_x) + g(s_y) = (sin(ωΔt/2) / Courant number)², their k_x.
     """
     cell_size = GREEN / 10  # [m]
     beam = Source(
@@ -717,22 +754,11 @@ def waves_behind_a_grating(
         phase_per_step = solver.sources[0].phase_per_step  # [rad]
         # light needs 73 µm for the steepest way to the line at most. Then the wave settles
         solver.step(round(200e-6 / SPEED_OF_LIGHT / solver.time_step))
-        phases = np.arange(round(4 * math.pi / phase_per_step)) * phase_per_step  # [rad]
-        samples = []
-        for _ in phases:
+        samples = []  # [u]
+        for _ in range(steps_in_two_periods(phase_per_step)):
             samples.append(solver.sample_line(*line, count))
             solver.step(1)
-    basis = np.column_stack([np.cos(phases), np.sin(phases), np.ones(phases.size)])
-    cosine, sine, _ = np.linalg.lstsq(basis, np.array(samples), rcond=None)[0]
-    spectrum = np.fft.fft(cosine + 1j * sine, 8 * count)  # 8 times finer steps of k_y
-    along_y = np.fft.fftfreq(8 * count, cell_size) * 2 * math.pi  # [rad/m] k_y
-    of_the_wave = (math.sin(phase_per_step / 2) / COURANT_NUMBER) ** 2  # [-]
-    remaining = of_the_wave - stencil_symbol(np.sin(along_y * cell_size / 2) ** 2)  # [-] g(s_x)
-    travelling = remaining > 0  # the others fade away behind the element
-    sine_squared = 1.5 * (np.sqrt(1 + 4 / 3 * remaining[travelling]) - 1)  # [-] s_x
-    along_x = 2 / cell_size * np.arcsin(np.sqrt(sine_squared))  # [rad/m] k_x
-    directions = np.arctan2(along_y[travelling], along_x)  # [rad]
-    return directions, np.abs(spectrum[travelling]) ** 2 * np.cos(directions)
+    return plane_waves_on_a_line(np.array(samples), phase_per_step, cell_size)
 
 
 @pytest.mark.parametrize(
@@ -797,3 +823,98 @@ def test_a_glass_grating_that_delays_half_a_wavelength_sends_little_light_straig
     assert straight_on[0] == pytest.approx(0.5, abs=0.05)
     assert straight_on[1] < 0.15
     assert aside[1] > 0.75 and 0.9 < straight_on[1] + aside[1] < 1.01
+
+
+# ============================================
+# V8: EACH WAVELENGTH LEAVES A PRISM IN ITS OWN DIRECTION
+# ============================================
+
+
+PRIMARIES = {"red": 630e-9, "green": 532e-9, "blue": 467e-9}  # [m]
+
+
+def direction_behind_the_prism(arrival: float, index: float) -> float:
+    """Direction [rad] of light that arrived in another [rad], by Snell's law at both faces of an
+    equilateral prism with its base below. Their normals point along ∓30°. n [-] is that of the
+    glass."""
+    tilt = math.pi / 6  # [rad]
+    inside = -tilt + math.asin(math.sin(arrival + tilt) / index)  # [rad]
+    return tilt + math.asin(index * math.sin(inside - tilt))
+
+
+def test_v8_each_wavelength_leaves_a_prism_where_snells_law_says(solver_class):
+    """One collimated white beam, computed as the program will do it: one run per wavelength, all
+    at once. Every colour leaves within 0.5° of the direction for the true n at its wavelength
+    (SPEC §7 V8). The glass has the strong dispersion of an Abbe number of 10, so red and blue
+    leave 8° apart. With n at the Design Wavelength for all, both would be 4° off.
+
+    At 12 cells per 467 nm. In the glass, green light runs along the x axis (minimum deviation)."""
+    glass = CustomIndexMaterial(refractive_index=1.7, abbe_number=10.0)
+    side, lead, waist = 55e-6, 34e-6, 8e-6  # [m]
+    width, height = 92e-6, 74e-6  # [m]
+    centre_x, centre_y = 59e-6, 45e-6  # [m] of the prism, halfway up
+    cell_size = PRIMARIES["blue"] / 12  # [m]
+
+    def true_index(colour: str) -> float:
+        return glass.refractive_index_at(GREEN, PRIMARIES[colour])  # [-]
+
+    arrival = math.asin(true_index("green") * math.sin(math.pi / 6)) - math.pi / 6  # [rad]
+    half, top = side / 2, side * math.sqrt(3) / 4  # [m]
+    prism = BasicShape(
+        pose=Pose(centre_x, centre_y),
+        geometry=Polygon(vertices=((-half, -top), (half, -top), (0.0, top))),
+        material=glass,
+    )
+    lamp = Pose(  # the beam meets the middle of the first face
+        centre_x - side / 4 - lead * math.cos(arrival), centre_y - lead * math.sin(arrival), arrival
+    )
+    scene = Scene(
+        width=width,
+        height=height,
+        cell_size=cell_size,
+        design_wavelength=GREEN,
+        edges=Edges.uniform(EdgeKind.ABSORBING),
+        optical_elements=[prism],
+        sources=[
+            Source(
+                pose=lamp,
+                amplitude=1.0,
+                shape=GaussianBeam(waist=waist, one_sided=True),
+                time_signal=ContinuousWave.with_default_ramp(GREEN),
+                wavelength=wavelength,
+            )
+            for wavelength in PRIMARIES.values()
+        ],
+    )
+    runs = wavelength_runs(scene)
+    assert [run.wavelength for run in runs] == list(PRIMARIES.values())
+    rasterized = rasterize_several(scene, [run.refractive_indices for run in runs])
+    count = round(height / cell_size)  # [-]
+    line_x = (math.floor((centre_x + half + 1e-6) / cell_size) + 0.5) * cell_size  # [m]
+    line = [(line_x, 0.5 * cell_size), (line_x, (count - 0.5) * cell_size)]  # [m]
+    with SolverGroup(solver_class) as group:
+        group.load(
+            [Medium.from_rasterized(one, GREEN) for one in rasterized],
+            [run.sources for run in runs],
+            GREEN,
+        )
+        phases = [solver.sources[0].phase_per_step for solver in group.solvers]  # [rad]
+        # 34 µm to the prism, 48 µm of optical path in it, 20 µm to the line. Then the light that
+        # goes round in the prism once more settles
+        group.step(round(150e-6 / SPEED_OF_LIGHT / group.time_step))
+        samples = []  # [u] [step][run][cell]
+        for _ in range(steps_in_two_periods(min(phases))):
+            samples.append([solver.sample_line(*line, count) for solver in group.solvers])
+            group.step(1)
+    samples = np.array(samples)
+    for run, (colour, phase_per_step) in enumerate(zip(PRIMARIES, phases, strict=True)):
+        steps = steps_in_two_periods(phase_per_step)
+        directions, power = plane_waves_on_a_line(samples[:steps, run], phase_per_step, cell_size)
+        expected = math.degrees(direction_behind_the_prism(arrival, true_index(colour)))  # [°]
+        near = np.abs(np.degrees(directions) - expected) < 4
+        strong = near & (power > 0.1 * power[near].max())
+        measured = math.degrees(np.average(directions[strong], weights=power[strong]))  # [°]
+        share = power[near].sum() / power.sum()  # [-]
+        print(f"V8: {colour} at {measured:.2f}° ({expected:.2f}°), {share:.1%} of the light")
+        assert measured == pytest.approx(expected, abs=0.5)
+        assert share > 0.9

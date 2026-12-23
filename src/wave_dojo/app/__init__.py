@@ -9,7 +9,9 @@ they start.
   longest seek, cells per wavelength and warnings (``estimates``).
 - ``Simulation``: Precompute and seek, synchronous, on one thread (``simulation``).
   ``simulation_inputs(project)`` is what a Precompute depends on.
-- ``indices_on_grid``: every n corrected for the grid, as the solver gets it (``glass_on_grid``).
+- ``wavelength_runs``: which Sources and which n belong to each wavelength in use
+  (``wavelength_runs``). ``indices_on_grid``: every n corrected for the grid, as the solver gets it
+  (``glass_on_grid``).
 - ``SimulationWorker``: a dedicated thread that owns the Simulation. Other threads talk
   to it through futures (``worker``).
 - ``MachineCalibration``: this machine's measured speeds, cached once per machine
@@ -271,6 +273,7 @@ from wave_dojo.app.simulation import (
     simulation_inputs,
 )
 from wave_dojo.app.user_settings import UserSettings, default_user_folder
+from wave_dojo.app.wavelength_runs import WavelengthRun, wavelength_runs
 from wave_dojo.app.worker import PrecomputeJob, SimulationWorker
 
 __all__ = [
@@ -349,6 +352,7 @@ __all__ = [
     "UserSettings",
     "ViewRequest",
     "WaveOrigin",
+    "WavelengthRun",
     "absorption_length_from_damping",
     "add_node",
     "attach_node",
@@ -444,6 +448,7 @@ __all__ = [
     "type_name",
     "value_range_of",
     "views_are_linked",
+    "wavelength_runs",
     "with_colormap",
     "with_design_wavelength",
     "with_wavelength",

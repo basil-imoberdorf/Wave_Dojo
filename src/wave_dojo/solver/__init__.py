@@ -3,10 +3,11 @@
 
 This package's top level doesn't touch the GPU, so app services can use the interface, the scheme
 (time step, estimates) and the Source rasterization without one. The solver itself is
-``wave_dojo.solver.cuda_solver`` (ADR 0007). It needs nothing but NVIDIA's driver.
+``wave_dojo.solver.cuda_solver`` (ADR 0007). It needs nothing but NVIDIA's driver. Several of them,
+one per wavelength, act as one in a ``SolverGroup`` (ADR 0008).
 """
 
-from wave_dojo.solver.interface import Medium, Quantity, SavedState, Solver, SolverState
+from wave_dojo.solver.interface import Medium, Quantity, SavedState, Solver, SolverState, Waves
 from wave_dojo.solver.scheme import (
     COURANT_NUMBER,
     COURANT_SQUARED,
@@ -22,6 +23,7 @@ from wave_dojo.solver.scheme import (
     stencil_symbol_slope,
     updates_intensity,
 )
+from wave_dojo.solver.solver_group import GroupState, SolverGroup
 from wave_dojo.solver.sources import GridSource, SignalKind, grid_source, source_increment
 
 __all__ = [
@@ -29,12 +31,15 @@ __all__ = [
     "COURANT_SQUARED",
     "INTENSITY_TIME_CONSTANT_IN_PERIODS",
     "GridSource",
+    "GroupState",
     "Medium",
     "Quantity",
     "SavedState",
     "SignalKind",
     "Solver",
+    "SolverGroup",
     "SolverState",
+    "Waves",
     "discrete_angular_frequency",
     "discrete_energy",
     "grid_source",

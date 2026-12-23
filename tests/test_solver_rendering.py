@@ -344,6 +344,75 @@ def test_raw_values_of_the_gpu_are_those_of_the_reference(
     assert_same_image(image, reference)
 
 
+# ============================================
+# THE SUM OF SEVERAL WAVES (WP4.4a)
+# ============================================
+
+
+@pytest.fixture(scope="module")
+def three_waves(make_solver):
+    """Three waves [u] of different size and their solvers, with the squares as Intensities."""
+    medium = open_medium((220, 170), sponge_cells=10)
+    wave = noisy_wave(medium)
+    fields = [wave, 0.6 * wave[::-1], np.float32(-0.8) * wave[:, ::-1]]
+    fields[1][3, 3] = 50.0  # [u] in the Sponge Layer, no view may show it
+    return fields, [make_solver(medium, field, field**2) for field in fields]
+
+
+@pytest.mark.parametrize("interpolated", [True, False], ids=["interpolated", "raw"])
+@pytest.mark.parametrize("value_range", ["fixed", "automatic"])
+@pytest.mark.parametrize("quantity", list(Quantity))
+@pytest.mark.parametrize(("view_cells", "output_size"), VIEWS_AND_SIZES)
+def test_the_image_of_a_sum_is_that_of_the_reference(
+    three_waves, view_cells, output_size, quantity, value_range, interpolated
+):
+    fields, (solver, *others) = three_waves
+    view = tuple(value * CELL_SIZE for value in view_cells)
+    values, scale = (
+        (fields, FIELD_FALLBACK)
+        if quantity is Quantity.FIELD
+        else ([field**2 for field in fields], INTENSITY_FALLBACK)
+    )
+    if value_range == "automatic":
+        scale = AutomaticRange(fallback=scale, divisor=1.3)
+    image = solver.render(
+        view, output_size, quantity, index_table(), scale, interpolated, others=others
+    )
+    geometry = solver.render_geometry(view, output_size)
+    reference = render_reference(
+        values[0], geometry, index_table(), scale, interpolated, others=values[1:]
+    )
+    if interpolated:  # positions are rounded, as for one wave
+        assert image.value_range == pytest.approx(reference.value_range, rel=1.5e-5)
+    else:
+        assert image.value_range == reference.value_range
+    assert_same_image(image, reference)
+    alone = solver.render(view, output_size, quantity, index_table(), scale, interpolated)
+    assert np.count_nonzero(decode(alone) != decode(image)) > 0.5 * np.count_nonzero(
+        decode(image) >= 0
+    )
+
+
+def test_the_automatic_range_is_that_of_the_sum_and_not_of_the_waves(make_solver):
+    """Two waves that cancel out except in one place."""
+    medium = open_medium((40, 40))
+    field = np.full(medium.shape, 0.75, dtype=np.float32)  # [u]
+    opposite = -field
+    opposite[20:24, 20:24] = -0.5  # [u]
+    solver, other = make_solver(medium, field), make_solver(medium, opposite)
+    image = solver.render(
+        whole_view(medium),
+        (40, 40),
+        Quantity.FIELD,
+        index_table(),
+        AutomaticRange(fallback=FIELD_FALLBACK),
+        others=[other],
+    )
+    assert image.value_range == (-0.25, 0.25)
+    index = decode(image)
+    assert (index[21, 21], index[5, 5]) == (256, 128)
+
+
 def test_every_pixel_of_a_cell_has_the_colour_of_its_own_value(make_solver):
     """Compared with the solver's state, without the reference. The view cuts cells on all sides,
     and reaches beyond the Scene at the right, where a cell of the Sponge Layer follows."""

@@ -22,7 +22,15 @@ from wave_dojo.app.estimates import active_tiles_per_launch
 from wave_dojo.app.gpu_memory import MEMORY_BLOCK, whole_blocks
 from wave_dojo.model.project_json import load_project
 from wave_dojo.raster import grid_layout, rasterize
-from wave_dojo.solver import Medium, SolverState, cuda_driver, cuda_kernels, cuda_solver
+from wave_dojo.solver import (
+    Medium,
+    Quantity,
+    SolverGroup,
+    SolverState,
+    cuda_driver,
+    cuda_kernels,
+    cuda_solver,
+)
 from wave_dojo.solver.active_region import CellBox
 from wave_dojo.solver.cuda_driver import (
     CudaError,
@@ -36,6 +44,7 @@ from wave_dojo.solver.tile_sources import touched_tiles
 
 REQUIRED_CELL_UPDATES_PER_SECOND = 40e9  # [1/s] acceptance of WP3.2
 LONGEST_MEDIUM_LOADING = 0.020  # [s] at 2048², acceptance of WP3.2
+DESIGN_WAVELENGTH = 550e-9  # [m]
 
 
 # ============================================
@@ -303,6 +312,68 @@ def test_a_saved_state_that_fails_leaves_no_memory_behind(allocated, monkeypatch
             with pytest.raises(CudaError):
                 solver.save_state()
         assert allocated == before
+
+
+def draw_something(waves) -> None:
+    """A small image and a short line."""
+    medium = waves.medium
+    left, bottom = medium.origin  # [m]
+    right, top = (  # [m]
+        low + cells * medium.cell_size
+        for low, cells in zip(medium.origin, medium.shape, strict=True)
+    )
+    colormap = np.zeros((256, 4), dtype=np.uint8)
+    waves.render((left, bottom, right, top), (50, 40), Quantity.FIELD, colormap, (-1.0, 1.0))
+    waves.sample_line((left, bottom), (right, top), 30)
+
+
+def test_a_group_with_fewer_waves_gives_the_memory_of_the_others_back(allocated):
+    """From one to three waves and back (WP4.4a)."""
+    media = [random_medium(seed=seed) for seed in range(3)]
+    with SolverGroup(CudaSolver) as group:
+        group.load(media[:1], [()], DESIGN_WAVELENGTH)
+        draw_something(group)
+        alone = sum(allocated.values())  # [byte]
+        group.load(media, [()] * 3, DESIGN_WAVELENGTH)
+        draw_something(group)
+        group.save_state().free()
+        assert sum(allocated.values()) > 2.5 * alone  # the image is there only once
+        group.load(media[:1], [()], DESIGN_WAVELENGTH)
+        draw_something(group)
+        addresses = 2 * 8  # [byte] of the two other waves, kept for the next image
+        assert sum(allocated.values()) == alone + addresses
+    assert allocated == {}
+
+
+def test_a_group_that_cant_be_loaded_or_saved_leaves_no_memory_behind(allocated, monkeypatch):
+    """The memory runs out at the third solver, and at the second state."""
+    media = [random_medium(seed=seed) for seed in range(3)]
+    made = []
+
+    def make_two(medium):
+        if len(made) == 2:
+            raise CudaError("cuMemAlloc_v2", "CUDA_ERROR_OUT_OF_MEMORY", "out of memory")
+        made.append(CudaSolver(medium))
+        return made[-1]
+
+    group = SolverGroup(make_two)
+    with pytest.raises(CudaError, match="out of memory"):
+        group.load(media, [()] * 3, DESIGN_WAVELENGTH)
+    assert len(made) == 2 and group.solvers == () and allocated == {}
+
+    made.clear()
+    group.load(media[:2], [()] * 2, DESIGN_WAVELENGTH)  # it can be used again
+    before = dict(allocated)
+
+    def fail():
+        raise CudaError("cuMemAlloc_v2", "CUDA_ERROR_OUT_OF_MEMORY", "out of memory")
+
+    monkeypatch.setattr(group.solvers[1], "save_state", fail)
+    with pytest.raises(CudaError, match="out of memory"):
+        group.save_state()
+    assert allocated == before
+    group.close()
+    assert allocated == {}
 
 
 def test_new_grids_and_cancelled_precomputes_leave_no_memory_behind(allocated):

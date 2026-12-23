@@ -26,12 +26,17 @@ is what the view shows, after averaging, so the brightest pixel gets the end of 
 the one cell in which its centre lies. Zoomed in, a cell is an even square of its own value. Zoomed
 out, most cells are left out, so fringes can alias to patterns that aren't in the waves.
 
+**The sum of several waves** (ADR 0008): each grid field gets its own pixel values by steps 2 and 3,
+or as raw values. They are added in the order given, and the sum is scaled and coloured. An
+``AutomaticRange`` is therefore that of the sum.
+
 Image layout: ``(height, width, 4)`` uint8 RGBA, **row 0 at the bottom of the view** (the
 smallest y), like the Scene's y axis and pyqtgraph's view boxes. Flip it (``np.flipud``) for a
 conventional top-down image file.
 """
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -255,6 +260,7 @@ def render_reference(
     colormap: np.ndarray,
     value_range: ValueRange,
     interpolated: bool = True,
+    others: Sequence[np.ndarray] = (),
 ) -> RenderedImage:
     """The NumPy reference of ``Solver.render``, in float32 like the GPU (see module docstring).
 
@@ -265,9 +271,9 @@ def render_reference(
         value_range: (low, high), mapped to the first and last table entry, or an
             AutomaticRange.
         interpolated: False: every pixel takes the value of the cell in which its centre lies.
+        others: grid fields of the same shape and unit that are added to it.
     """
     table = check_colormap(colormap)
-    values = np.asarray(values, dtype=np.float32)
     g = geometry
     f32 = np.float32
     columns = np.arange(g.width, dtype=f32)
@@ -280,12 +286,17 @@ def render_reference(
         & (centre_x[None, :] >= f32(g.visible_left))
         & (centre_x[None, :] <= f32(g.visible_right))
     )  # [height, width]
-    if interpolated:
-        pixels = _interpolated_pixels(values, g)
-    else:
-        ix = np.clip(np.floor(centre_x).astype(np.int64), *g.visible_cells_x)  # [width]
-        iy = np.clip(np.floor(centre_y).astype(np.int64), *g.visible_cells_y)  # [height]
-        pixels = values[ix[None, :], iy[:, None]]  # [height, width]
+    ix = np.clip(np.floor(centre_x).astype(np.int64), *g.visible_cells_x)  # [width]
+    iy = np.clip(np.floor(centre_y).astype(np.int64), *g.visible_cells_y)  # [height]
+
+    def pixels_of(values: np.ndarray) -> np.ndarray:
+        """One field's value in every pixel [height, width]."""
+        values = np.asarray(values, dtype=np.float32)
+        return _interpolated_pixels(values, g) if interpolated else values[ix[None, :], iy[:, None]]
+
+    pixels = pixels_of(values)
+    for other in others:
+        pixels = pixels + pixels_of(other)
     if isinstance(value_range, AutomaticRange):
         largest = np.max(np.abs(pixels), where=inside, initial=f32(0.0))
         automatic_high = largest / f32(value_range.divisor)
