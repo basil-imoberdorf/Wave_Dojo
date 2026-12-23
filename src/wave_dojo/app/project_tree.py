@@ -7,6 +7,9 @@ and the groups Sources, Optical Elements and Probes once they have entries.
 **Names** need not be unique and may be empty. Entries that would read the same get a number:
 three nameless Rectangles are "Rectangle #1" to "Rectangle #3". Messages about overlaps use the
 same names, so that the user finds the element in the tree.
+
+**Switched off.** An entry says both what is set at its node (``enabled``, which its eye shows and
+switches) and whether the waves ignore it (``is_off``). They differ on an Optical Axis that is off.
 """
 
 from collections import Counter
@@ -46,6 +49,8 @@ class TreeEntry:
     name: str = ""  # the node's own name, which may be empty
     kind: str = ""  # what kind of node it is: "Lens"
     tooltip: str = ""
+    enabled: bool | None = None  # the node's own setting. None: it is always on
+    is_off: bool = False  # Switched off itself, or with its Optical Axis
     children: tuple["TreeEntry", ...] = ()
 
     @property
@@ -93,24 +98,37 @@ def tree_entries(project: Project) -> tuple[TreeEntry, ...]:
     """Everything below the root, in order."""
     names = tree_names(project)
 
-    def entry(path: NodePath, children: tuple[TreeEntry, ...] = ()) -> TreeEntry:
+    def entry(
+        path: NodePath, children: tuple[TreeEntry, ...] = (), axis_is_off: bool = False
+    ) -> TreeEntry:
         node = node_at(project, path)
         name, kind = getattr(node, "name", ""), type_name(node)
+        enabled = getattr(node, "enabled", None)
+        tooltip = f"{name} ({kind})" if name else kind
+        if enabled is False:
+            tooltip += ", switched off"
+        elif axis_is_off:
+            tooltip += ", off with its Optical Axis"
         return TreeEntry(
             text=names[path],
             path=path,
             name=name,
             kind=kind,
-            tooltip=f"{name} ({kind})" if name else kind,
+            tooltip=tooltip,
+            enabled=enabled,
+            is_off=enabled is False or axis_is_off,
             children=children,
         )
 
     def with_attached(path: NodePath) -> TreeEntry:
         node = node_at(project, path)
-        count = len(node.entries) if isinstance(node, OpticalAxis) else 0
-        return entry(
-            path, tuple(entry(NodePath(path.group, path.index, index)) for index in range(count))
+        if not isinstance(node, OpticalAxis):
+            return entry(path)
+        attached = tuple(
+            entry(NodePath(path.group, path.index, index), axis_is_off=not node.enabled)
+            for index in range(len(node.entries))
         )
+        return entry(path, attached)
 
     groups = []
     for group, title in GROUP_TITLES.items():

@@ -5,6 +5,9 @@ waves.
 line would vanish on Red-White-Blue. All halos are drawn first, so that none covers another line.
 The selected node comes last, with thicker lines.
 
+**What is Switched off** is dashed and paler, and what is filled otherwise, such as a Point Source,
+is hollow. Its halo has the same gaps, so that the waves show through them.
+
 **Caching.** Every Frame repaints the whole view, and drawing smooth lines takes several times as
 long as copying an image. So there are two caches, and a Frame only copies:
 
@@ -29,6 +32,7 @@ at the same place. It turns with its element. That of a virtual Focal point is d
 """
 
 import math
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 import numpy as np
@@ -70,6 +74,8 @@ SELECTED_EXTRA_WIDTH = 2.0  # [px] added for the selected node
 HALO_WIDTH = 1.5  # [px] on each side of a line
 ZOOM_TOLERANCE = 1e-6  # [-] relative: zooms this close share their outlines
 DASHES = (7.0, 5.0)  # [px] line and gap of an Optical Axis
+SWITCHED_OFF_DASHES = (4.0, 4.0)  # [px] line and gap of everything that is Switched off
+PALE_GREY = 110  # [-] of 255: what is Switched off has its colour mixed with as much of this grey
 CLIP_MARGIN = 12.0  # [px] lines go on this far beyond the picture, so that no end shows
 TILE_SIZE = 64  # [px] device pixels
 MOVING_MARGIN = 14.0  # [px] around the points of a dragged outline, for its lines and its handle
@@ -444,25 +450,41 @@ class _Paths:
     """An Outline as a painter needs it."""
 
     style: OverlayStyle
-    lines: QPainterPath
+    switched_off: bool
+    lines: tuple[QPainterPath, ...]  # the visible parts
+    dash_starts: tuple[float, ...]  # [px] of each part along its line: dashes stay while panning
     filled: QPainterPath
-    dash_start: float  # [px] of the visible part, along the line
+
+    @property
+    def dashes(self) -> tuple[float, float] | None:
+        """Line and gap [px], or None for a solid line."""
+        if self.switched_off:
+            return SWITCHED_OFF_DASHES
+        return DASHES if self.style is OverlayStyle.OPTICAL_AXIS else None
+
+    @property
+    def colour(self) -> QColor:
+        colour = LINE_COLOURS[self.style]
+        if not self.switched_off:
+            return colour
+        return QColor(*((part + PALE_GREY) // 2 for part in colour.toTuple()[:3]))
 
 
 def _paths(outline: Outline, viewport: Viewport) -> _Paths:
-    lines, filled = QPainterPath(), QPainterPath()
-    dash_start = 0.0  # [px]
+    lines, dash_starts, filled = [], [], QPainterPath()
     for line in outline.lines:
         if line.filled:  # as small as a dot, so there is nothing to cut off
             filled.addPolygon(viewport.to_pixels(line.points))
             filled.closeSubpath()
             continue
         for piece in pieces_within(line, viewport.rectangle(CLIP_MARGIN)):
-            lines.addPolygon(viewport.to_pixels(piece.points))
+            path = QPainterPath()
+            path.addPolygon(viewport.to_pixels(piece.points))
             if piece.closed:
-                lines.closeSubpath()
-            dash_start = piece.start / viewport.pixel_size
-    return _Paths(outline.style, lines, filled, dash_start)
+                path.closeSubpath()
+            lines.append(path)
+            dash_starts.append(piece.start / viewport.pixel_size)
+    return _Paths(outline.style, outline.switched_off, tuple(lines), tuple(dash_starts), filled)
 
 
 def _pen(colour: QColor, width: float) -> QPen:
@@ -487,16 +509,32 @@ def draw_outlines(
         ]
         widths = [_line_width(paths.style, selected) for paths in group]  # [px]
         for paths, width in zip(group, widths, strict=True):
-            painter.strokePath(_joined(paths), _pen(HALO_COLOUR, width + 2 * HALO_WIDTH))
+            halo = _pen(HALO_COLOUR, width + 2 * HALO_WIDTH)
+            if paths.switched_off:
+                painter.strokePath(paths.filled, halo)
+                _stroke_dashed(painter, paths, halo)
+            else:
+                painter.strokePath(_joined((*paths.lines, paths.filled)), halo)
         for paths, width in zip(group, widths, strict=True):
-            pen = _pen(LINE_COLOURS[paths.style], width)
-            painter.fillPath(paths.filled, pen.color())
+            pen = _pen(paths.colour, width)
+            if not paths.switched_off:
+                painter.fillPath(paths.filled, pen.color())
             painter.strokePath(paths.filled, pen)
-            if paths.style is OverlayStyle.OPTICAL_AXIS:  # a pen counts dashes in its widths
-                pen.setCapStyle(Qt.PenCapStyle.FlatCap)
-                pen.setDashPattern([length / width for length in DASHES])
-                pen.setDashOffset(paths.dash_start % sum(DASHES) / width)
-            painter.strokePath(paths.lines, pen)
+            if paths.dashes is None:
+                painter.strokePath(_joined(paths.lines), pen)
+            else:
+                _stroke_dashed(painter, paths, pen)
+
+
+def _stroke_dashed(painter: QPainter, paths: _Paths, pen: QPen) -> None:
+    """Draw the lines of an outline with its dashes."""
+    dashes, width = paths.dashes, pen.widthF()  # [px]
+    pen = QPen(pen)
+    pen.setCapStyle(Qt.PenCapStyle.FlatCap)
+    pen.setDashPattern([length / width for length in dashes])  # a pen counts them in its widths
+    for path, start in zip(paths.lines, paths.dash_starts, strict=True):
+        pen.setDashOffset(start % sum(dashes) / width)
+        painter.strokePath(path, pen)
 
 
 def _line_width(style: OverlayStyle, selected: bool) -> float:
@@ -505,10 +543,11 @@ def _line_width(style: OverlayStyle, selected: bool) -> float:
     return (SINGLE_LINE_WIDTH if single else LINE_WIDTH) + SELECTED_EXTRA_WIDTH * selected
 
 
-def _joined(paths: _Paths) -> QPainterPath:
+def _joined(paths: Iterable[QPainterPath]) -> QPainterPath:
     """Everything in one path: a halo stroked at once is equally dark where its parts meet."""
-    joined = QPainterPath(paths.lines)
-    joined.addPath(paths.filled)
+    joined = QPainterPath()
+    for path in paths:
+        joined.addPath(path)
     return joined
 
 

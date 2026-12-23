@@ -266,6 +266,29 @@ def test_valid_polygon_is_stored_as_tuples():
 # ============================================
 
 
+def test_switched_off_is_true_or_false_and_nothing_else():
+    for build in (
+        lambda value: make_lens(enabled=value),
+        lambda value: CurvedMirror(radius=1e-5, clear_aperture=1e-6, thickness=1e-6, enabled=value),
+        lambda value: BasicShape(geometry=Circle(radius=1e-6), material=GLASS, enabled=value),
+        lambda value: OpticalAxis(pose=Pose(), enabled=value),
+        lambda value: Probe(pose=Pose(), length=1e-6, enabled=value),
+    ):
+        assert build(True).enabled and not build(False).enabled
+        with pytest.raises(ProjectError, match=r"\.enabled must be True or False, got 0"):
+            build(0)
+
+
+def test_a_switched_off_element_must_suit_the_design_wavelength_too():
+    """So that switching it on is always possible."""
+    glass = LibraryMaterial(name="N-BK7")
+    with pytest.raises(ProjectError, match="design_wavelength"):
+        make_scene(
+            design_wavelength=10e-6,
+            optical_elements=[make_lens(pose=Pose(), material=glass, enabled=False)],
+        )
+
+
 def test_free_element_without_pose_is_rejected():
     with pytest.raises(ProjectError, match=r"optical_elements\[0\].*needs a Pose"):
         make_scene(optical_elements=[make_lens(pose=None)])

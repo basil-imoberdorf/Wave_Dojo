@@ -81,10 +81,15 @@ DESCRIPTIONS = {
 
 
 def scene_hint(project: Project, builder_shown: bool) -> tuple[str, str] | None:
-    """What the views say while there is no Source, as a title and a text. None: nothing."""
+    """What the views say while no Source emits, as a title and a text. None: nothing."""
     scene = project.scene
-    if scene.sources:
+    if scene.enabled_sources:
         return None
+    if scene.sources:
+        return (
+            "All Sources are switched off, so there are no waves",
+            "Switch one on: click the eye beside it in the Project tree, or select it and press H.",
+        )
     if scene.optical_elements:
         title = "There is no Source yet, so there are no waves"
         text = "Drag one from the Builder onto this view, for example a Line Source."

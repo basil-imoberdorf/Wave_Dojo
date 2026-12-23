@@ -607,6 +607,8 @@ def test_the_context_menu_selects_the_node_and_has_the_actions(hands):
         "Delete",
         "Move up",
         "Move down",
+        "Switch off",
+        "Reverse",
     ]
     menu.close()
     settle()

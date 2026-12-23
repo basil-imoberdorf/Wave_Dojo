@@ -263,6 +263,29 @@ def test_a_source_is_two_sided_unless_the_file_says_otherwise(shape):
         read({"type": "point", "one_sided": True})
 
 
+def test_a_node_is_on_unless_the_file_says_otherwise(full_project):
+    """Files from before WP3.8 don't have the key. What is on an Optical Axis keeps its own."""
+    data = project_to_dict(full_project)
+    scene = data["scene"]
+    axis = scene["optical_elements"][1]
+    attached = [entry["element"] for entry in axis["entries"]]
+    nodes = [*scene["optical_elements"], *attached, *scene["sources"], *scene["probes"]]
+    assert len(nodes) == 12
+    for node in nodes:
+        assert node.pop("enabled") is True
+    assert project_from_dict(data) == full_project
+    for node in nodes:
+        node["enabled"] = False
+        changed = project_from_dict(data)
+        assert changed != full_project
+        assert project_from_json(project_to_json(changed)) == changed
+        assert project_to_json(changed).count('"enabled": false') == 1
+        node["enabled"] = "no"
+        with pytest.raises(ProjectError, match=r"enabled: expected true or false, got string 'no'"):
+            project_from_dict(data)
+        del node["enabled"]
+
+
 def test_linked_display_settings_are_null():
     data = project_to_dict(project_from_dict(minimal_project_dict()))
     assert data["display"]["intensity_gain"] is None

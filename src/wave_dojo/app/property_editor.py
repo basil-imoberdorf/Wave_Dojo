@@ -71,7 +71,7 @@ from wave_dojo.app.properties import (
     position_unit,
 )
 from wave_dojo.app.user_settings import UserSettings
-from wave_dojo.model import Project, ProjectError, Scene, Source
+from wave_dojo.model import AxisEntry, Project, ProjectError, Scene, Source
 from wave_dojo.model.sources import TIME_SIGNAL_TYPES
 
 WAVELENGTH_PATH: Path = ("wavelength",)  # of a Source
@@ -422,7 +422,7 @@ class PropertyEditor:
         if path is not None:
             base = (axis_entry_at if path.is_attached else node_at)(self._project, path)
         same_node = not opened and path == self.path
-        if not (same_node and (base == self._base or self._only_the_pose_differs(base))):
+        if not (same_node and (base == self._base or self._leaves_the_draft_alone(base))):
             dropped = list(dict.fromkeys(self._touched.values()))
             self._clear()
             if dropped and not opened:
@@ -430,12 +430,19 @@ class PropertyEditor:
         self.path, self._base = path, base
         self._on_change()
 
-    def _only_the_pose_differs(self, base: object) -> bool:
-        """Whether the node was only moved or rotated, and the Draft has nothing to do with that."""
-        if any(path[0] == "pose" for path in (*self._changes, *self._texts)):
-            return False
-        pose = getattr(self._base, "pose", None)
-        return pose is not None and replace(base, pose=pose) == self._base
+    def _leaves_the_draft_alone(self, base: object) -> bool:
+        """Whether the node was only switched off or on, moved or rotated, and the Draft has nothing
+        to do with that."""
+        before = self._base
+        if isinstance(before, AxisEntry):
+            element = replace(base.element, enabled=before.element.enabled)
+            return replace(base, element=element) == before
+        if getattr(before, "pose", None) is None:
+            return False  # the Scene or the settings
+        base = replace(base, enabled=before.enabled)
+        if not any(path[0] == "pose" for path in (*self._changes, *self._texts)):
+            base = replace(base, pose=before.pose)
+        return base == before
 
     def _is_replaced(self, path: Path) -> bool:
         """Whether the Draft has another object at or above a path, such as another kind."""

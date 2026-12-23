@@ -25,7 +25,7 @@ they start.
 - ``ProjectFiles``: the file the open Project belongs to, the recent files and the recovery copy
   (``project_files``, ``user_settings``, ``recovery``).
 - ``NodePath``, ``Edit`` and the edit operations: functions from a Project to a changed one
-  (``edits``).
+  (``edits``). Among them ``switch_node`` (off and on) and ``reverse_node``.
 - ``new_project`` and ``builder_node``: an empty Project, and what a Builder item adds
   (``defaults``).
 - ``PropertyEditor``: what the Properties panel shows of the selected node, and what typing in it
@@ -106,6 +106,7 @@ from wave_dojo.app.edits import (
     NodePath,
     add_node,
     axis_entry_at,
+    can_be_reversed,
     delete_node,
     display_name,
     duplicate_node,
@@ -115,7 +116,10 @@ from wave_dojo.app.edits import (
     place_node,
     rename_node,
     replace_node,
+    reverse_node,
+    reversed_element,
     shift_node,
+    switch_node,
     type_name,
 )
 from wave_dojo.app.estimates import (
@@ -269,6 +273,7 @@ __all__ = [
     "add_node",
     "axis_entry_at",
     "builder_node",
+    "can_be_reversed",
     "cells_per_vacuum_wavelength",
     "cells_per_wavelength",
     "checkpoint_memory",
@@ -316,6 +321,8 @@ __all__ = [
     "render_frame",
     "replace_node",
     "resting_point",
+    "reverse_node",
+    "reversed_element",
     "rotation_handle",
     "round_to_step",
     "save_calibration",
@@ -327,6 +334,7 @@ __all__ = [
     "simulation_inputs",
     "solver_gpu_memory",
     "steps_per_period",
+    "switch_node",
     "tidy_step",
     "total_steps",
     "tree_entries",

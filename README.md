@@ -47,6 +47,8 @@ While the new waves are being computed, the old ones are shown in grey with stri
 | Cancel a drag, or deselect | Esc |
 | Enter exact values | type them in the Properties panel, then press Enter. Other units work too, such as `550 nm`, `20 fs` or `25 %` |
 | Rename, duplicate, delete | F2, Ctrl+D, Delete |
+| See what something does | switch it off and on again: click the eye beside it in the Project tree, or select it and press H |
+| Turn a Lens or mirror front to back | *Edit → Reverse* |
 | Undo, redo | Ctrl+Z, Ctrl+Y |
 | Zoom | mouse wheel |
 | Pan | drag anywhere except on the selected item, or drag with the middle button |

@@ -1,5 +1,6 @@
 """The header strip above each view (SPEC §6): title, colormap, Gain, auto scale, the link between
-the views, the colour bar and the close button.
+the views, the colour bar and the close button. The last visible view can't be closed: in the place
+of its close button it has one that brings the other view back.
 
 ``ViewHeader`` only shows the Display settings and reports what the user does, by signals. The
 window puts the change into the document, which comes back through ``show_display``.
@@ -182,6 +183,35 @@ def link_icon(widget: QWidget, size: int) -> QIcon:
     return icon
 
 
+def reopen_icon(widget: QWidget, size: int, quantity: Quantity) -> QIcon:
+    """The two views above each other: the visible one as a frame, and in the place of the closed
+    one a plus.
+
+    Args:
+        widget: gives the colour and the screen's pixel ratio.
+        size: edge length [px].
+        quantity: of the visible view.
+    """
+    ratio = widget.devicePixelRatioF()  # [-] device pixels per logical pixel
+    pixmap = QPixmap(round(size * ratio), round(size * ratio))
+    pixmap.setDevicePixelRatio(ratio)
+    pixmap.fill(QColor(0, 0, 0, 0))
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(QPen(widget.palette().color(QPalette.ColorRole.ButtonText), 0.09 * size))
+    upper, lower = 0.08 * size, 0.6 * size  # [px] the tops of the two places
+    field_is_visible = quantity is Quantity.FIELD
+    visible_top, closed_top = (upper, lower) if field_is_visible else (lower, upper)
+    height = 0.32 * size  # [px]
+    painter.drawRect(QRectF(0.08 * size, visible_top, 0.84 * size, height))
+    middle = QPointF(size / 2, closed_top + height / 2)
+    arm = 0.2 * size  # [px]
+    painter.drawLine(middle - QPointF(arm, 0), middle + QPointF(arm, 0))
+    painter.drawLine(middle - QPointF(0, arm), middle + QPointF(0, arm))
+    painter.end()
+    return QIcon(pixmap)
+
+
 class ToggleButton(QToolButton):
     """A button that stays pressed, in the highlight colour: Fusion's dark palette alone hardly
     shows the difference."""
@@ -207,6 +237,7 @@ class ViewHeader(QWidget):
     scale_mode_chosen = Signal(object)  # a ScaleMode
     link_toggled = Signal(bool)
     close_clicked = Signal()
+    reopen_clicked = Signal()  # to bring the other view back
 
     def __init__(self, quantity: Quantity) -> None:
         super().__init__()
@@ -273,6 +304,16 @@ class ViewHeader(QWidget):
         self.close_button.setToolTip("Close this view (the View menu brings it back)")
         self.close_button.clicked.connect(self.close_clicked)
 
+        self.reopen_button = QToolButton()
+        self.reopen_button.setIcon(
+            reopen_icon(self, self.reopen_button.iconSize().width(), quantity)
+        )
+        self.reopen_button.setAutoRaise(True)
+        (other,) = set(TITLES) - {quantity}
+        self.reopen_button.setToolTip(f"Bring the {TITLES[other]} back")
+        self.reopen_button.clicked.connect(self.reopen_clicked)
+        self.reopen_button.hide()
+
         layout = QHBoxLayout(self)
         layout.setContentsMargins(SPACING, 2, 0, 2)
         layout.setSpacing(SPACING)
@@ -286,6 +327,7 @@ class ViewHeader(QWidget):
         layout.addStretch(1)
         layout.addWidget(self.colour_bar, stretch=10)
         layout.addWidget(self.close_button)
+        layout.addWidget(self.reopen_button)
         # A click on a control leaves the keyboard with the view. Tab still reaches them all.
         for control in (
             self.colormap_box,
@@ -293,8 +335,14 @@ class ViewHeader(QWidget):
             self.auto_button,
             self.link_button,
             self.close_button,
+            self.reopen_button,
         ):
             control.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+
+    def show_alone(self, alone: bool) -> None:
+        """Whether this is the only visible view, which can't be closed."""
+        self.close_button.setVisible(not alone)
+        self.reopen_button.setVisible(alone)
 
     def show_display(self, display: DisplaySettings) -> None:
         """Show the Display settings, without reporting them as changes. The slider rounds, the

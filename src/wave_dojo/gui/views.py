@@ -489,8 +489,8 @@ class LinkedViews(QSplitter):
         # a file may hide both, but one always stays
         self.field_view.setHidden(not display.field_view_visible and show_intensity)
         self.intensity_view.setHidden(not show_intensity)
-        for view in self.views:  # the last visible view can't be closed
-            view.header.close_button.setEnabled(self.visible_views != (view,))
+        for view in self.views:
+            view.header.show_alone(self.visible_views == (view,))
 
     def frame_request(
         self, step_number: int, computed_project: Project | None = None

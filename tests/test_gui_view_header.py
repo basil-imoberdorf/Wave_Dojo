@@ -56,7 +56,8 @@ for quantity in Quantity:
     header.resize(600, header.sizeHint().height())
     header.layout().activate()
     items = [header.layout().itemAt(index) for index in range(header.layout().count())]
-    children = [item.widget() for item in items if item.widget()]
+    widgets = [item.widget() for item in items if item.widget()]
+    children = [widget for widget in widgets if not widget.isHidden()]
     report[quantity] = {
         "minimum_width": header.minimumSizeHint().width(),
         "height": header.sizeHint().height(),
@@ -183,17 +184,35 @@ def test_showing_the_settings_does_not_round_them(window):
     assert intensity.gain_slider.value() == intensity.gain_slider.maximum()  # beyond its end
 
 
-def test_the_close_button_hides_its_view_and_the_last_view_has_none_to_press(window, application):
+def test_the_last_view_has_a_button_that_brings_the_other_back_instead_of_closing(
+    window, application
+):
+    views, all_headers = window.views.views, headers(window)
+    for closed, last in ((0, 1), (1, 0)):
+        for header in all_headers:
+            assert header.close_button.isVisible() and not header.reopen_button.isVisible()
+        all_headers[closed].close_button.click()
+        settle(application)
+        assert window.views.visible_views == (views[last],)
+        shown = display_of(window)
+        assert [shown.field_view_visible, shown.intensity_view_visible] == [last == 0, last == 1]
+        header = all_headers[last]
+        assert header.reopen_button.isVisible() and not header.close_button.isVisible()
+        assert header.reopen_button.geometry().right() == header.width() - 1  # where the × was
+        title = ("Field view", "Intensity view")[closed]
+        assert header.reopen_button.toolTip() == f"Bring the {title} back"
+        header.reopen_button.click()
+        settle(application)
+        assert window.views.visible_views == views
+        assert display_of(window).field_view_visible and display_of(window).intensity_view_visible
+
+
+def test_the_view_menu_brings_a_view_back_too(window, application):
     field, intensity = headers(window)
-    assert field.close_button.isEnabled() and intensity.close_button.isEnabled()
     field.close_button.click()
-    settle(application)
-    assert window.views.visible_views == (window.views.intensity_view,)
-    assert not display_of(window).field_view_visible
-    assert not intensity.close_button.isEnabled()
     window.view_actions[Quantity.FIELD].trigger()
     settle(application)
-    assert len(window.views.visible_views) == 2 and intensity.close_button.isEnabled()
+    assert len(window.views.visible_views) == 2 and intensity.close_button.isVisible()
 
 
 def test_a_click_on_a_control_leaves_the_keyboard_with_the_view(window, application):

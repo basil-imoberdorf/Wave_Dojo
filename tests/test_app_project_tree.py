@@ -22,7 +22,14 @@ from wave_dojo.app import (
     tree_names,
 )
 from wave_dojo.app.number_text import format_memory
-from wave_dojo.model import AxisEntry, CustomIndexMaterial, OpticalAxis, Pose, Probe
+from wave_dojo.model import (
+    AxisEntry,
+    CustomIndexMaterial,
+    GaussianBeam,
+    OpticalAxis,
+    Pose,
+    Probe,
+)
 from wave_dojo.raster import rasterize
 
 ELEMENTS, SOURCES = NodeGroup.OPTICAL_ELEMENTS, NodeGroup.SOURCES
@@ -92,6 +99,24 @@ def test_equal_and_missing_names_are_told_apart():
     assert names == ["Ball #1", "Circle", "Ball #2", "Rectangle"]
     ball, circle = tree_entries(project)[3].children[:2]
     assert (ball.name, circle.name) == ("Ball", "")  # what a rename starts from
+
+
+def test_an_entry_says_what_is_set_at_its_node_and_whether_the_waves_ignore_it():
+    lens = element(BuilderItem.PLANO_CONVEX_LENS, name="Relay")
+    axis = replace(on_an_axis(lens, replace(lens, enabled=False)), enabled=False)
+    project = project_with(element(BuilderItem.POINT_SOURCE, name="Lamp"), axis)
+    scene, *_, sources, elements = tree_entries(project)
+    for always_on in (scene, sources, elements):
+        assert always_on.enabled is None and not always_on.is_off
+    lamp, rail = sources.children[0], elements.children[0]
+    assert (lamp.enabled, lamp.is_off, lamp.tooltip) == (True, False, "Lamp (Point Source)")
+    assert (rail.enabled, rail.is_off) == (False, True)
+    assert rail.tooltip == "Axis (Optical Axis), switched off"
+    first, second = rail.children
+    assert (first.enabled, first.is_off) == (True, True)
+    assert first.tooltip == "Relay (Lens), off with its Optical Axis"
+    assert (second.enabled, second.is_off) == (False, True)
+    assert second.tooltip == "Relay (Lens), switched off"
 
 
 def overlapping_project():
@@ -170,6 +195,28 @@ def test_a_scene_without_an_estimate_still_shows_its_grid():
 def test_the_others_have_no_derived_values(path):
     project = project_with(element(BuilderItem.POINT_SOURCE))
     assert texts(project, path) == ({}, ())
+
+
+@pytest.mark.parametrize("wavelength", [None, 440e-9])
+def test_a_focused_gaussian_beam_shows_where_it_should_be_brightest(wavelength):
+    """By hand for w₀ = 8 λ and d = 20, 30 and 40 λ, with λ what the Source emits. The simulated
+    peak and exact diffraction are in the notes of WP1.6: 19.06, 28.04 and 36.6 λ, and 19.64,
+    29.02 and 37.94 λ."""
+    emitted = wavelength or 550e-9  # [m]
+    beam = element(BuilderItem.GAUSSIAN_BEAM, wavelength=wavelength)
+    for focus, expected in ((20, 19.804), (30, 29.347), (40, 38.477)):  # [λ]
+        shape = GaussianBeam(waist=8 * emitted, focus_distance=focus * emitted)
+        assert shape.expected_peak_distance(emitted) / emitted == pytest.approx(expected, abs=1e-3)
+        project = project_with(replace(beam, shape=shape))
+        values, _ = texts(project, NodePath(SOURCES, 0))
+        micrometres = expected * emitted / 1e-6  # [µm]
+        shown = values.pop("Expected peak")
+        assert values == {}
+        assert float(shown.removesuffix(" µm from the Source")) == pytest.approx(
+            micrometres, rel=1e-3
+        )
+    collimated = project_with(beam)
+    assert texts(collimated, NodePath(SOURCES, 0))[0] == {}
 
 
 # ============================================

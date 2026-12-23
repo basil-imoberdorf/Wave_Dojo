@@ -70,7 +70,11 @@ def status_texts(controller: PrecomputeController) -> list[str]:
     if phase is PrecomputePhase.READY:
         return _run_texts(controller.current_run)
     if phase is PrecomputePhase.NO_SOURCE:
-        texts = ["The Scene has no Source yet, so there is nothing to Precompute."]
+        texts = [
+            "All Sources are switched off, so there is nothing to Precompute."
+            if controller.all_sources_are_off
+            else "The Scene has no Source yet, so there is nothing to Precompute."
+        ]
         if controller.measuring:
             texts.append("Measuring this machine's speed (once, about 2 s)")
         return texts

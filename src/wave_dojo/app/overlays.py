@@ -11,7 +11,9 @@ rasterizer uses too: they are the true, smooth shapes, not the staircase of the 
 give it the node with another Pose.
 
 **Order, from below to above:** Optical Elements in tree order, Optical Axes, Probes, Sources. So
-a Source over a Lens stays visible, and can be clicked.
+a Source over a Lens stays visible, and can be clicked. What is Switched off lies below all that is
+on, in the same order: one of two Lenses in the same place is on, and that is the one to see and to
+click.
 
 **Hit testing.** ``node_at_point`` goes through the same order from above. Sources, Probes and
 Optical Axes are thin, so they are hit within ``HIT_DISTANCE`` of what is drawn. An Optical Element
@@ -22,7 +24,7 @@ Only NumPy, no caching: ``gui/overlays.py`` keeps the outlines until the Scene o
 """
 
 import math
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from enum import Enum, auto
 
@@ -96,6 +98,7 @@ class Outline:
     path: NodePath  # of an Edge: the Scene's
     style: OverlayStyle
     lines: tuple[Line, ...]
+    switched_off: bool = False  # drawn pale and dashed
 
 
 # ============================================
@@ -196,34 +199,41 @@ def node_outlines(
         pixel_size: the zoom [m per logical pixel].
         scene: for its size, which decides how far an Optical Axis is drawn.
     """
+    attached = ()
     if isinstance(node, OpticalAxis):
         attached = tuple(
             _element_outline(element, NodePath(path.group, path.index, index), pixel_size)
             for index, element in enumerate(node.placed_elements())
         )
         lines, style = _axis_lines(node, pixel_size, scene), OverlayStyle.OPTICAL_AXIS
-        return (*attached, Outline(path=path, style=style, lines=lines))
-    if isinstance(node, Source):
-        lines = _source_lines(node, pixel_size)
-        return (Outline(path=path, style=OverlayStyle.SOURCE, lines=lines),)
-    if isinstance(node, Probe):
-        lines = (Line(np.array(node.endpoints())),)
-        return (Outline(path=path, style=OverlayStyle.PROBE, lines=lines),)
-    return (_element_outline(node, path, pixel_size),)
+    elif isinstance(node, Source):
+        lines, style = _source_lines(node, pixel_size), OverlayStyle.SOURCE
+    elif isinstance(node, Probe):
+        lines, style = (Line(np.array(node.endpoints())),), OverlayStyle.PROBE
+    else:
+        return (_element_outline(node, path, pixel_size),)
+    own = Outline(path=path, style=style, lines=lines, switched_off=not node.enabled)
+    return (*attached, own)
 
 
 def _element_outline(element: PlacedElement, path: NodePath, pixel_size: float) -> Outline:
-    style = _MATERIAL_STYLES[element.material.kind]
-    return Outline(path=path, style=style, lines=_element_lines(element, pixel_size))
+    return Outline(
+        path=path,
+        style=_MATERIAL_STYLES[element.material.kind],
+        lines=_element_lines(element, pixel_size),
+        switched_off=not element.enabled,
+    )
 
 
 # hit near their line, and drawn above the Optical Elements in this order
 _THIN_STYLES = (OverlayStyle.OPTICAL_AXIS, OverlayStyle.PROBE, OverlayStyle.SOURCE)
 
 
-def _layer(outline: Outline) -> int:
-    """0 for the Optical Elements, more for what is drawn above them."""
-    return _THIN_STYLES.index(outline.style) + 1 if outline.style in _THIN_STYLES else 0
+def _layer(outline: Outline) -> tuple[bool, int]:
+    """Lower for what is drawn below: first whether it is on, then 0 for the Optical Elements and
+    more for what is drawn above them."""
+    kind = _THIN_STYLES.index(outline.style) + 1 if outline.style in _THIN_STYLES else 0
+    return (not outline.switched_off, kind)
 
 
 def scene_outlines(scene: Scene, pixel_size: float) -> tuple[Outline, ...]:
@@ -254,7 +264,8 @@ def _nearest(outlines: Iterable[Outline], x: float, y: float, reach: float) -> N
 
 
 def node_at_point(project: Project, x: float, y: float, pixel_size: float) -> NodePath | None:
-    """The topmost node at a point of the Scene, or None.
+    """The topmost node at a point of the Scene, or None. One that is Switched off only where
+    nothing that is on can be hit.
 
     Args:
         project: its Scene is searched.
@@ -262,14 +273,35 @@ def node_at_point(project: Project, x: float, y: float, pixel_size: float) -> No
         pixel_size: the zoom [m per logical pixel], for the distance from which a line is hit.
     """
     scene = project.scene
-    reach = HIT_DISTANCE * pixel_size  # [m]
     outlines = scene_outlines(scene, pixel_size)
+    placed = tuple(zip(placed_element_paths(project), scene.placed_optical_elements(), strict=True))
+    for enabled in (True, False):
+        path = _topmost_at(
+            [outline for outline in outlines if outline.switched_off is not enabled],
+            [(path, element) for path, element in placed if element.enabled is enabled],
+            x,
+            y,
+            HIT_DISTANCE * pixel_size,
+        )
+        if path is not None:
+            return path
+    return None
+
+
+def _topmost_at(
+    outlines: Sequence[Outline],
+    placed: Sequence[tuple[NodePath, PlacedElement]],
+    x: float,
+    y: float,
+    reach: float,
+) -> NodePath | None:
+    """The topmost of these nodes at a point [m]. Both lists go from below to above. ``reach`` [m]
+    is the distance from which a line is hit."""
     for style in reversed(_THIN_STYLES):
         same_kind = [outline for outline in outlines if outline.style is style]
         if (path := _nearest(same_kind, x, y, reach)) is not None:
             return path
-    placed = zip(placed_element_paths(project), scene.placed_optical_elements(), strict=True)
-    for path, element in reversed(tuple(placed)):
+    for path, element in reversed(placed):
         local_x, local_y = element.pose.to_local(x, y)  # [m]
         if contains(element, np.float64(local_x), np.float64(local_y)):
             return path

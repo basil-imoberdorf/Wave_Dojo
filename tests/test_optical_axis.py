@@ -1,6 +1,7 @@
 """Poses of elements on an Optical Axis are derived correctly from the Gaps (WP1.2, SPEC §5)."""
 
 import math
+from dataclasses import replace
 
 import pytest
 
@@ -82,6 +83,17 @@ def test_placed_elements_keep_everything_but_the_pose():
         assert entry.element.pose is None
         assert type(element) is type(entry.element)
         assert element.material == entry.element.material
+
+
+def test_an_element_that_is_off_keeps_its_place_and_those_behind_it_theirs():
+    axis = build_axis(Pose(2e-6, 1e-6, 0.3))
+    lens_off = replace(axis.entries[0], element=replace(axis.entries[0].element, enabled=False))
+    changed = replace(axis, entries=(lens_off, *axis.entries[1:]))
+    placed = changed.placed_elements()
+    assert [element.enabled for element in placed] == [False, True, True, True]
+    assert [element.pose for element in placed] == [
+        element.pose for element in axis.placed_elements()
+    ]
 
 
 def test_scene_flattens_elements_in_tree_order():

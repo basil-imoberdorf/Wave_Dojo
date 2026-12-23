@@ -140,7 +140,7 @@ def focal_marks(
     node: ListedNode, path: NodePath, design_wavelength: float
 ) -> tuple[FocalMark, ...]:
     """The marks of a node, which needn't be in the Scene: of a Lens, a Curved Mirror, or all those
-    on an Optical Axis. Empty for everything else."""
+    on an Optical Axis. Empty for everything else, and for what is Switched off."""
     if isinstance(node, OpticalAxis):
         return tuple(
             mark
@@ -149,7 +149,7 @@ def focal_marks(
                 element, NodePath(path.group, path.index, index), design_wavelength
             )
         )
-    if not isinstance(node, Lens | CurvedMirror):
+    if not isinstance(node, Lens | CurvedMirror) or not node.enabled:
         return ()
     marks = []
     for point in focal_points(node, design_wavelength):
@@ -165,7 +165,7 @@ def focal_marks(
 
 
 def scene_focal_marks(scene: Scene) -> tuple[FocalMark, ...]:
-    """The marks of all elements of a Scene."""
+    """The marks of all elements of a Scene that are on."""
     return tuple(
         mark
         for index, node in enumerate(scene.optical_elements)

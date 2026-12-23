@@ -29,7 +29,7 @@ READY if the kept run fits again, else to NO_SOURCE or SETTLING, and cancels a r
 New and Open do the same without keeping a run and without the delay::
 
     IDLE        nothing is open yet, or the window is closed
-    NO_SOURCE   there is nothing to simulate
+    NO_SOURCE   there is nothing to simulate: no Source, or all are Switched off
     SETTLING    EDIT_DELAY passed                         → evaluate
     MEASURING   this machine's speeds have arrived        → evaluate
     RUNNING     the result has arrived                    → READY, or CANCELLED, FAILED, REFUSED
@@ -214,6 +214,14 @@ class PrecomputeController:
         return self._inputs if self.phase is PrecomputePhase.RUNNING else None
 
     @property
+    def all_sources_are_off(self) -> bool:
+        """Whether the Scene has Sources, but all of them are Switched off."""
+        if self._project is None:
+            return False
+        scene = self._project.scene
+        return bool(scene.sources) and not scene.enabled_sources
+
+    @property
     def waves_expected(self) -> bool:
         """Whether Frames of the present Scene will follow without the user doing anything."""
         if self.phase is PrecomputePhase.SETTLING:
@@ -379,7 +387,7 @@ class PrecomputeController:
         self._stop_waiting()  # an older delay no longer counts
         if self.current_run is not None:
             self.phase = PrecomputePhase.READY
-        elif not self._project.scene.sources:
+        elif not self._project.scene.enabled_sources:
             self.phase = PrecomputePhase.NO_SOURCE
         elif delay > 0:
             self.phase = PrecomputePhase.SETTLING

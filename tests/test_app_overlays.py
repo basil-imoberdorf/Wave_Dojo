@@ -276,6 +276,31 @@ def test_sources_and_probes_lie_above_optical_axes_and_those_above_the_elements(
     ]
 
 
+def test_what_is_off_is_marked_and_lies_below_everything_that_is_on():
+    """Also an element on an axis that is off, whatever its own setting."""
+    entries = (AxisEntry(gap=0.0, element=ELEMENTS["circle"]),)
+    scene = scene_of(
+        replace(ELEMENTS["rectangle"], pose=OFF_CENTRE),
+        OpticalAxis(pose=Pose(), entries=entries, enabled=False),
+        replace(ELEMENTS["circle"], pose=OFF_CENTRE, enabled=False),
+        sources=(replace(source_of(PointSource(), Pose()), enabled=False),),
+        probes=(Probe(pose=Pose(), length=1e-6), Probe(pose=Pose(), length=1e-6, enabled=False)),
+    )
+    outlines = scene_outlines(scene, PIXEL)
+    elements = NodeGroup.OPTICAL_ELEMENTS
+    assert [outline.path for outline in outlines if outline.switched_off] == [
+        NodePath(elements, 1, 0),
+        NodePath(elements, 2),
+        NodePath(elements, 1),
+        NodePath(NodeGroup.PROBES, 1),
+        NodePath(NodeGroup.SOURCES, 0),
+    ]
+    assert [outline.path for outline in outlines[5:]] == [
+        NodePath(elements, 0),
+        NodePath(NodeGroup.PROBES, 0),
+    ]
+
+
 @pytest.mark.parametrize(
     ("pose", "end"),
     [
@@ -381,6 +406,32 @@ def test_the_nearer_of_two_probes_is_hit():
     project = project_of(scene_of(probes=probes))
     assert node_at_point(project, 6e-6 + PIXEL, 6e-6, PIXEL) == NodePath(NodeGroup.PROBES, 0)
     assert node_at_point(project, 6e-6 + 4 * PIXEL, 6e-6, PIXEL) == NodePath(NodeGroup.PROBES, 1)
+
+
+def test_what_is_off_is_hit_only_where_nothing_that_is_on_can_be():
+    """Even a Source that is off comes after the inside of an element that is on, and one of two
+    elements in the same place is hit whatever their order in the tree."""
+    centre = Pose(x=6e-6, y=6e-6)
+    elements = NodeGroup.OPTICAL_ELEMENTS
+    large = replace(ELEMENTS["circle"], pose=centre)  # radius 2.2 µm
+    large_off = replace(large, enabled=False)
+    small = replace(large, geometry=Circle(radius=1e-6))
+    source_off = replace(source_of(PointSource(), centre), enabled=False)
+    for on, off in ((0, 1), (1, 0)):
+        pair = [large, large]
+        pair[off] = large_off
+        project = project_of(scene_of(*pair))
+        assert node_at_point(project, 6e-6, 6e-6, PIXEL) == NodePath(elements, on)
+    beside = 6e-6 + 1.5e-6  # [m] outside the small circle, inside the large one
+    project = project_of(scene_of(small, large_off, sources=(source_off,)))
+    assert node_at_point(project, 6e-6, 6e-6, PIXEL) == NodePath(elements, 0)
+    assert node_at_point(project, beside, 6e-6, PIXEL) == NodePath(elements, 1)
+    # with nothing on, the usual order holds
+    small_off = replace(small, enabled=False)
+    project = project_of(scene_of(small_off, large_off, sources=(source_off,)))
+    assert node_at_point(project, 6e-6, 6e-6, PIXEL) == NodePath(NodeGroup.SOURCES, 0)
+    assert node_at_point(project, 6.5e-6, 6e-6, PIXEL) == NodePath(elements, 1)
+    assert node_at_point(project, 1e-6, 1e-6, PIXEL) is None
 
 
 def test_a_pose_converts_back_to_its_local_frame():

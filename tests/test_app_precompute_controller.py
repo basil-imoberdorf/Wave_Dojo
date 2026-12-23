@@ -42,6 +42,7 @@ from wave_dojo.app import (
     rename_node,
     replace_node,
     simulation_inputs,
+    switch_node,
     with_gain,
 )
 from wave_dojo.model import FieldColormap, Pose, Probe
@@ -480,6 +481,52 @@ def test_without_a_source_nothing_is_precomputed_and_the_first_one_starts_it():
     assert desk.controller.current_run is run
 
 
+def test_with_every_source_off_nothing_is_precomputed(ready):
+    run = ready.controller.current_run
+    assert not ready.controller.all_sources_are_off
+    ready.document.apply(switch_node(ready.document.project, SOURCE_PATH))
+    assert ready.phase is Phase.NO_SOURCE and ready.controller.all_sources_are_off
+    ready.loop.advance(5.0)
+    assert not ready.controller.can_precompute and len(ready.worker.jobs) == 1
+    ready.move_source()  # to somewhere else, while it is off
+    ready.loop.advance(5.0)
+    assert ready.phase is Phase.NO_SOURCE and len(ready.worker.jobs) == 1
+    ready.document.undo()
+    ready.document.apply(switch_node(ready.document.project, SOURCE_PATH))
+    assert ready.phase is Phase.READY and ready.controller.current_run is run
+
+
+@pytest.mark.parametrize("automatic", [True, False])
+def test_the_kept_checkpoints_count_again_when_a_node_is_switched_on_again(automatic):
+    """If nothing was Precomputed in between: at once, or whenever there is no automatic one."""
+    desk = Desk(with_automatic(load_project(EXAMPLES / "prism.json"), automatic))
+    desk.controller.precompute_now()
+    desk.finish()
+    run, project = desk.controller.current_run, desk.document.project
+    prism = NodePath(NodeGroup.OPTICAL_ELEMENTS, 0)
+    desk.document.apply(switch_node(project, prism))
+    assert desk.controller.current_run is None and desk.controller.run is run
+    desk.loop.advance(0.9 * EDIT_DELAY if automatic else 5.0)
+    desk.document.apply(switch_node(desk.document.project, prism))
+    assert desk.document.project == project
+    desk.loop.advance(5.0)
+    assert desk.phase is Phase.READY and desk.controller.current_run is run
+    assert len(desk.worker.jobs) == 1
+
+
+def test_moving_a_node_that_is_off_starts_no_precompute(ready):
+    prism = NodePath(NodeGroup.OPTICAL_ELEMENTS, 0)
+    ready.document.apply(switch_node(ready.document.project, prism))
+    ready.loop.advance(1.0)
+    ready.finish()
+    assert len(ready.worker.jobs) == 2 and ready.phase is Phase.READY
+    node = ready.document.project.scene.optical_elements[0]
+    moved = replace(node, pose=replace(node.pose, x=node.pose.x + 1e-6))
+    ready.document.apply(replace_node(ready.document.project, prism, moved))
+    ready.loop.advance(1.0)
+    assert ready.phase is Phase.READY and len(ready.worker.jobs) == 2
+
+
 def test_above_ten_seconds_it_waits_for_the_button():
     desk = Desk(with_resolution(with_source(empty_project()), 50))
     precompute_time = desk.controller.estimate().precompute_time  # [s]
@@ -847,6 +894,10 @@ def random_event(desk, random_source, scenes):
             name = random_source.choice(["Lamp", "Laser", ""])
             document.apply(rename_node(project, SOURCE_PATH, name))
 
+    def switch():
+        if project.scene.sources:
+            document.apply(switch_node(project, SOURCE_PATH))
+
     def set_gain():
         gain = random_source.choice([1.0, 2.0])
         document.set_display(with_gain(project.display, Quantity.FIELD, gain))
@@ -873,6 +924,7 @@ def random_event(desk, random_source, scenes):
         document.redo: 3,
         switch_automatic: 1,
         rename: 2,
+        switch: 2,
         set_gain: 1,
         open_project: 1,
         controller.precompute_now: 3,
@@ -912,7 +964,8 @@ def check(desk):
     assert not (phase is Phase.READY and not current)
     if current:  # playable, whatever else is said
         assert phase is Phase.READY or not controller.current_run.result.completed
-    assert (phase is Phase.NO_SOURCE) == (not desk.document.project.scene.sources and not current)
+    waves = bool(desk.document.project.scene.enabled_sources)
+    assert (phase is Phase.NO_SOURCE) == (not waves and not current)
     if phase is Phase.RUNNING:
         newest = worker.jobs[-1]
         assert simulation_inputs(newest.project) == inputs
@@ -965,8 +1018,9 @@ def test_after_any_sequence_of_events_only_the_present_scene_counts_as_current()
             continue
         # it may have been lost while everything waited for the button
         desk.worker.calibration = FAKE_CALIBRATION
-        time = desk.controller.estimate().precompute_time if project.scene.sources else 0.0  # [s]
-        if not project.scene.sources:
+        waves = bool(project.scene.enabled_sources)
+        time = desk.controller.estimate().precompute_time if waves else 0.0  # [s]
+        if not waves:
             expected = Phase.NO_SOURCE
         elif project.scene.cell_size == scenes[4].cell_size:
             # evaluated while the free memory was unknown, it waits for the button instead

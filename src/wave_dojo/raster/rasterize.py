@@ -202,8 +202,9 @@ def _locate(element: PlacedElement, sample_spacing: float, samples_x: int, sampl
 
 
 def _located_elements(scene: Scene, layout: GridLayout) -> list[tuple[int, _ElementSamples]]:
-    """(owner, placement) of every element that reaches the visible Scene, in tree order.
-    Owner k is element k − 1 of ``scene.placed_optical_elements()``; 0 is vacuum."""
+    """(owner, placement) of every element that is on and reaches the visible Scene, in tree order.
+    Owner k is element k − 1 of ``scene.placed_optical_elements()``, where those Switched off keep
+    their place; 0 is vacuum."""
     per_axis = SAMPLES_PER_CELL_AXIS
     sample_spacing = layout.cell_size / per_axis  # [m]
     samples_x = layout.visible_cells_x * per_axis  # [-]
@@ -211,7 +212,8 @@ def _located_elements(scene: Scene, layout: GridLayout) -> list[tuple[int, _Elem
     return [
         (owner, placement)
         for owner, element in enumerate(scene.placed_optical_elements(), start=1)
-        if (placement := _locate(element, sample_spacing, samples_x, samples_y)) is not None
+        if element.enabled
+        and (placement := _locate(element, sample_spacing, samples_x, samples_y)) is not None
     ]
 
 

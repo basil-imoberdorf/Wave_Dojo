@@ -12,6 +12,10 @@ Geometry conventions (all in the element's local frame, before its Pose is appli
 
 An element placed directly in the Scene has a Pose. An element attached to an Optical Axis has
 none (pose is None): its Pose is derived from the axis and the Gaps (``placed_elements``).
+
+An element that is Switched off (``enabled`` is False) keeps its place in every list, and on an
+Optical Axis. Whoever computes waves, warnings or estimates leaves it out. What is attached to a
+Switched off axis is off, but keeps its own setting: ``placed_elements`` says what counts.
 """
 
 import math
@@ -20,6 +24,7 @@ from dataclasses import dataclass, field, replace
 from wave_dojo.model.common import (
     Pose,
     ProjectError,
+    boolean,
     check_fields,
     finite,
     instance_of,
@@ -71,6 +76,7 @@ class Lens:
     """A Lens: two spherical (circular in 2D) or flat surfaces and a transparent Material."""
 
     name: str = ""  # label in the Project tree, may be empty
+    enabled: bool = True  # False: Switched off (SPEC §5)
     pose: Pose | None = None
     radius_1: float  # [m] front surface, inf = flat
     radius_2: float  # [m] rear surface, inf = flat
@@ -83,6 +89,7 @@ class Lens:
             self,
             {
                 "name": text,
+                "enabled": boolean,
                 "pose": _optional_pose,
                 "radius_1": radius_of_curvature,
                 "radius_2": radius_of_curvature,
@@ -105,12 +112,16 @@ class Lens:
 
     @property
     def edge_thickness(self) -> float:
-        """Axial distance [m] between the two surfaces at the rim of the clear aperture."""
+        """Axial distance [m] between the two surfaces at the rim of the clear aperture.
+
+        The larger of the two results that rounding gives for the Lens and for the same one turned
+        front to back. So a Lens without any edge, which is still possible, can be reversed."""
         half_aperture = self.clear_aperture / 2  # [m]
-        return (
-            self.centre_thickness
-            + surface_sag(self.radius_2, half_aperture)
-            - surface_sag(self.radius_1, half_aperture)
+        front_sag = surface_sag(self.radius_1, half_aperture)  # [m]
+        rear_sag = surface_sag(self.radius_2, half_aperture)  # [m]
+        return max(
+            (self.centre_thickness + rear_sag) - front_sag,
+            (self.centre_thickness - front_sag) + rear_sag,
         )
 
     def axial_extent(self) -> tuple[float, float]:
@@ -123,6 +134,7 @@ class CurvedMirror:
     """A Curved Mirror: one Lens-like surface with a reflective Material behind it."""
 
     name: str = ""  # label in the Project tree, may be empty
+    enabled: bool = True  # False: Switched off (SPEC §5)
     pose: Pose | None = None
     radius: float  # [m] reflecting (front) surface, inf = flat. Concave toward -x: R < 0
     clear_aperture: float  # [m]
@@ -134,6 +146,7 @@ class CurvedMirror:
             self,
             {
                 "name": text,
+                "enabled": boolean,
                 "pose": _optional_pose,
                 "radius": radius_of_curvature,
                 "clear_aperture": positive,
@@ -310,6 +323,7 @@ class BasicShape:
     """A Basic Shape: simple geometry with any Material, used for prisms, stops and blockers."""
 
     name: str = ""  # label in the Project tree, may be empty
+    enabled: bool = True  # False: Switched off (SPEC §5)
     pose: Pose | None = None
     geometry: Geometry
     material: Material
@@ -319,6 +333,7 @@ class BasicShape:
             self,
             {
                 "name": text,
+                "enabled": boolean,
                 "pose": _optional_pose,
                 "geometry": instance_of(GEOMETRY_TYPES, "a Rectangle, Circle, Ellipse or Polygon"),
                 "material": _material,
@@ -372,10 +387,12 @@ class OpticalAxis:
     """A straight line through the Scene that owns an ordered sequence of Optical Elements.
 
     The axis starts at its Pose's position and runs along the Pose's angle. Every attached
-    element sits on the axis and takes the axis angle as its rotation.
+    element sits on the axis and takes the axis angle as its rotation. While the axis is Switched
+    off, so is everything on it.
     """
 
     name: str = ""  # label in the Project tree, may be empty
+    enabled: bool = True  # False: Switched off (SPEC §5)
     pose: Pose
     entries: tuple[AxisEntry, ...] = ()
 
@@ -384,13 +401,15 @@ class OpticalAxis:
             self,
             {
                 "name": text,
+                "enabled": boolean,
                 "pose": instance_of(Pose, "a Pose"),
                 "entries": tuple_of(AxisEntry, "an AxisEntry"),
             },
         )
 
     def placed_elements(self) -> tuple[AttachableElement, ...]:
-        """The attached elements in order, each with its Pose derived from the Gaps."""
+        """The attached elements in order, those Switched off too. Each has its Pose derived from
+        the Gaps, and is enabled only if the axis is, too."""
         placed = []
         distance = 0.0  # [m] along the axis, to the rear vertex of the previous element
         for entry in self.entries:
@@ -398,7 +417,13 @@ class OpticalAxis:
             front_distance = distance + entry.gap  # [m]
             origin_distance = front_distance - front  # [m]
             x, y = self.pose.to_scene(origin_distance, 0.0)
-            placed.append(replace(entry.element, pose=Pose(x, y, self.pose.angle)))
+            placed.append(
+                replace(
+                    entry.element,
+                    pose=Pose(x, y, self.pose.angle),
+                    enabled=self.enabled and entry.element.enabled,
+                )
+            )
             distance = front_distance + (rear - front)
         return tuple(placed)
 

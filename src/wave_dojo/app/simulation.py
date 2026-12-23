@@ -73,7 +73,7 @@ type MemoryLimit = Callable[[int], int]  # what is held now [byte] → what may 
 class SimulationInputs:
     """Everything a Precompute depends on. Equal inputs give the same Checkpoints (SPEC §4.1)."""
 
-    scene: Scene  # without Probes and names, and with every Optical Axis taken apart
+    scene: Scene  # without Probes, names and what is Switched off, every Optical Axis taken apart
     duration: float  # [s]
 
 
@@ -81,15 +81,18 @@ def simulation_inputs(project: Project) -> SimulationInputs:
     """What a Precompute of the Project depends on, to compare with another Project's.
 
     An Optical Axis counts only through the elements it places, as in the rasterizer, so an empty
-    one makes no difference."""
+    one makes no difference. Neither does a node that is Switched off, except by the cell size: it
+    counts for the shortest wavelength (``Scene.shortest_wavelength``)."""
     scene = project.scene
     return SimulationInputs(
         scene=replace(
             scene,
             optical_elements=tuple(
-                replace(element, name="") for element in scene.placed_optical_elements()
+                replace(element, name="")
+                for element in scene.placed_optical_elements()
+                if element.enabled
             ),
-            sources=tuple(replace(source, name="") for source in scene.sources),
+            sources=tuple(replace(source, name="") for source in scene.enabled_sources),
             probes=(),
         ),
         duration=project.simulation.duration,
@@ -236,13 +239,13 @@ class Simulation:
         rasterized = rasterize(scene)
         if cancelled():
             return finish(False, rasterized.overlaps)
-        medium = Medium.from_rasterized(rasterized, scene.design_wavelength, scene.sources)
+        medium = Medium.from_rasterized(rasterized, scene.design_wavelength, scene.enabled_sources)
         if self._solver is None:
             self._solver = self._solver_factory(medium)
         else:
             self._solver.load_medium(medium)  # resets to rest at step 0
         solver = self._solver
-        solver.load_sources(scene.sources, scene.design_wavelength)
+        solver.load_sources(scene.enabled_sources, scene.design_wavelength)
         store = CheckpointStore(plan)
         self._store = store
         checkpoint_steps = iter(plan.checkpoint_steps)

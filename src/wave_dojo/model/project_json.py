@@ -140,7 +140,13 @@ def _element_to_dict(element) -> dict:
         case _:
             raise TypeError(f"not an Optical Element: {element!r}")
     placement = {} if element.pose is None else {"pose": _pose_to_dict(element.pose)}
-    return {"type": data.pop("type"), "name": element.name, **placement, **data}
+    return {
+        "type": data.pop("type"),
+        "name": element.name,
+        "enabled": element.enabled,
+        **placement,
+        **data,
+    }
 
 
 def _source_shape_to_dict(shape) -> dict:
@@ -173,12 +179,22 @@ def _time_signal_to_dict(signal) -> dict:
 def _source_to_dict(source: Source) -> dict:
     return {
         "name": source.name,
+        "enabled": source.enabled,
         "pose": _pose_to_dict(source.pose),
         "amplitude": source.amplitude,
         "shape": _source_shape_to_dict(source.shape),
         "time_signal": _time_signal_to_dict(source.time_signal),
         "start_time": source.start_time,
         "wavelength": source.wavelength,
+    }
+
+
+def _probe_to_dict(probe: Probe) -> dict:
+    return {
+        "name": probe.name,
+        "enabled": probe.enabled,
+        "pose": _pose_to_dict(probe.pose),
+        "length": probe.length,
     }
 
 
@@ -211,10 +227,7 @@ def project_to_dict(project: Project) -> dict:
             "edges": _edges_to_dict(scene.edges),
             "optical_elements": [_element_to_dict(element) for element in scene.optical_elements],
             "sources": [_source_to_dict(source) for source in scene.sources],
-            "probes": [
-                {"name": probe.name, "pose": _pose_to_dict(probe.pose), "length": probe.length}
-                for probe in scene.probes
-            ],
+            "probes": [_probe_to_dict(probe) for probe in scene.probes],
         },
         "simulation": {
             "duration": simulation.duration,
@@ -504,6 +517,7 @@ def _read_lens(reader: _ObjectReader) -> Lens:
         reader.path,
         Lens,
         name=reader.string("name", ""),
+        enabled=reader.boolean("enabled", True),
         pose=_read_optional_pose(reader),
         radius_1=reader.number_or_infinity("radius_1"),
         radius_2=reader.number_or_infinity("radius_2"),
@@ -519,6 +533,7 @@ def _read_curved_mirror(reader: _ObjectReader) -> CurvedMirror:
         reader.path,
         CurvedMirror,
         name=reader.string("name", ""),
+        enabled=reader.boolean("enabled", True),
         pose=_read_optional_pose(reader),
         radius=reader.number_or_infinity("radius"),
         clear_aperture=reader.number("clear_aperture"),
@@ -533,6 +548,7 @@ def _read_basic_shape(reader: _ObjectReader) -> BasicShape:
         reader.path,
         BasicShape,
         name=reader.string("name", ""),
+        enabled=reader.boolean("enabled", True),
         pose=_read_optional_pose(reader),
         geometry=geometry,
         material=_read_material(reader),
@@ -559,6 +575,7 @@ def _read_optical_axis(reader: _ObjectReader) -> OpticalAxis:
         reader.path,
         OpticalAxis,
         name=reader.string("name", ""),
+        enabled=reader.boolean("enabled", True),
         pose=_read_pose(reader.child("pose")),
         entries=[_read_axis_entry(item, path) for path, item in reader.array("entries", ())],
     )
@@ -597,6 +614,7 @@ _TIME_SIGNAL_READERS = {
 def _read_source(data: object, path: str) -> Source:
     reader = _ObjectReader(data, path)
     name = reader.string("name", "")
+    enabled = reader.boolean("enabled", True)
     pose = _read_pose(reader.child("pose"))
     amplitude = reader.number("amplitude")
     shape = reader.tagged("shape", _SOURCE_SHAPE_READERS, "Source shape")
@@ -608,6 +626,7 @@ def _read_source(data: object, path: str) -> Source:
         path,
         Source,
         name=name,
+        enabled=enabled,
         pose=pose,
         amplitude=amplitude,
         shape=shape,
@@ -623,6 +642,7 @@ def _read_probe(data: object, path: str) -> Probe:
         path,
         Probe,
         name=reader.string("name", ""),
+        enabled=reader.boolean("enabled", True),
         pose=_read_pose(reader.child("pose")),
         length=reader.number("length"),
     )

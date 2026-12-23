@@ -2,8 +2,10 @@
 
 The window's shortcuts act on the selected node: Delete, Ctrl+D, the arrow keys, Esc (deselects). Qt
 asks the widget with the focus first (a ``ShortcutOverride`` event), and a ``QLineEdit`` claims the
-keys it uses, such as Delete, Space and Home, but not the others. ``GuardedLineEdit`` claims those
-too. Use it for every text field in the window.
+keys it uses, such as Delete, Space, Home and every letter, but not the others. ``GuardedLineEdit``
+claims those too. Use it for every text field in the window. The one plain letter among the
+shortcuts, H, works only in the views and the Project tree (``EditorWindow``), so no other widget
+has to claim it.
 
 ``TypedField`` is a field of the Properties panel. A text applies as a whole, when the user presses
 Enter or Tab or goes elsewhere, never at a keystroke.

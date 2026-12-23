@@ -90,11 +90,20 @@ class Probe:
     """A line segment along local y, centred on the Probe's position, that measures the wave."""
 
     name: str = ""  # label in the Project tree, may be empty
+    enabled: bool = True  # False: Switched off (SPEC §5)
     pose: Pose
     length: float  # [m]
 
     def __post_init__(self) -> None:
-        check_fields(self, {"name": text, "pose": instance_of(Pose, "a Pose"), "length": positive})
+        check_fields(
+            self,
+            {
+                "name": text,
+                "enabled": boolean,
+                "pose": instance_of(Pose, "a Pose"),
+                "length": positive,
+            },
+        )
 
     def endpoints(self) -> tuple[tuple[float, float], tuple[float, float]]:
         """Scene coordinates [m] of the start (local y = -length/2) and end of the segment."""
@@ -107,6 +116,9 @@ class Scene:
 
     The visible Scene spans [0, width] × [0, height] with the origin at the bottom-left corner.
     Optical Elements are in tree order: where two overlap, the later one wins.
+
+    Nodes that are Switched off stay in every list. ``enabled_sources`` and the ``enabled`` of
+    ``placed_optical_elements`` say what the waves meet.
     """
 
     width: float  # [m]
@@ -149,14 +161,20 @@ class Scene:
         self._check_design_wavelength_against_materials()
 
     @property
+    def enabled_sources(self) -> tuple[Source, ...]:
+        """The Sources that emit: those that aren't Switched off, in tree order."""
+        return tuple(source for source in self.sources if source.enabled)
+
+    @property
     def source_wavelengths(self) -> tuple[float, ...]:
-        """The vacuum wavelength [m] that each Source emits, in tree order."""
+        """The vacuum wavelength [m] of each Source, in tree order, those Switched off too."""
         return tuple(source.emitted_wavelength(self.design_wavelength) for source in self.sources)
 
     @property
     def shortest_wavelength(self) -> float:
         """The shortest vacuum wavelength [m] in use, which the grid has to resolve. The Design
-        Wavelength always counts as in use, also when no Source emits it (SPEC §3.3)."""
+        Wavelength always counts as in use, also when no Source emits it, and so does a Source
+        that is Switched off: switching it must not change the grid (SPEC §3.3)."""
         return min((self.design_wavelength, *self.source_wavelengths))
 
     @property
@@ -167,7 +185,8 @@ class Scene:
 
     def _check_design_wavelength_against_materials(self) -> None:
         """Every Material Library entry in use must be valid at the Design Wavelength, so that
-        n can be evaluated for every transparent element (SPEC §3.2)."""
+        n can be evaluated for every transparent element (SPEC §3.2). An element that is Switched
+        off counts too, so that switching it on is always possible."""
         for index, element in enumerate(self.placed_optical_elements()):
             if isinstance(element.material, LibraryMaterial):
                 MATERIAL_LIBRARY[element.material.name].check_wavelength(
@@ -178,7 +197,8 @@ class Scene:
 
     def placed_optical_elements(self) -> tuple[AttachableElement, ...]:
         """Every Optical Element in tree order, with each Optical Axis replaced by its attached
-        elements, all with a Pose."""
+        elements, all with a Pose. Those Switched off are in it, with ``enabled`` False, because
+        an Overlap refers to an element by its place in this list."""
         placed = []
         for element in self.optical_elements:
             if isinstance(element, OpticalAxis):

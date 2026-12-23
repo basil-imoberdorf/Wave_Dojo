@@ -3,6 +3,7 @@
 import math
 from dataclasses import replace
 
+import numpy as np
 import pytest
 
 from wave_dojo.app import (
@@ -16,6 +17,7 @@ from wave_dojo.app import (
     add_node,
     axis_entry_at,
     builder_node,
+    can_be_reversed,
     delete_node,
     duplicate_node,
     move_node_down,
@@ -24,20 +26,30 @@ from wave_dojo.app import (
     node_at,
     rename_node,
     replace_node,
+    reverse_node,
+    reversed_element,
     simulation_inputs,
+    switch_node,
 )
 from wave_dojo.model import (
     AxisEntry,
     BasicShape,
     Circle,
+    CurvedMirror,
     CustomIndexMaterial,
+    Ellipse,
+    Lens,
     OpticalAxis,
+    Polygon,
     Pose,
     Probe,
     Project,
     ProjectError,
     Rectangle,
+    Scene,
+    surface_sag,
 )
+from wave_dojo.raster import rasterize
 
 GLASS = CustomIndexMaterial(refractive_index=1.5)
 AXIS = NodePath(NodeGroup.OPTICAL_ELEMENTS, 2)
@@ -262,6 +274,160 @@ def test_move_along_an_axis_keeps_the_gaps_and_the_elements_behind(project):
 
 
 # ============================================
+# Switched off and on
+# ============================================
+
+
+@pytest.mark.parametrize(
+    ("path", "name"),
+    [
+        (element(0), "Lens 1"),
+        (AXIS, "Rail"),
+        (element(2, 1), "B"),
+        (NodePath(NodeGroup.SOURCES, 0), "Line Source 1"),
+        (NodePath(NodeGroup.PROBES, 0), "Focus"),
+    ],
+)
+def test_switching_off_and_on_again_gives_an_equal_project(project, path, name):
+    off = switch_node(project, path)
+    assert node_at(off.project, path) == replace(node_at(project, path), enabled=False)
+    assert (off.selection, off.label) == (path, f"Switch {name} off")
+    on = switch_node(off.project, path)
+    assert on.project == project
+    assert (on.selection, on.label) == (path, f"Switch {name} on")
+
+
+def test_the_scene_and_the_settings_cannot_be_switched_off(project):
+    for path in (SCENE_PATH, SIMULATION_PATH, DISPLAY_PATH):
+        with pytest.raises(ValueError, match="always on"):
+            switch_node(project, path)
+
+
+def test_a_duplicate_of_what_is_off_is_off_too(project):
+    off = switch_node(project, element(0)).project
+    edit = duplicate_node(off, element(0))
+    assert not node_at(edit.project, edit.selection).enabled
+
+
+# ============================================
+# Reverse
+# ============================================
+
+SURFACES = {"centre_thickness": 3e-6, "clear_aperture": 9e-6, "material": GLASS}
+# what looks different from its other side
+ONE_SIDED = {
+    "meniscus": Lens(radius_1=9e-6, radius_2=15e-6, **SURFACES),
+    "plano-convex Lens": Lens(radius_1=math.inf, radius_2=-8e-6, **SURFACES),
+    "mirror": CurvedMirror(radius=-9e-6, clear_aperture=9e-6, thickness=1e-6),
+    "polygon": BasicShape(
+        geometry=Polygon(vertices=[(-2e-6, 0.0), (4e-6, -3e-6), (3e-6, 5e-6)]), material=GLASS
+    ),
+}
+
+
+@pytest.mark.parametrize("name", ONE_SIDED)
+def test_reversing_twice_gives_an_equal_element(name):
+    node = replace(ONE_SIDED[name], name="It", pose=Pose(7e-6, 8e-6, 0.3), enabled=False)
+    turned = reversed_element(node)
+    assert turned != node and can_be_reversed(node)
+    assert (turned.name, turned.pose, turned.enabled) == (node.name, node.pose, node.enabled)
+    assert reversed_element(turned) == node
+
+
+def test_the_thinnest_possible_lens_can_be_reversed():
+    """Its edge thickness is 0, where a dragged handle stops. Rounding must not make the reversed
+    one impossible: it did for one in eight of these."""
+    generator = np.random.default_rng(1)
+    for _ in range(300):
+        aperture = generator.uniform(2e-6, 20e-6)  # [m]
+        radius_1, radius_2 = generator.uniform(aperture / 2, 40e-6, 2) * (1, -1)  # [m]
+        sags = [surface_sag(radius, aperture / 2) for radius in (radius_1, radius_2)]  # [m]
+        thickness = (sags[0] - sags[1]) * (1 - 1e-14)  # [m] a little too thin
+        lens = None
+        while lens is None:
+            try:
+                lens = Lens(
+                    radius_1=radius_1,
+                    radius_2=radius_2,
+                    centre_thickness=thickness,
+                    clear_aperture=aperture,
+                    material=GLASS,
+                )
+            except ProjectError:
+                thickness = math.nextafter(thickness, 1.0)
+        assert lens.edge_thickness == pytest.approx(0.0, abs=1e-18)
+        assert reversed_element(reversed_element(lens)) == lens
+
+
+def test_reverse_exchanges_the_surfaces_of_a_lens_and_the_corners_of_a_polygon():
+    lens = reversed_element(ONE_SIDED["meniscus"])
+    assert (lens.radius_1, lens.radius_2) == (-15e-6, -9e-6)
+    lens = reversed_element(ONE_SIDED["plano-convex Lens"])
+    assert (lens.radius_1, lens.radius_2) == (8e-6, math.inf)
+    assert reversed_element(ONE_SIDED["mirror"]).radius == 9e-6
+    corners = reversed_element(ONE_SIDED["polygon"]).geometry.vertices
+    assert corners == ((2e-6, 0.0), (-4e-6, 3e-6), (-3e-6, -5e-6))
+    assert math.copysign(1.0, corners[0][1]) == 1.0  # 0 and not −0
+
+
+@pytest.mark.parametrize("name", ONE_SIDED)
+def test_reversing_gives_the_same_grid_as_turning_by_180_degrees(name):
+    """Apart from rounding: a sample exactly on an outline may fall to either side, in a cell or
+    two."""
+    pose = Pose(10.13e-6, 9.87e-6, 0.4)
+    node = replace(ONE_SIDED[name], pose=pose)
+
+    def grid(shown):
+        scene = Scene(
+            width=20e-6,
+            height=20e-6,
+            cell_size=50e-9,
+            design_wavelength=500e-9,
+            optical_elements=(shown,),
+        )
+        return rasterize(scene)
+
+    def different_cells(first, second):
+        return np.count_nonzero(
+            (first.coefficient != second.coefficient)
+            | (first.reflective_mask != second.reflective_mask)
+        )
+
+    turned = grid(replace(node, pose=replace(pose, angle=pose.angle + math.pi)))
+    count = different_cells(grid(reversed_element(node)), turned)  # [-]
+    print(f"{name}: {count} cells differ")
+    assert count <= 2
+    assert different_cells(grid(node), turned) > 1000
+
+
+def test_reverse_on_an_axis_leaves_everything_behind_it_in_place(project):
+    triangle = replace(ONE_SIDED["polygon"], name="B")
+    project = replace_node(project, element(2, 1), triangle).project
+    before = attached_poses(project)
+    edit = reverse_node(project, element(2, 1))
+    assert (edit.selection, edit.label) == (element(2, 1), "Reverse B")
+    assert axis_entry_at(edit.project, element(2, 1)).gap == 2e-6
+    after = attached_poses(edit.project)
+    assert after["A"] == before["A"] and after["C"] == before["C"]
+
+
+def test_what_looks_the_same_from_both_sides_cannot_be_reversed(project):
+    symmetric = [
+        node_at(project, element(0)),  # a biconvex Lens
+        CurvedMirror(radius=math.inf, clear_aperture=9e-6, thickness=1e-6),
+        BasicShape(geometry=Ellipse(semi_axis_x=1e-6, semi_axis_y=2e-6), material=GLASS),
+        block("A", 1e-6),
+    ]
+    for node in symmetric:
+        assert reversed_element(node) == node and not can_be_reversed(node)
+    for path in (AXIS, NodePath(NodeGroup.SOURCES, 0), NodePath(NodeGroup.PROBES, 0), SCENE_PATH):
+        assert not can_be_reversed(node_at(project, path))
+        with pytest.raises(TypeError):
+            reverse_node(project, path)
+    assert reverse_node(project, element(0)).project == project
+
+
+# ============================================
 # What a Precompute depends on
 # ============================================
 
@@ -277,6 +443,7 @@ def test_names_probes_and_display_do_not_need_a_new_precompute(project):
         replace_node(project, DISPLAY_PATH, replace(project.display, gain=7.0)),
         replace_node(project, SIMULATION_PATH, replace(project.simulation, auto_precompute=False)),
         add_node(project, OpticalAxis(pose=Pose(1e-5, 1e-5))),
+        switch_node(project, NodePath(NodeGroup.PROBES, 0)),
     ]
     for edit in unaffected:
         assert edit.project != project
@@ -290,6 +457,7 @@ def test_everything_else_needs_a_new_precompute(project):
         move_node_down(project, element(0)),
         move_node_down(project, element(2, 0)),
         delete_node(project, element(2, 1)),
+        switch_node(project, element(2, 1)),
         duplicate_node(project, NodePath(NodeGroup.SOURCES, 0)),
         replace_node(project, SCENE_PATH, replace(scene, cell_size=scene.cell_size / 2)),
         replace_node(project, SCENE_PATH, replace(scene, width=scene.width / 2)),

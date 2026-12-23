@@ -95,7 +95,8 @@ def with_linked_views(display: DisplaySettings, linked: bool) -> DisplaySettings
 
 
 def maximum_source_amplitude(project: Project) -> float:
-    """A_max [u], the largest |amplitude| of the Scene's Sources; 1 without Sources."""
+    """A_max [u], the largest |amplitude| of the Scene's Sources; 1 without Sources. One that is
+    Switched off counts too, so that the colours mean the same with and without it."""
     amplitudes = [abs(source.amplitude) for source in project.scene.sources]
     return max(amplitudes, default=1.0)
 

@@ -29,8 +29,10 @@ settings. Which views are visible belongs to the Project's Display settings.
 **The selected node.** The document has the selection, and the tree, the panel, the overlays in the
 views and the actions of the Edit menu (which the tree's context menu shares) follow it. A click
 into a view selects the topmost node there, or nothing (``node_at_point``), and Esc nothing. A text
-field keeps the keys of those actions for itself (``text_fields.py``). What is typed and not applied
-yet is applied before an action or a file command. Undo with a Draft open discards the Draft first.
+field keeps the keys of those actions for itself (``text_fields.py``). H, which switches the node
+off or on, works only while a view or the tree has the keyboard. The eye in the tree switches any
+node and leaves the selection alone. What is typed and not applied yet is applied before an action
+or a file command. Undo with a Draft open discards the Draft first.
 
 **Dragging a node** (``LinkedViews.dragging``), also a new one from the Builder, changes the
 document only on release. In between, the ``PrecomputeController`` starts nothing.
@@ -69,6 +71,7 @@ from wave_dojo.app import (
     ProjectFiles,
     SimulationWorker,
     UserSettings,
+    can_be_reversed,
     delete_node,
     derived_values,
     duplicate_node,
@@ -76,11 +79,14 @@ from wave_dojo.app import (
     move_node_down,
     move_node_up,
     new_project,
+    node_at,
     node_at_point,
     rename_node,
     render_frame,
     replace_node,
+    reverse_node,
     shift_node,
+    switch_node,
     tree_names,
     with_colormap,
     with_gain,
@@ -107,6 +113,7 @@ RIGHT_PANEL_WIDTH = 280  # [px] default width of the Builder
 WIDTH_BESIDE_PLOTS = 754  # [px] the default panels, the y axis and the borders, measured
 DEFAULT_SIZE = (1800, 1000)  # [px] of the window when it isn't maximized
 MIDDLE_MARGIN = 4  # [px]
+SWITCH_OFF, SWITCH_ON = "&Switch off", "&Switch on"  # of the selected node
 NOTICE_TIME = 10_000  # [ms] a sentence about something that just happened stays in the status bar
 
 _LAYOUT_KEY = "layout"
@@ -215,12 +222,19 @@ class EditorWindow(QMainWindow):
         self.move_down_action = action(
             "Move do&wn", "Ctrl+Down", lambda: self._edit(move_node_down)
         )
+        self.switch_action = action(SWITCH_OFF, "H", lambda: self._edit(switch_node))
+        # a plain letter: only in the views and in the tree (_connect_parts), never while typing
+        self.switch_action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.switch_action.setAutoRepeat(False)
+        self.reverse_action = action("Re&verse", "", lambda: self._edit(reverse_node))
         self.node_actions = (
             self.rename_action,
             self.duplicate_action,
             self.delete_action,
             self.move_up_action,
             self.move_down_action,
+            self.switch_action,
+            self.reverse_action,
         )
 
     def _build_panels(self) -> None:
@@ -311,6 +325,9 @@ class EditorWindow(QMainWindow):
     def _connect_parts(self) -> None:
         self.tree.node_selected.connect(self.document.select)
         self.tree.node_renamed.connect(self._rename)
+        self.tree.node_switched.connect(self._switch)
+        for widget in (self.tree, *(view.plot_widget for view in self.views.views)):
+            widget.addAction(self.switch_action)  # H works where the keyboard is in one of them
         self.properties.draft_changed.connect(self._show_history)
         self.properties.draft_dropped.connect(
             lambda text: self.statusBar().showMessage(text, NOTICE_TIME)
@@ -370,6 +387,8 @@ class EditorWindow(QMainWindow):
         )
         connect(header.link_toggled, with_linked_views)
         header.close_clicked.connect(lambda: self.set_view_visible(quantity, False))
+        (other,) = set(Quantity) - {quantity}
+        header.reopen_clicked.connect(lambda: self.set_view_visible(other, True))
 
     # ============================================
     # The document
@@ -470,6 +489,12 @@ class EditorWindow(QMainWindow):
     def _rename(self, path: NodePath, name: str) -> None:
         self.document.apply(rename_node(self.document.project, path, name))
 
+    def _switch(self, path: NodePath) -> None:
+        """The eye of a node was clicked, which needn't be the selected one."""
+        self.finish_typing()
+        edit = switch_node(self.document.project, path)
+        self.document.apply(replace(edit, selection=self.document.selection))
+
     def set_automatic_precompute(self, automatic: bool) -> None:
         """Switch the automatic Precompute on or off: an Edit of the Simulation settings."""
         project = self.document.project
@@ -510,7 +535,11 @@ class EditorWindow(QMainWindow):
         listed = path is not None and path.index is not None
         for action in self.node_actions:
             action.setEnabled(listed)
-        if listed:  # at the end of its list, a move changes nothing
+        node = node_at(project, path) if listed else None
+        self.switch_action.setText(SWITCH_OFF if node is None or node.enabled else SWITCH_ON)
+        if listed:
+            self.reverse_action.setEnabled(can_be_reversed(node))
+            # at the end of its list, a move changes nothing
             for action, move in (
                 (self.move_up_action, move_node_up),
                 (self.move_down_action, move_node_down),
@@ -518,7 +547,7 @@ class EditorWindow(QMainWindow):
                 action.setEnabled(move(project, path).project is not project)
 
     def _show_hint(self) -> None:
-        """Say in the views what to do while there is no Source."""
+        """Say in the views what to do while no Source emits."""
         self.views.show_hint(scene_hint(self.document.project, not self.builder_panel.isHidden()))
 
     def _derived_values(self) -> DerivedValues:

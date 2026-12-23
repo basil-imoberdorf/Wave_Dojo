@@ -76,7 +76,7 @@ The **Material Library** holds named transparent Materials with Sellmeier coeffi
 - **Determinism:** the time step must give exactly the same result every time it runs from the same state ([ADR 0002](adr/0002-checkpoints-and-recompute-instead-of-stored-frames.md)). No atomics or unordered reductions in the step kernel.
 - **Material values:** the `CudaSolver` stores one 2-byte code per cell and the exact values in a table, for at most 4,096 different pairs of 1/n² and σ in a Scene. That is enough for roughly 250 different glasses, because each counts at least 16 times: once for every mixture with vacuum along its outline. More is an error that says so.
 - **Active region:** a step computes only the cells in a box outside which u^n, u^(n−1) and I are still exactly 0. The stencil carries a value at most two cells per step, so each step widens the box by two cells on every side and adds the cells of every Source that has started. On a periodic axis, a box that reaches past an Edge covers the whole axis. The results are the same, bit for bit, as computing the whole grid (WP1.12).
-- **Resolution:** the default is 10 cells per vacuum wavelength (ADR 0005), counted at the **shortest wavelength in use**: the smallest of the Design Wavelength and all Sources' own ones. The Design Wavelength always counts, also when no Source emits it, because n, the Sponge Layer and the Periods refer to it. A Source that is switched off counts too, so that the grid stays the same when it is switched *(planned, WP3.8)*. The grid is then finer than necessary if all Sources have longer wavelengths; a longer Design Wavelength is the remedy. The Scene shows cells per wavelength in the densest Material, λ / (n_max · dx) at the shortest wavelength, and warns below 6. At 6 cells per wavelength in glass, V3's focus lies about 2.3% of f from the exact-physics peak (WP1.14).
+- **Resolution:** the default is 10 cells per vacuum wavelength (ADR 0005), counted at the **shortest wavelength in use**: the smallest of the Design Wavelength and all Sources' own ones. The Design Wavelength always counts, also when no Source emits it, because n, the Sponge Layer and the Periods refer to it. A Source that is switched off counts too, so that the grid stays the same when it is switched. The grid is then finer than necessary if all Sources have longer wavelengths; a longer Design Wavelength is the remedy. The Scene shows cells per wavelength in the densest Material, λ / (n_max · dx) at the shortest wavelength, and warns below 6. At 6 cells per wavelength in glass, V3's focus lies about 2.3% of f from the exact-physics peak (WP1.14).
 
 ### 3.4 Edges and the Sponge Layer
 
@@ -117,7 +117,7 @@ All Sources are **soft**: their term f is *added* to the field, so waves pass ba
 | Line Source | segment of length ℓ along local y, uniform | plane wave of amplitude A in its centre region |
 | Gaussian Beam | Line Source with amplitude profile exp(−s²/w₀²), length 4w₀ | peak amplitude A on the beam axis |
 
-The Gaussian Beam has an optional focus distance d along local +x (∞ means collimated). The focus is produced by delaying the time signal along the line by τ(s) = (d − √(d² + s²)) / c + constant, with c = c₀/n the speed in the medium at the Source's position, so it also works for Pulses and inside glass. The constant makes the line's ends fire first. The intensity peak lies short of d when the Fresnel number w₀²/(λd) is small: a Gaussian beam's new waist sits at about d / (1 + (d/z_R)²) with z_R = π w₀²/λ, and exact 2D diffraction agrees (WP1.6 notes). The Properties panel shows that estimate *(planned, WP3.8)*.
+The Gaussian Beam has an optional focus distance d along local +x (∞ means collimated). The focus is produced by delaying the time signal along the line by τ(s) = (d − √(d² + s²)) / c + constant, with c = c₀/n the speed in the medium at the Source's position, so it also works for Pulses and inside glass. The constant makes the line's ends fire first. The intensity peak lies short of d when the Fresnel number w₀²/(λd) is small: a Gaussian beam's new waist sits at about d / (1 + (d/z_R)²) with z_R = π w₀²/λ, and exact 2D diffraction agrees (WP1.6 notes). The Properties panel shows that estimate as *Expected peak*, for the wavelength that the Source emits. It is meant for empty space: neither the medium at the Source nor what lies in the beam's way counts.
 
 Rasterization and normalization (in the medium at the Source's position):
 
@@ -157,7 +157,7 @@ The Intensity view shows the exponential moving average of u², updated **every 
 
 Updating every second step saves work (WP1.13). τ_I spans about 34 steps at the default resolution, so the average barely changes: on a steady Continuous Wave its mean agrees with the every-step version within 6·10⁻⁵ (2·10⁻³ at 6 cells per wavelength). Step by step the two differ by up to 1.6% of the mean (3.2% at 6 cells per wavelength), because a held value can't follow the every-step version's ±4% ripple at twice the wave frequency.
 
-**Different wavelengths** (WP2.5b). Two Continuous Waves of the frequencies f₁ and f₂ beat: u² grows and fades with the period T_b = 1 / |f₁ − f₂|. Two Periods don't average this out. So when Continuous Waves of different wavelengths are in the Scene, τ_I = 4 T_b, but at least 2 and at most 10 Periods T_D of the Design Wavelength, with T_b of the two nearest frequencies. The average lets 1/√(1 + (2πτ_I/T_b)²) of a beat through: 4% at 4 T_b. It reaches 63% of a new value after τ_I and 95% after 3 τ_I, so 10 Periods take 1 s and 3 s at the playback speed of 10 Periods/s. A longer limit would make the Intensity view lag too far behind the Field view. Pulses and Wave Packets don't count: they pass, and a longer average would only dim them. Neither do Sources that are switched off *(planned, WP3.8)*. With one wavelength in use, τ_I is exactly 2 Periods. Ripple that is left for two equal waves at a Design Wavelength of 550 nm, in ± % of the mean:
+**Different wavelengths** (WP2.5b). Two Continuous Waves of the frequencies f₁ and f₂ beat: u² grows and fades with the period T_b = 1 / |f₁ − f₂|. Two Periods don't average this out. So when Continuous Waves of different wavelengths are in the Scene, τ_I = 4 T_b, but at least 2 and at most 10 Periods T_D of the Design Wavelength, with T_b of the two nearest frequencies. The average lets 1/√(1 + (2πτ_I/T_b)²) of a beat through: 4% at 4 T_b. It reaches 63% of a new value after τ_I and 95% after 3 τ_I, so 10 Periods take 1 s and 3 s at the playback speed of 10 Periods/s. A longer limit would make the Intensity view lag too far behind the Field view. Pulses and Wave Packets don't count: they pass, and a longer average would only dim them. Neither do Sources that are switched off. With one wavelength in use, τ_I is exactly 2 Periods. Ripple that is left for two equal waves at a Design Wavelength of 550 nm, in ± % of the mean:
 
 | Wavelengths | T_b | τ_I | Ripple | Ripple with 2 Periods |
 |---|---|---|---|---|
@@ -213,7 +213,7 @@ app services                        Precompute, playback clock, estimates, docum
 - **Cancelling** takes effect after the current chunk of steps (well under 0.2 s). A cancelled Precompute keeps the Checkpoints it saved, and seeking works up to its last step. Rasterizing cannot be interrupted, and neither can going back to the moment for a changed view (see Previews), which takes at most as long as the longest seek. A Precompute that is cancelled before the worker gets to it does no work at all. So quick edits don't pile up.
 - **Seek to step m:** load the nearest Checkpoint at or before m, then step forward. If the solver already sits between that Checkpoint and m (as in playback), it steps on from there instead. The result is the same, bit for bit.
 - **Playback:** the shown step follows wall-clock time: step = start step + speed × steps per Period × elapsed seconds, where speed is in Periods per second of wall-clock time (0.25–20, default 5). At the target of 60 Frames per second this is speed × steps per Period / 60 steps per Frame on average, and the speed holds exactly even when Frames are dropped. (A fixed, rounded number of steps per Frame would play 30% slow at the default speed with 17.2 steps per Period at 10 cells per wavelength, and not at all at 0.25 Periods per second.) Playback stops at the last step. Play from there starts again at step 0.
-- **What a Precompute depends on:** the Scene without its Probes and names, and the simulated duration. Any other change (names, Probes, display) leaves the Precompute valid. An Optical Axis counts only through the elements it places, so adding an empty one changes nothing. A node that is switched off doesn't count at all *(planned, WP3.8)*.
+- **What a Precompute depends on:** the Scene without its Probes and names, and the simulated duration. Any other change (names, Probes, display) leaves the Precompute valid. An Optical Axis counts only through the elements it places, so adding an empty one changes nothing. A node that is switched off doesn't count at all, so moving it starts no Precompute.
 - **Automatic Precompute** (M2): starts 0.05 s after the last edit that changes what it depends on (0.5 s until WP3.5). A new edit cancels a running one. A toggle switches to a manual **Precompute** button. While a node is dragged (§6), none starts, also not one that an earlier edit is waiting for: it follows after the release. One that already runs goes on. The toggle is a Simulation setting, so it is saved and can be undone. Switching it on starts a waiting Precompute at once. New and Open don't wait the 0.05 s, but they do obey the toggle and the limits below.
   - **Previews** (WP3.5): the new waves show before the Precompute has finished. As soon as it reaches the moment on screen, the views show that moment, and it looks exactly like the Frame of the finished run. If that takes longer than 0.2 s after the edit (or the button, or the end of a drag that held everything), the views show the waves on their way from then on, about every 33 ms. Then the Precompute runs to its end, and playback goes on from the same moment if it was playing.
     - The moment is a time, so the step follows from the new run's Δt. If it lies beyond the end of the new run, the Preview shows the end, as the finished run does.
@@ -225,7 +225,7 @@ app services                        Precompute, playback clock, estimates, docum
     They lose their colours and most of their contrast, and get wide diagonal stripes, because grey alone hardly shows where a colormap is black or white anyway. Until the next Precompute starts, their Checkpoints still exist, so they follow zoom, Gain and colormap. After that the last image is only stretched, until a Preview replaces it.
   - **The moment is kept.** After an edit the views show the same simulated time as before (or the end, if the new run is shorter), playing or paused as before. Only New and Open start at t = 0 and play.
   - **Cancelling by hand** leaves the part already computed playable, up to its last step, and the status bar says so. **Precompute** then computes all of it. A Precompute cancelled by an edit leaves nothing, unless it had already finished.
-  - **Without a Source** nothing is Precomputed. The views show the Scene, without any waves, with a hint to drag in a Source. If there are Sources, but all are switched off, the hint says so *(planned, WP3.8)*.
+  - **Without a Source** nothing is Precomputed. The views show the Scene, without any waves, with a hint to drag in a Source. If there are Sources, but all are switched off, the hint says so, and how to switch one on.
   - **After a failure** the status bar says why. The next edit or the button tries again.
 - **Limits** (M2), from the estimates of §4.2:
   - A Scene whose solver alone needs more GPU memory than the memory limit above is not Precomputed. The interface says how much it needs and how much it can have. Editing goes on as usual. The button can't override this limit, but it looks again, in case another program has freed memory. What the present grid and its Checkpoints take counts as free, since the new ones replace them. Where the driver can't be asked, 5 GB are assumed.
@@ -255,27 +255,27 @@ Project
 │   ├── cell_size dx                        [m]
 │   ├── design_wavelength                   [m]   vacuum; for n, the Sponge Layer and the Periods, and for Sources without their own
 │   ├── edges: periodic_x, periodic_y; left/right/bottom/top ∈ {reflective, absorbing}
-│   ├── optical_elements  (ordered = tree order; later wins in overlaps; each with an optional name)
+│   ├── optical_elements  (ordered = tree order; later wins in overlaps; each with an optional name, and enabled (bool))
 │   │     ├── Lens:          pose, R1, R2 [m, ±∞ allowed], centre_thickness [m], clear_aperture [m], material
 │   │     ├── Curved Mirror: pose, R [m], clear_aperture [m], thickness [m], material (reflective)
 │   │     ├── Basic Shape:   pose, rectangle | circle | ellipse | polygon (local vertices), material
 │   │     └── Optical Axis:  pose, [ (gap [m], element), … ]
-│   ├── sources: name, pose, amplitude, wavelength [m] (null = Design Wavelength),
+│   ├── sources: name, enabled, pose, amplitude, wavelength [m] (null = Design Wavelength),
 │   │            shape (+ parameters, one_sided), time signal (+ parameters), start time
-│   └── probes:  name, pose, length [m]
+│   └── probes:  name, enabled, pose, length [m]
 ├── simulation: duration [s], auto_precompute (bool)
 └── display:    field/intensity colormap, gain, scale mode (fixed | auto),
                 intensity_gain and intensity_scale_mode (null = linked), playback speed, visible views
 ```
 
-Not in the tree above yet: `enabled` (bool) on every Optical Element, Optical Axis, Source and Probe *(planned, WP3.8)*, and `conic_1` and `conic_2` [–] of a Lens and `conic` [–] of a Curved Mirror *(planned, WP3.9)*.
+Not in the tree above yet: `conic_1` and `conic_2` [–] of a Lens and `conic` [–] of a Curved Mirror *(planned, WP3.9)*.
 
 Geometry conventions:
 
 - **Lens:** the local origin is midway between the two vertices on the axis, local +x is the direction light travels, and the vertices sit at ∓t/2. The radius sign follows optics convention: R > 0 when the centre of curvature lies on the +x side. A biconvex lens has R₁ > 0 and R₂ < 0, and a flat surface has R = ∞.
 - **Curved Mirror:** the same frame as a Lens. The front surface (vertex at −t/2, radius R) is the reflecting one, and the rear surface is the front surface shifted by t along x, so the axial thickness is t everywhere. A mirror that is concave toward light arriving from −x has R < 0.
 - **Conic constant K** *(planned, WP3.9)*: every surface of a Lens or Curved Mirror has one, 0 by default. At the height h above the axis the surface lies s(h) = h² / (R (1 + √(1 − (1 + K) h²/R²))) behind its vertex, [m²]/[m] = [m]. R is the radius of curvature at the vertex. K = 0 is a circle, −1 < K < 0 and K > 0 are ellipses, K = −1 is a parabola, and K < −1 a hyperbola. The surface must span the aperture: (1 + K) h² ≤ R² at the rim, which is always so for K ≤ −1. A flat surface ignores K. Polynomial terms are a deliberate omission.
-- **Switched off** *(planned, WP3.8)*: `enabled` is `false`. On an Optical Axis the element keeps its Gap and its thickness, so the ones behind it stay in place. What is on a switched-off axis is off, whatever its own setting.
+- **Switched off:** `enabled` is `false`. On an Optical Axis the element keeps its Gap and its thickness, so the ones behind it stay in place. What is on a switched-off axis is off, whatever its own setting, which stays as it is. An element that is off must still suit the Design Wavelength (§3.2), so that it can be switched on at any time.
 - **Basic Shape:** rectangle (width along local x, height along local y), circle and ellipse (semi-axes along local x and y) are centred on the local origin. Polygon vertices are given in the local frame and must not cross themselves.
 - **Probe:** a segment of the given length along local y, centred on the Probe's position, like a Line Source.
 - **Optical Axis:** each attached element's position is the axis origin plus the running sum, along the axis, of Gaps and element thicknesses. Its rotation is the axis angle. A Gap is measured from the rear vertex of the previous element to the front vertex of this one, and the first Gap is measured from the axis origin. Gaps are ≥ 0. For a Basic Shape, its local x-extent counts as its thickness, and its smallest local x is placed at the front. Attached elements store no Pose of their own: it is derived from the axis.
@@ -291,7 +291,7 @@ File encoding:
 - **Names** (M2) are optional text, not necessarily unique, and may be empty. They only label an entry in the Project tree. An attached element has its own name.
 - **Linked display settings** (M2): `intensity_gain` and `intensity_scale_mode` are either both `null`, and the Intensity view uses `gain` and `scale_mode`, or both set, and `gain` and `scale_mode` belong to the Field view alone (§6).
 - **`one_sided`** (WP2.5a), in the `shape` of a Line Source or Gaussian Beam: `true` or `false`. Without the key, the Source is two-sided, so older files keep their picture.
-- **Missing keys of M3** *(planned, WP3.8 and WP3.9)*: without `enabled` a node is on, and without a conic constant it is 0.
+- **Missing keys of M3:** without `enabled` a node is on, and without a conic constant it is 0 *(the conic constants are planned, WP3.9)*.
 - These keys all have defaults, so `format_version` stays 1 and files from M1 still load.
 
 **A new Project** (File → New, M2):
@@ -310,9 +310,9 @@ Dark theme throughout: the window background, panels, menus, dialogs and control
 **Menu bar.**
 - **File:** New, Open, Open Recent (the last 8 files opened or saved), Save, Save As, Quit. New, Open and Quit first ask "Save changes?" when the Scene or the Simulation settings differ from the saved file. Starting the application without a file opens a new Project.
   - **Examples** *(planned, WP3.14)*: the Projects in `examples/`. They open without a file, so Save asks for a name and can't overwrite them.
-- **Edit:** Undo, Redo, Rename (F2), Duplicate, Delete, Move up, Move down. The last five act on the selected node and are also the context menu of the Project tree.
+- **Edit:** Undo, Redo, Rename (F2), Duplicate, Delete, Move up, Move down, Switch off or Switch on (H), Reverse. All but the first two act on the selected node and are also the context menu of the Project tree.
 - **View:** show or hide each panel and view, fit the Scene, show or hide the Scene overlays, fullscreen (F11).
-- **Edit, for what is selected** *(planned)*: Switch off or on (H) and Reverse (WP3.8), Detach from axis, and Remove axis, keep elements (WP3.11). They are in the tree's context menu too.
+- **Edit, for what is selected** *(planned, WP3.11)*: Detach from axis, and Remove axis, keep elements. They are in the tree's context menu too.
 - **Help** *(planned, WP3.14)*: one window (F1) with the controls and the known limits (§1).
 - **Recovery copy:** after every edit the Project is also written to the user's local application folder. A normal exit removes the copy, and so does saving or undoing back to the saved state, as there is nothing to recover then. If one is left over from a crash, the next start offers to open it, to delete it, or to ask again next time. (A crash in the GPU driver ends the whole process.) An opened copy has unsaved changes, and Save writes to the file it came from. Every running copy of the application has its own recovery copy, and only those whose process has ended are offered.
 
@@ -326,7 +326,8 @@ Dark theme throughout: the window background, panels, menus, dialogs and control
 - **Project tree.** The root is the Project. Its fixed children are Scene, Simulation and Display. The groups Sources, Optical Elements (including Optical Axes and their attached elements) and Probes appear once they have entries. Entries can be renamed, duplicated, deleted, and moved up or down (context menu, Ctrl+Up/Down), which decides who wins in an overlap (§3.2).
   - Names need not be unique. Entries that would read the same are numbered in the tree ("Lens #1", "Lens #2"), and so are the names in messages. The number is not part of the name. A node without a name shows its type.
   - F2 or a double-click renames in place: Enter or Tab applies, Esc cancels.
-  - **An eye** beside every entry that can be switched off *(planned, WP3.8)*. A click on it switches and leaves the selection alone.
+  - **An eye** at the end of every line whose node can be switched off, crossed out if it is off. A click on it switches and leaves the selection alone. The names of all that the waves ignore are grey. An element on a switched-off axis is one of them, but its eye goes on showing its own setting, only paler.
+  - Letters don't jump to the entry that begins with them, because H switches the selected node.
   - **Dragging an entry** changes the order, within its group or along its Optical Axis *(planned, WP3.12)*. The result is that of moving it up or down several times. It never attaches or detaches.
 - **Properties panel** edits every property of the selected node and shows the derived values and warnings from §3.3 and §4.2.
   - Lengths are in µm, times in Periods (fs in brackets), angles in degrees, and an absorbing Material has its absorption length (§3.2).
@@ -348,7 +349,7 @@ Dark theme throughout: the window background, panels, menus, dialogs and control
   - Changing the kind of a Material, geometry, Source shape or time signal brings valid starting values for the Scene. Only the Materials that the element allows are offered.
 
 **Middle section.**
-- **Views.** The Field view is on top and the Intensity view below. Each has a header strip with its title, display controls, colour bar and close button (×). When one is closed the other fills the space. The last visible view can't be closed: in place of its × it has a button that brings the other one back *(planned, WP3.8)*.
+- **Views.** The Field view is on top and the Intensity view below. Each has a header strip with its title, display controls, colour bar and close button (×). When one is closed the other fills the space. The last visible view can't be closed: in place of its × it has a button that brings the other one back.
 - **Transport:** play/pause, restart from the beginning, a time slider in Periods (fs in brackets), and a speed control. **Clicking anywhere on the time slider jumps straight to that moment**, while playing or paused: playing continues from there, paused stays paused. Dragging scrubs, and holds playback until the release. At the very end there is nothing left to play, so it stays there.
 - **Status bar:** what the Precompute does or waits for, in one sentence. On its right a progress bar and **Cancel** while one runs, the **Precompute** button (orange while everything waits for it), and the **Automatic** toggle (§4.1).
 - **Display controls** for each view: colormap dropdown, Gain (a logarithmic slider from 0.01 to 100), an Auto button for the scale mode, and the toggle that links the two views. The header needs at most 600 px of width. A click on one of its controls leaves the keyboard with the view.
@@ -411,7 +412,7 @@ A new item is named after its type with the lowest free number ("Lens 1").
 | Sources | cyan: a dot (Point Source), or a line with arrows in the emitting directions (Line Source and Gaussian Beam): one arrow toward local +x if it is one-sided, one each way if it is two-sided |
 | Probes | orange line |
 | Probes, several colours *(planned, WP3.10)* | a line in the Probe's own colour, that of its curve in the Scope, instead of orange. The colour follows from its place in the tree |
-| Switched off *(planned, WP3.8)* | a pale dashed outline, without focal points |
+| Switched off | a paler, dashed outline, below all that is on. No focal points, and what is filled otherwise is hollow |
 | Optical Axis | thin dashed grey line |
 | Focal point | pink crosshair, open in the middle. A virtual one is paler and has broken arms |
 | Expected focus | small pink dot |
@@ -436,7 +437,7 @@ A new item is named after its type with the lowest free number ("Lens 1").
 
 **Mouse and keyboard**, the same in both views:
 - A click selects the topmost node: Sources, then Probes, then Optical Axes, each within 6 px of what is drawn, then the last Optical Element in tree order that contains the point. If there is none, an Optical Element whose outline is within 6 px, so that thin ones can be hit too. Edges are not hit.
-  - What is switched off is hit only where nothing that is on can be *(planned, WP3.8)*.
+  - What is switched off is hit only where nothing that is on can be, not even an outline nearby. Of two elements in the same place, the one that is off is selected in the tree. After that it can be dragged like any other.
 - A press that moves by 5 px or more is a drag, however long it takes, and selects nothing. While the overlays are hidden, clicks don't change the selection.
 - A click into a view first applies a value that is still being typed. In a text field, Esc works on the field (see *Properties panel*) and keeps the selection.
 - A click on empty space or Esc deselects. One node is selected at a time, and the views, the Project tree and the Properties panel share the selection.
@@ -484,8 +485,9 @@ A new item is named after its type with the lowest free number ("Lens 1").
   - *On an Optical Axis* the Lenses act together: what is dragged snaps to where its front focal point meets the rear focal point of all Lenses in front of it. With Shift, what is dragged is the element with all those behind it.
   - *Positions:* the x and the y of other nodes.
   - There is no snapping to a grid, because the tidy step does that, nor to rims or equal distances.
-- **Switched off** *(planned, WP3.8)*: a node can be switched off and on again (H), to see what it does. The waves ignore it. The grid and the colour scale stay as if it were on, so that both pictures can be compared. It is an Edit like any other.
-- **Reverse** *(planned, WP3.8)* turns an Optical Element front to back, as if it were rotated by 180°, but its Pose stays. A Lens gets R₁ = −R₂ and R₂ = −R₁ and exchanges its conic constants, a Curved Mirror gets −R, and a Polygon (−x, −y) for every vertex. Elements on an Optical Axis can't be rotated, so this is the way to turn them.
+- **Switched off:** a node can be switched off and on again, to see what it does. The waves ignore it, and so do the estimates, the warnings and the overlaps. The grid and the colour scale stay as if it were on, so that both pictures can be compared. It is an Edit like any other. A Draft in the Properties panel stays open.
+  - The eye in the Project tree switches its own node. The menus and H switch the selected one. H works while a view or the tree has the keyboard, but not during a drag.
+- **Reverse** turns an Optical Element front to back, as if it were rotated by 180°, but its Pose stays. A Lens gets R₁ = −R₂ and R₂ = −R₁ (and exchanges its conic constants: *planned, WP3.9*), a Curved Mirror gets −R, and a Polygon (−x, −y) for every vertex. Elements on an Optical Axis can't be rotated, so this is the way to turn them. The entry is greyed out for what would look the same afterwards: a symmetric Lens, a rectangle, a circle, an ellipse.
 - **Cementing** *(planned, WP3.12)*: where two attached Lenses touch (Gap 0), a button beside the radius copies the neighbour's surface with its conic constant. Afterwards the two are independent.
 - **Duplicate** puts the copy right after the original in the tree, shifted by 0.05 H along +x (rounded to the tidy step) so that it doesn't hide behind it, at the same height. It gets the lowest free number in its name ("Lens 1" → "Lens 2", "Collimator" → "Collimator 2").
 - Elements on an Optical Axis are moved by changing their Gap, not their Pose. Deleting one adds its Gap and thickness to the next Gap, and moving one up or down swaps two elements but not the Gaps, so in both cases the elements behind stay where they are. A duplicate takes the same Gap as its original and pushes the elements behind it back.

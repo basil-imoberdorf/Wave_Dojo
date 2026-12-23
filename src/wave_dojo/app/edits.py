@@ -18,6 +18,10 @@ the axis in place where they can:
   the ones behind don't move either,
 - a duplicate comes right after its original with the same Gap, and pushes the ones behind back.
 
+**Switched off and Reverse.** ``switch_node`` changes only the node's own ``enabled``, also on a
+Switched off axis. ``reversed_element`` turns an element front to back: whatever belongs to one of
+its two surfaces has to change sides there.
+
 **Sources and the grid.** The shortest wavelength in use sets the cell size (SPEC §3.3). So an
 operation that adds, deletes or changes a Source may change the cell size too, as part of the same
 Edit, and keeps the cells per wavelength.
@@ -40,6 +44,7 @@ from wave_dojo.model import (
     LineSource,
     OpticalAxis,
     PointSource,
+    Polygon,
     Pose,
     Probe,
     Project,
@@ -47,6 +52,7 @@ from wave_dojo.model import (
     SimulationSettings,
     Source,
 )
+from wave_dojo.model.elements import ATTACHABLE_ELEMENT_TYPES, AttachableElement
 
 DUPLICATE_OFFSET_PER_HEIGHT = 0.05  # [-] a duplicate's shift along x, in Scene heights
 
@@ -300,6 +306,50 @@ def rename_node(project: Project, path: NodePath, name: str) -> Edit:
     return replace_node(
         project, path, replace(node, name=name), label=f"Rename {display_name(node)}"
     )
+
+
+def switch_node(project: Project, path: NodePath) -> Edit:
+    """Switch a Source, Optical Element, Optical Axis or Probe off, or on again. What is on an axis
+    keeps its own setting, and an element on a Switched off axis stays off either way."""
+    node = node_at(project, path)
+    if path.group not in LISTED_GROUPS:
+        raise ValueError(f"the {path.group} is always on")
+    label = f"Switch {display_name(node)} {'off' if node.enabled else 'on'}"
+    return replace_node(project, path, replace(node, enabled=not node.enabled), label=label)
+
+
+def reversed_element(element: AttachableElement) -> AttachableElement:
+    """The element turned front to back, as if rotated by 180° about its local origin, with the
+    same Pose. A shape that looks the same from both sides comes back equal.
+
+    A point (x, y) of the element goes to (−x, −y). So a Lens's rear surface becomes its front one,
+    bent the other way."""
+    match element:
+        case Lens():
+            return replace(element, radius_1=-element.radius_2, radius_2=-element.radius_1)
+        case CurvedMirror():
+            return replace(element, radius=-element.radius)
+        case BasicShape(geometry=Polygon(vertices=vertices)):
+            # 0 − x instead of −x, because −0.0 would be a strange thing to read in a field
+            turned = tuple((0.0 - x, 0.0 - y) for x, y in vertices)  # [m]
+            return replace(element, geometry=Polygon(vertices=turned))
+        case BasicShape():
+            return element  # a rectangle, circle or ellipse, centred on its origin
+    raise TypeError(f"not an Optical Element with a front and a rear: {element!r}")
+
+
+def can_be_reversed(node: Node) -> bool:
+    """Whether Reverse would change a node: an Optical Element that isn't the same from both
+    sides."""
+    return isinstance(node, ATTACHABLE_ELEMENT_TYPES) and reversed_element(node) != node
+
+
+def reverse_node(project: Project, path: NodePath) -> Edit:
+    """Turn an Optical Element front to back. Its Pose or its Gap stays, and so do the elements
+    behind it on an axis, because its thickness is the same."""
+    element = node_at(project, path)
+    label = f"Reverse {display_name(element)}"
+    return replace_node(project, path, reversed_element(element), label=label)
 
 
 def _node_with_a_pose(project: Project, path: NodePath) -> ListedNode:

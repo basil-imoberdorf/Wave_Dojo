@@ -701,7 +701,7 @@ Goal: build a real optical instrument with the mouse, and see what each of its p
     - Ray matrix on (y [m], n θ [rad]): refraction (n₂ − n₁) / R = [1/m], path d / n = [m].
 
 ### WP3.8: On and off
-- [ ] **Status**: open
+- [x] **Status**: done (2026-12-23)
 - **Depends on:** nothing in this part
 - **Deliverables:**
   1. **Model and file:** `enabled` on every Optical Element, Optical Axis, Source and Probe, default `true`. What is on a switched-off axis is off, but keeps its own setting.
@@ -719,6 +719,47 @@ Goal: build a real optical instrument with the mouse, and see what each of its p
   - Off and on again gives an equal Project. If nothing was Precomputed in between, the kept Checkpoints count again.
   - Reversing twice gives an equal element. Reversing once gives the same grid as turning by 180°, apart from rounding.
   - All example files give the same grids as before.
+- **Notes:**
+  - **Built:** all six deliverables. How it behaves is in SPEC §3.5, §4.1, §5 and §6, why in the docstrings of `app/edits.py`, `app/overlays.py`, `gui/project_tree.py` and `gui/overlays.py`.
+    - **One rule for all who leave something out:** `OpticalAxis.placed_elements()` derives `enabled` like the Pose, as "the axis and the element are on". So everything that goes through `Scene.placed_optical_elements()` checks only `element.enabled`. For Sources there is `Scene.enabled_sources`. The lists and their order stay the same.
+    - `Lens.edge_thickness` now takes the larger of the two results that rounding gives for a Lens and for the same one reversed. Without that, one in eight of the thinnest possible Lenses (edge thickness 0, where the shape handles stop) couldn't be reversed.
+  - **Acceptance:**
+    - Same waves as without the node, compared as whole solver states at three steps, for each of 8 nodes (Optical Elements, an axis, one element on it, Sources), with the same cell size and duration: `test_switched_off.py`. Grids and overlaps too, with both rasterizers.
+    - Off and on gives an equal Project, and the kept Checkpoints count again without a new Precompute: `test_app_edits.py`, `test_app_precompute_controller.py`, and in the window `test_gui_switching.py`.
+    - Reversing twice gives an equal element. Reversed once against turned by 180°: **0 cells differ** for a meniscus, a plano-convex Lens, a mirror and a polygon (400 × 400 cells, at an angle of 0.4 rad).
+    - The grids of all 5 example files have the same hashes as before the package.
+  - **Tests:** the affected files only, 1734 passed, without the `performance` tests. The solver's own tests were not run, because nothing in `solver/` changed.
+  - **Tried in the real window** with a script, on a Scene with every kind of node, on Wildfire, Red-White-Blue and Magma. Nothing on stderr.
+  - **Not tested:** the speed of the views with many dashed outlines. They are cached like all others, so a Frame only copies them. WP3.14 measures it.
+  - **Decided here:**
+    - **What is off lies below everything that is on**, and anything on is hit first, even if only its outline is near.
+    - **A switched-off element must still suit the Design Wavelength**, so that it can be switched on at any time. A switched-off Source counts for the shortest wavelength, A_max and the note about dispersion, but not for the averaging time, the warnings and the estimates.
+    - **Reverse is greyed out** where it would change nothing, and for Optical Axes, Sources and Probes.
+    - **`enabled` has no field in the Properties panel.** The eye, the menus and H do it.
+    - **Letters no longer jump to entries in the tree.** Qt does that by itself, and typing "Chopper" would have switched something off at the h.
+    - The eye switches when the button goes down, and a double-click on it switches twice. H switches once, however long it is held.
+    - A Draft in the Properties panel stays open when its node is switched. Reverse drops it, and the status bar says so.
+    - **The expected peak** is that of an ideal beam in empty space at the Source's own wavelength, for two-sided beams too.
+    - A duplicate of something that is off is off too. The example files were not written again: without the key everything is on.
+  - **For WP3.9:** `reversed_element` in `app/edits.py`: `case Lens()` has to exchange the conic constants, `case CurvedMirror()` keeps its own. The test with 180° should get a Lens with two different ones.
+  - **For WP3.10:** `Probe.enabled` is there, with eye, H and outline, but there is no list of the Probes that are on yet. `Scene.enabled_sources` shows how. Probes are no part of `simulation_inputs`. The outline of a Probe that is off takes its colour from `_Paths.colour` in `gui/overlays.py`, so one colour per Probe belongs there.
+  - **For WP3.11:**
+    - Attaching backwards can use `reversed_element`. It is unchanged for a rectangle, circle or ellipse, so it can be called for every element.
+    - New entries of the Edit and context menus go into `EditorWindow.node_actions`.
+    - `placed_elements()` gives an element that is on, on an axis that is off, as off. Detaching must take the setting from the entry, or decide what it should be.
+  - **For WP3.12:**
+    - Lenses that count: `element.enabled` of `axis.placed_elements()`.
+    - `rasterize` finds no overlap for what is off. The icons for the present Scene need the same.
+    - A press on an eye never reaches Qt (`ProjectTree._press`), so it can't start a drag in the tree. The tree has two columns now, the eye is the second.
+  - **For WP3.14:**
+    - The star that is switched off counts for A_max and the shortest wavelength. So switching between the two stars changes neither the colours nor the grid.
+    - The README's pictures were taken without the eyes in the tree.
+  - **For the trial by hand:**
+    - Are the outlines of what is off easy enough to tell from the others, also in front of bright waves? Their dashes (`SWITCHED_OFF_DASHES`) and colour (`PALE_GREY`) are at the top of `gui/overlays.py`.
+    - Switch a Lens off and on with H while the waves play. Do the views make the difference visible?
+    - Is the button for a closed view found without help? It is where the × was.
+    - Two Lenses in the same place, one off: select the one that is off in the tree, and drag it.
+  - **Dimensional check:** expected peak: z_R = π w₀² / λ is [m²] / [m] = [m], and d / (1 + (d / z_R)²) = [m] / [–] = [m]. Edge thickness: [m] + [m] − [m]. Dashes are in screen pixels. Reverse only changes signs. No other new quantity.
 
 ### WP3.9: Conic surfaces
 - [ ] **Status**: open

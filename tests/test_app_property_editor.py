@@ -29,6 +29,8 @@ from wave_dojo.app import (
     node_at,
     place_node,
     replace_node,
+    reverse_node,
+    switch_node,
     with_design_wavelength,
     with_linked_views,
 )
@@ -178,6 +180,11 @@ WITHOUT_A_FIELD = {
     (Scene, "probes"),
     (OpticalAxis, "entries"),
     (LibraryMaterial, "name"),  # is the choice of the Material
+    # the eye in the Project tree, and H
+    *(
+        (node_class, "enabled")
+        for node_class in (Lens, CurvedMirror, BasicShape, OpticalAxis, Source, Probe)
+    ),
 }
 # fields that stand for no single attribute
 WITHOUT_AN_ATTRIBUTE = {
@@ -986,6 +993,22 @@ def test_moving_the_node_drops_a_draft_of_its_position_and_says_so():
     desk.document.apply(place_node(desk.document.project, ELEMENT, Pose(x=41e-6, y=9e-6)))
     assert not desk.editor.has_draft and len(desk.dropped) == 1 and len(desk.dropped[0]) == 2
     assert desk.editor.text(desk.field("pose", "x")) == "41"
+
+
+@pytest.mark.parametrize("attached", [False, True])
+def test_switching_the_node_off_keeps_a_draft_and_reversing_it_drops_it(attached):
+    path = NodePath(NodeGroup.OPTICAL_ELEMENTS, 0, 0) if attached else ELEMENT
+    prefix = ("element",) if attached else ()
+    desk = Desk(project_with(axis() if attached else LENS), path)
+    desk.type((*prefix, "radius_1"), "5")
+    desk.document.apply(switch_node(desk.document.project, path))
+    assert desk.editor.has_draft and desk.dropped == []
+    desk.type((*prefix, "clear_aperture"), "8")
+    changed = replace(LENS, radius_1=5e-6, clear_aperture=8e-6, enabled=False)
+    assert desk.node == (replace(changed, pose=None) if attached else changed)
+    desk.type((*prefix, "radius_1"), "3")
+    desk.document.apply(reverse_node(desk.document.project, path))
+    assert not desk.editor.has_draft and desk.dropped == [["Front radius R₁"]]
 
 
 def test_another_change_of_the_document_leaves_the_draft_alone():

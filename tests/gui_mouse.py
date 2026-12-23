@@ -20,6 +20,7 @@ from wave_dojo.app import (
     node_at,
 )
 from wave_dojo.app.number_text import MICROMETRE
+from wave_dojo.gui.project_tree import EYE_COLUMN, EYE_COLUMN_WIDTH
 from wave_dojo.model import BasicShape, Circle, CustomIndexMaterial, Pose
 
 LENS_PATH = NodePath(NodeGroup.OPTICAL_ELEMENTS, 0)
@@ -174,6 +175,16 @@ class Hands:
             Qt.MouseButton.LeftButton,
             pos=self.tree.visualItemRect(item).center(),
         )
+        settle()
+
+    def click_eye(self, path, double=False):
+        """Click on the eye of a node, which switches it off or on."""
+        item = self.tree.item_at(path)
+        self.tree.scrollToItem(item)
+        middle = self.tree.visualItemRect(item).center()  # [px]
+        middle.setX(self.tree.columnViewportPosition(EYE_COLUMN) + EYE_COLUMN_WIDTH // 2)
+        press = QTest.mouseDClick if double else QTest.mouseClick
+        press(self.tree.viewport(), Qt.MouseButton.LeftButton, pos=middle)
         settle()
 
     def line(self, *path):

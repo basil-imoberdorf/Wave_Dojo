@@ -79,12 +79,13 @@ def total_steps(duration: float, time_step: float) -> int:
 
 
 def maximum_refractive_index(scene: Scene) -> float:
-    """The largest n [-] at the Design Wavelength over the placed transparent Optical Elements,
-    or 1 (vacuum). Elements hidden under others or outside the visible Scene count too."""
+    """The largest n [-] at the Design Wavelength over the placed transparent Optical Elements
+    that are on, or 1 (vacuum). Elements hidden under others or outside the visible Scene count
+    too."""
     indices = [
         element.material.refractive_index_at(scene.design_wavelength)
         for element in scene.placed_optical_elements()
-        if element.material.kind is MaterialKind.TRANSPARENT
+        if element.enabled and element.material.kind is MaterialKind.TRANSPARENT
     ]
     return max([1.0, *indices])
 
@@ -111,7 +112,9 @@ def resolution_warning(scene: Scene) -> str | None:
 def reflection_warning(scene: Scene) -> str | None:
     """What to say if a wave is too long for the Sponge Layers, which are sized for the Design
     Wavelength, else None."""
-    longest = max((scene.design_wavelength, *scene.source_wavelengths))  # [m]
+    design_wavelength = scene.design_wavelength  # [m]
+    emitted = [source.emitted_wavelength(design_wavelength) for source in scene.enabled_sources]
+    longest = max((design_wavelength, *emitted))  # [m]
     edges = scene.edges
     if (
         longest <= LONGEST_ABSORBED_WAVELENGTH * scene.design_wavelength
@@ -160,7 +163,9 @@ def gpu_memory_estimate(scene: Scene) -> int:
     """GPU memory [byte] that the solver takes for a Scene, without Checkpoints and the CUDA
     context. It is what counts against the memory limit (SPEC §4.1)."""
     layout = grid_layout(scene)
-    source_cell_count = sum(_source_cell_count(source, layout) for source in scene.sources)  # [-]
+    source_cell_count = sum(
+        _source_cell_count(source, layout) for source in scene.enabled_sources
+    )  # [-]
     return solver_gpu_memory(layout.padded_shape, source_cell_count)
 
 
@@ -205,7 +210,7 @@ def active_tiles_per_launch(scene: Scene, layout: GridLayout, step_count: int) -
     time_step = stable_time_step(scene.cell_size)  # [s]
     sources = [
         cells
-        for source in scene.sources
+        for source in scene.enabled_sources
         if (cells := _source_cells(source, layout, time_step)) is not None
     ]
     counts = np.zeros(math.ceil(step_count / STEPS_PER_LAUNCH))

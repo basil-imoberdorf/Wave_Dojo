@@ -191,6 +191,21 @@ def test_the_elements_on_an_optical_axis_have_marks_too():
     assert (marks[0].x, marks[0].y) == pytest.approx((20e-6 + 420e-6 / 11, 16e-6), abs=1e-15)
 
 
+def test_what_is_off_has_no_marks():
+    attached = lens(30e-6, -60e-6, 6e-6)
+    entries = tuple(
+        AxisEntry(gap=4e-6, element=replace(attached, enabled=enabled)) for enabled in (True, False)
+    )
+    axis = OpticalAxis(pose=Pose(10e-6, 16e-6), entries=entries)
+    assert {mark.path for mark in focal_marks(axis, PATH, WAVELENGTH)} == {
+        NodePath(PATH.group, PATH.index, 0)
+    }
+    assert focal_marks(replace(axis, enabled=False), PATH, WAVELENGTH) == ()
+    alone = replace(attached, pose=Pose(0, 0))
+    assert focal_marks(alone, PATH, WAVELENGTH) != ()
+    assert focal_marks(replace(alone, enabled=False), PATH, WAVELENGTH) == ()
+
+
 def test_other_nodes_have_none():
     for item in (BuilderItem.RECTANGLE, BuilderItem.LINE_SOURCE):
         assert focal_marks(builder_node(item, SCENE, 0.0, 0.0), PATH, WAVELENGTH) == ()

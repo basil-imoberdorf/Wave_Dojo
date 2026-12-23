@@ -1,18 +1,37 @@
-"""The Project tree (SPEC §6): every node of the Project, to select, rename, duplicate, delete and
-move up or down.
+"""The Project tree (SPEC §6): every node of the Project, to select, rename, duplicate, delete, move
+up or down, and switch off and on.
 
 ``ProjectTree`` shows what ``tree_entries`` lists and reports what the user does. The window puts it
 into the document, which comes back through ``show_project``. As long as the same nodes are there,
 their lines are kept and only the texts change, so a rename never deletes the line it was typed in.
+
+**The eye** at the end of a line shows whether the node is on. A click on it is reported by
+``node_switched`` and never reaches the rest of the tree, so the selection stays. The name of a node
+that the waves ignore is grey.
+
+**Letters** do nothing in the tree. Qt would jump to the entry that begins with them, but H switches
+the selected node, so whoever looks for "Chopper" that way would switch something off.
 """
 
 from collections.abc import Callable, Iterator, Sequence
 
-from PySide6.QtCore import QAbstractItemModel, QModelIndex, QSize, Qt, Signal
-from PySide6.QtGui import QAction, QColor, QContextMenuEvent, QKeyEvent, QPalette
+from PySide6.QtCore import QAbstractItemModel, QModelIndex, QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import (
+    QAction,
+    QBrush,
+    QColor,
+    QContextMenuEvent,
+    QKeyEvent,
+    QMouseEvent,
+    QPainter,
+    QPainterPath,
+    QPalette,
+    QPen,
+)
 from PySide6.QtWidgets import (
     QAbstractItemDelegate,
     QAbstractItemView,
+    QHeaderView,
     QMenu,
     QStyledItemDelegate,
     QStyleOptionViewItem,
@@ -28,7 +47,44 @@ from wave_dojo.model import Project
 ENTRY_ROLE = Qt.ItemDataRole.UserRole
 SELECTED = QColor(38, 79, 120)  # the selected line while the keyboard is elsewhere
 MINIMUM_SIZE = QSize(120, 60)  # [px]
+NAME_COLUMN, EYE_COLUMN = 0, 1
+EYE_COLUMN_WIDTH = 28  # [px]
+EYE_WIDTH = 15.0  # [px]
+OFF_TEXT = QColor(125, 125, 125)  # the name of what the waves ignore
+OPEN_EYE = QColor(165, 165, 165)
+CROSSED_EYE = QColor(225, 225, 225)  # has to be found among the open ones
+PALE_EYE = QColor(95, 95, 95)  # open, but on an Optical Axis that is off
 _EDITABLE = Qt.ItemFlag.ItemIsEditable
+
+
+def draw_eye(painter: QPainter, centre: QPointF, colour: QColor, crossed: bool) -> None:
+    """An eye around a point [px], or one that is crossed out."""
+    half = EYE_WIDTH / 2  # [px]
+    painter.save()
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(QPen(colour, 1.3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    lids = QPainterPath(centre - QPointF(half, 0))
+    for bend in (-half, half):  # [px] up, then down: a quadratic curve reaches half as far
+        lids.quadTo(centre + QPointF(0, 1.3 * bend), centre + QPointF(-bend, 0))
+    painter.drawPath(lids)
+    painter.setBrush(colour)
+    painter.drawEllipse(centre, 1.7, 1.7)
+    if crossed:
+        corner = QPointF(0.75 * half, -0.8 * half)  # [px]
+        painter.drawLine(centre - corner, centre + corner)
+    painter.restore()
+
+
+class _EyeDelegate(QStyledItemDelegate):
+    """Draws the eye of every node that can be Switched off."""
+
+    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex) -> None:
+        super().paint(painter, option, index)  # the background, also of the selected line
+        entry = index.siblingAtColumn(NAME_COLUMN).data(ENTRY_ROLE)
+        if entry.enabled is None:
+            return
+        colour = CROSSED_EYE if not entry.enabled else PALE_EYE if entry.is_off else OPEN_EYE
+        draw_eye(painter, QRectF(option.rect).center(), colour, crossed=not entry.enabled)
 
 
 class _NameDelegate(QStyledItemDelegate):
@@ -77,11 +133,13 @@ class ProjectTree(QTreeWidget):
 
     node_selected = Signal(object)  # a NodePath, or None for a line that isn't a node
     node_renamed = Signal(object, str)  # a NodePath and its new name
+    node_switched = Signal(object)  # the NodePath whose eye was clicked
 
     def __init__(self, actions: Sequence[QAction] = ()) -> None:
         super().__init__()
         self._menu_actions = tuple(actions)
         self._entries: tuple[TreeEntry, ...] = ()
+        self._eye_is_pressed = False
         palette = self.palette()  # Fusion's own hardly shows the line once the panel has the focus
         palette.setColor(QPalette.ColorGroup.Inactive, QPalette.ColorRole.Highlight, SELECTED)
         self.setPalette(palette)
@@ -91,6 +149,14 @@ class ProjectTree(QTreeWidget):
         self.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked)  # F2 is in the menu
         self._name_delegate = _NameDelegate(self, self.node_renamed.emit)
         self.setItemDelegate(self._name_delegate)
+        self._eye_delegate = _EyeDelegate(self)
+        self.setItemDelegateForColumn(EYE_COLUMN, self._eye_delegate)
+        self.setColumnCount(2)
+        header = self.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(NAME_COLUMN, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(EYE_COLUMN, QHeaderView.ResizeMode.Fixed)
+        header.resizeSection(EYE_COLUMN, EYE_COLUMN_WIDTH)
         self.root = QTreeWidgetItem(["Project"])
         self.root.setData(0, ENTRY_ROLE, TreeEntry(text="Project", path=None))
         self.addTopLevelItem(self.root)
@@ -141,6 +207,8 @@ class ProjectTree(QTreeWidget):
         item.setText(0, entry.text)
         item.setData(0, ENTRY_ROLE, entry)
         item.setToolTip(0, entry.tooltip)
+        item.setToolTip(EYE_COLUMN, _eye_tooltip(entry))
+        item.setForeground(0, OFF_TEXT if entry.is_off else QBrush())
         flags = item.flags()
         item.setFlags(flags | _EDITABLE if entry.can_be_renamed else flags & ~_EDITABLE)
 
@@ -188,6 +256,44 @@ class ProjectTree(QTreeWidget):
         """Take over a name that is still being typed."""
         self._name_delegate.finish()
 
+    def _eye_at(self, event: QMouseEvent) -> NodePath | None:
+        """The node whose eye the left button was pressed on."""
+        item = self.itemAt(event.position().toPoint())
+        column = self.columnAt(event.position().toPoint().x())
+        if event.button() != Qt.MouseButton.LeftButton or item is None or column != EYE_COLUMN:
+            return None
+        entry = item.data(0, ENTRY_ROLE)
+        return None if entry.enabled is None else entry.path
+
+    def _press(self, event: QMouseEvent, handle: Callable[[QMouseEvent], None]) -> None:
+        """Switch the node if its eye was pressed. Everything else is Qt's."""
+        path = self._eye_at(event)
+        self._eye_is_pressed = path is not None
+        if path is None:
+            handle(event)
+        else:
+            event.accept()
+            self.node_switched.emit(path)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802 (Qt override)
+        self._press(event, super().mousePressEvent)
+
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:  # noqa: N802 (Qt override)
+        """Two quick clicks on an eye switch twice."""
+        self._press(event, super().mouseDoubleClickEvent)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802 (Qt override)
+        if not self._eye_is_pressed:
+            super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802 (Qt override)
+        if not self._eye_is_pressed:
+            super().mouseReleaseEvent(event)
+        self._eye_is_pressed = False
+
+    def keyboardSearch(self, search: str) -> None:  # noqa: N802 (Qt override)
+        """See *Letters* in the module docstring."""
+
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802 (Qt override)
         """Ctrl+Up and Ctrl+Down move the node. At the end of its list they do nothing, where Qt
         would select its neighbour."""
@@ -216,6 +322,19 @@ class ProjectTree(QTreeWidget):
         menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         menu.addActions(self._menu_actions)
         menu.popup(position)
+
+
+def _eye_tooltip(entry: TreeEntry) -> str:
+    if entry.enabled is None:
+        return ""
+    if not entry.enabled:
+        return "Switched off: the waves ignore it. Click to switch it on."
+    if entry.is_off:
+        return (
+            "Its Optical Axis is switched off, so the waves ignore it too.\n"
+            "Click to switch it off itself."
+        )
+    return "Click to switch it off: the waves will ignore it.\nH does so for the selected entry."
 
 
 def _structure(entries: tuple[TreeEntry, ...]) -> tuple:

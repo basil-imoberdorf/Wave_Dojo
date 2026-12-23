@@ -83,6 +83,17 @@ class GaussianBeam:
         """Length [m] of the emitting line."""
         return GAUSSIAN_BEAM_LENGTH_IN_WAISTS * self.waist
 
+    def expected_peak_distance(self, wavelength: float) -> float:
+        """Where a focused beam of this vacuum wavelength λ [m] is brightest in empty space, as a
+        distance [m] along local +x: d / (1 + (d/z_R)²), with z_R = π w₀²/λ (SPEC §3.5).
+
+        That is the new waist of an ideal Gaussian beam. It lies short of the focus distance d,
+        because diffraction spreads a narrow beam before it gets there. Infinite if collimated."""
+        if math.isinf(self.focus_distance):
+            return math.inf
+        rayleigh_range = math.pi * self.waist**2 / wavelength  # [m] z_R
+        return self.focus_distance / (1.0 + (self.focus_distance / rayleigh_range) ** 2)
+
 
 type SourceShape = PointSource | LineSource | GaussianBeam
 SOURCE_SHAPE_TYPES = (PointSource, LineSource, GaussianBeam)
@@ -145,6 +156,7 @@ class Source:
     """
 
     name: str = ""  # label in the Project tree, may be empty
+    enabled: bool = True  # False: Switched off (SPEC §5)
     pose: Pose
     amplitude: float  # [u]
     shape: SourceShape
@@ -157,6 +169,7 @@ class Source:
             self,
             {
                 "name": text,
+                "enabled": boolean,
                 "pose": instance_of(Pose, "a Pose"),
                 "amplitude": nonzero,
                 "shape": instance_of(

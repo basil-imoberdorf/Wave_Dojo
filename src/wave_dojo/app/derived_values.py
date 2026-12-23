@@ -6,6 +6,7 @@
   inside it with the warning if they are too few, and the overlaps it takes part in.
 - **A Lens or Curved Mirror** also: its focal length, and how far its Focal points and its Expected
   focus are from it, with a note on what the latter assumes.
+- **A focused Gaussian Beam:** how far from the Source it should be brightest.
 - **Where wavelengths differ:** a note, for the Scene, for a Source with another wavelength than the
   Design Wavelength, and for a transparent Optical Element, that glass treats all of them alike. For
   the Scene also which wavelength sets the cell size, and how long the Intensity view averages.
@@ -14,6 +15,7 @@ Overlaps are found by the rasterizer, so they come from the Precompute of the pr
 missing until there is one.
 """
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -39,11 +41,13 @@ from wave_dojo.app.number_text import (
 from wave_dojo.app.project_tree import placed_element_paths, tree_names
 from wave_dojo.model import (
     CurvedMirror,
+    GaussianBeam,
     Lens,
     MaterialKind,
     OpticalAxis,
     Project,
     Scene,
+    Source,
     period,
 )
 from wave_dojo.raster import Overlap, grid_layout
@@ -91,14 +95,32 @@ def derived_values(
     if path.group is NodeGroup.OPTICAL_ELEMENTS and not isinstance(node, OpticalAxis):
         return _of_an_element(project, path, overlaps)
     if path.group is NodeGroup.SOURCES:
-        design_wavelength = project.scene.design_wavelength  # [m]
-        if node.emitted_wavelength(design_wavelength) != design_wavelength:
-            return DerivedValues(notes=_dispersion_notes(project.scene))
+        return _of_a_source(project.scene, node)
     return NOTHING
 
 
+def _of_a_source(scene: Scene, source: Source) -> DerivedValues:
+    design_wavelength = scene.design_wavelength  # [m]
+    wavelength = source.emitted_wavelength(design_wavelength)  # [m]
+    values = ()
+    if isinstance(source.shape, GaussianBeam) and math.isfinite(source.shape.focus_distance):
+        peak = source.shape.expected_peak_distance(wavelength)  # [m]
+        values = (
+            DerivedValue(
+                label="Expected peak",
+                text=f"{_length_text(peak)} from the Source",
+                tooltip="Where the beam should be brightest, if nothing is in its way.\n"
+                "It lies short of the focus distance, because every beam spreads,\n"
+                "a narrow one or one of a long wavelength more than others.",
+            ),
+        )
+    notes = _dispersion_notes(scene) if wavelength != design_wavelength else ()
+    return DerivedValues(values=values, notes=notes)
+
+
 def _dispersion_notes(scene: Scene) -> tuple[str, ...]:
-    """That there is no dispersion, if it matters: one n for every wavelength (SPEC §3.2)."""
+    """That there is no dispersion, if it matters: one n for every wavelength (SPEC §3.2). Sources
+    that are Switched off count, as for the shortest wavelength."""
     if not scene.has_other_wavelengths:
         return ()
     wavelength = short_text(scene.design_wavelength / MICROMETRE)  # [µm]
@@ -124,7 +146,7 @@ def _wavelength_values(project: Project) -> list[DerivedValue]:
             )
         )
     design_period = period(scene.design_wavelength)  # [s]
-    average = intensity_time_constant(scene.design_wavelength, scene.sources)  # [s]
+    average = intensity_time_constant(scene.design_wavelength, scene.enabled_sources)  # [s]
     if average != intensity_time_constant(scene.design_wavelength):
         values.append(
             DerivedValue(
@@ -246,7 +268,7 @@ def _of_an_element(project: Project, path: NodePath, overlaps: Sequence[Overlap]
     index = material.refractive_index_at(scene.design_wavelength)  # [-]
     cells = cells_per_vacuum_wavelength(scene) / index  # [-]
     warning = resolution_warning(scene)
-    if cells < MINIMUM_CELLS_PER_WAVELENGTH and warning is not None:
+    if element.enabled and cells < MINIMUM_CELLS_PER_WAVELENGTH and warning is not None:
         texts = (warning, *texts)
     wavelength = short_text(scene.design_wavelength / MICROMETRE)  # [µm]
     values = (
