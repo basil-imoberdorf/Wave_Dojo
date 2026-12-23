@@ -28,7 +28,7 @@ from wave_dojo.model import (
     Rectangle,
     Scene,
 )
-from wave_dojo.raster import grid_layout, prepare_rasterizer, rasterize
+from wave_dojo.raster import grid_layout, prepare_rasterizer, rasterize, rasterize_several
 
 pytestmark = pytest.mark.performance
 
@@ -78,13 +78,15 @@ def worst_case_scene(name: str, padded_cells: int) -> Scene:
     return scene
 
 
-def warm_time(scene: Scene, repeats: int = 3) -> float:
-    """Median time [s] of rasterize, after one call that loads the kernel."""
-    rasterize(scene)
+def warm_time(scene: Scene, repeats: int = 3, wavelengths: int = 1) -> float:
+    """Median time [s] of rasterizing for this many lists of n [-] at once, after one call that
+    loads the kernel."""
+    index_lists = [None] * wavelengths
+    rasterize_several(scene, index_lists)
     times = []
     for _ in range(repeats):
         start = time.perf_counter()
-        rasterize(scene)
+        rasterize_several(scene, index_lists)
         times.append(time.perf_counter() - start)
     return statistics.median(times)
 
@@ -93,6 +95,16 @@ def warm_time(scene: Scene, repeats: int = 3) -> float:
 @pytest.mark.parametrize("name", ["block", "lens", "grating"])
 def test_worst_case_warm_time(name, padded_cells):
     assert warm_time(worst_case_scene(name, padded_cells)) < WARM_LIMITS[padded_cells]
+
+
+@pytest.mark.parametrize("padded_cells", WARM_LIMITS)
+@pytest.mark.parametrize("name", ["block", "lens", "grating"])
+def test_three_wavelengths_keep_the_same_limit(name, padded_cells):
+    """WP4.4a: one pass for all of them."""
+    scene = worst_case_scene(name, padded_cells)
+    one, three = (warm_time(scene, 5, wavelengths) for wavelengths in (1, 3))  # [s]
+    print(f"{name} at {padded_cells}²: {1e3 * one:.0f} ms, for three {1e3 * three:.0f} ms")
+    assert three < WARM_LIMITS[padded_cells]
 
 
 FIRST_CALL_SCRIPT = """
