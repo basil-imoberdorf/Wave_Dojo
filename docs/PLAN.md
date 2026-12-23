@@ -112,7 +112,7 @@ The package in brackets has the details in `docs/plan/M2.md`.
 
 **First part: the waves follow an edit at once.** Goal: from an edit to the new waves in about 0.1 to 0.15 s at 1024² and 0.13 to 0.6 s at 2048², instead of 0.85 and 1.9 s. A native CUDA solver replaces Taichi ([ADR 0007](adr/0007-native-cuda-solver-replaces-taichi.md)). Planned with the user on 2026-12-22, **done 2026-12-23** (WP3.1 to WP3.6).
 
-**Second part: optical design** (WP3.7 to WP3.19, below). Goal: build a real optical instrument with the mouse.
+**Second part: optical design** (WP3.7 to WP3.20, below). Goal: build a real optical instrument with the mouse.
 
 **Decided with the user**
 - **Checkpoints stay in GPU memory, and only there.** Solver and Checkpoints may take what is free, except 1 GB, which stays free (until WP3.3 also at most 5 GB, see its notes). If that isn't enough there are fewer Checkpoints, never some in host RAM.
@@ -1386,6 +1386,29 @@ Goal: build a real optical instrument with the mouse, and see what each of its p
     - A flat mirror that is dragged to an axis attaches and turns to its direction, so it can only be put on the crossing at 45° with Alt.
   - **Not tested:** real mouse, speed of a drag (a move of the mouse costs a few more comparisons for each axis).
   - **Dimensional check:** [m] − [–] · [m] = [m] along the axis. No new physical quantity.
+
+### WP3.20: Focal points are reflected by flat mirrors, and a Newtonian telescope as an example
+- [ ] **Status**: not started
+- **Depends on:** WP3.18, WP3.19
+- **Wished by the user on 2026-12-23:** the focus as reflected by the flat mirror, shown and snapped to, and "an example of simple correct newton telescope as acceptance criterion".
+- **Why:** in a real Newtonian the flat mirror stands in front of the focus of the main mirror, so that the focus comes to lie beside the tube. Today the mark stays where the light would go without the flat mirror, and nothing there helps to place the eyepiece. WP3.19 only helps if the flat mirror stands *in* the focus.
+- **Deliverables:**
+  1. **Reflected focal points:** if light on its way along an axis to a focal point meets a flat reflective surface (a side of a Basic Shape: rectangle or polygon) before it gets there, the focal point is the mirror image at that *surface*, not at the middle of the shape, and the light goes on in the reflected direction. Also for the common focal point of several Lenses, and for several flat mirrors one after the other, up to a small fixed number.
+  2. **Marks:** the reflected focal point is drawn where the light really comes together. *Suggestion:* it replaces the one that the light never reaches, and its owner or the panel says "reflected by Rectangle 1". The Expected focus is reflected in the same way.
+  3. **Snapping:** an element on another axis snaps to where its focal point meets the reflected one, by the rules of WP3.13 with the reflected direction. A Point Source and a Probe snap to it as well. A second axis can only bring a Lens there if its line goes through the reflected focal point, so an Optical Axis that is dragged is attracted by focal points too, across its line, as it is by positions now.
+  4. **An example, "Newtonian telescope"**, made by `examples/make_examples.py` like the others: a parabolic main mirror, a flat mirror at 45° clearly in front of the focus, and one Lens as the eyepiece on an axis of its own, outside the beam that comes in. With its title, help text, and wherever the examples are listed or counted (tests expect seven).
+- **Watch out:**
+  - The flat mirror shades the middle of the main mirror. In 2D it blocks a strip and not a disc, so keep it small, but wide enough for the converging light.
+  - Diffraction: with a few tens of µm of aperture the outgoing beam spreads. Choose sizes for which it is still clearly parallel, and use what WP3.7 learned (Gaussian Beams show the path of the light better than Line Sources, and a Scene must stay affordable, like the other examples).
+  - Only the side on which the light arrives reflects. A flat mirror that is off, or beside the light on the axis, does nothing. While it is dragged or turned, the marks must follow.
+  - A flat mirror near an axis attaches and turns to its direction (decided by the user earlier). Don't change that: it is placed with Alt.
+  - The user's `projects/` are only to be read.
+- **Acceptance:**
+  - Reflected focal points equal the image calculated by hand for tilted mirrors, both directions of the light, and two mirrors in a row, within 10⁻¹² m. With the flat mirror turned off or out of the way, all marks are as before.
+  - **The example is correct:** the focal points of main mirror and eyepiece meet within 10⁻¹² m. Exact rays, traced in the test without the code that is tested, leave parallel to within the aberrations that are stated in the notes. In the simulation, a star on the axis leaves along the eyepiece's axis within 0.5°, and a star at a small angle leaves turned by the angular magnification f₁/f₂, within a tolerance that is justified by the diffraction.
+  - It can be built by dragging: from the example with the eyepiece and its axis moved away, scripted drags bring them back, with the foci within 10⁻¹² m of each other.
+  - No drag gets slower than 60 Frames per second: offscreen, a move of the mouse costs no more than 1 ms more on the CPU than before.
+- **Not in this package:** magnification or "afocal" over two axes, reflection at curved mirrors on the way.
 
 ## M4: Colour and accuracy upgrades (outline)
 
