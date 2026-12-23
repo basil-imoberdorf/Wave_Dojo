@@ -34,6 +34,14 @@ _Avoid_: Damping, sigma (in the UI), penetration depth
 The vacuum wavelength of a Scene at which every Material's refractive index is evaluated, and which every Source emits that has no wavelength of its own.
 _Avoid_: Reference wavelength, lambda (in the UI)
 
+**Spectrum**:
+The list of wavelengths, each with a colour, that belongs to a Scene. A Source can emit all of them at once instead of a single one. By default they are red, green and blue, which together look white.
+_Avoid_: White light (it need not be white), palette, colour channels, colour mode
+
+**Abbe number**:
+The number V that says how little a transparent Material spreads the colours: the smaller, the stronger its dispersion. Real glasses have about 20 to 95.
+_Avoid_: Dispersion (as a number), V-number
+
 **Period**:
 One oscillation period at the Design Wavelength. The interface uses it as the unit for simulated time and playback speed. Only a Source's ramp time and envelope width count in Periods of the Source's own wavelength.
 _Avoid_: Cycle
@@ -69,6 +77,18 @@ _Avoid_: Concave/convex object
 **Basic Shape**:
 An Optical Element defined by simple geometry (rectangle, circle, ellipse, polygon), used for prisms, stops and blockers.
 _Avoid_: Primitive, generic object
+
+**Diffraction grating**:
+A Basic Shape made of equal bars with slits between them, at a constant spacing d. It sends light into several Diffraction orders.
+_Avoid_: Grid (that is the solver's), grille, multi-slit
+
+**Diffraction order**:
+One of the directions in which a Diffraction grating sends light, with the number m in sin θ = m λ/d. Order 0 goes straight on.
+_Avoid_: Order (alone, as elements have a tree order), mode, diffraction peak
+
+**Chromatic shift**:
+The distance between the Focal points of the outermost two wavelengths in use, along the axis.
+_Avoid_: Chromatic aberration (the whole effect), colour error
 
 **Pose**:
 The position (x, y) and rotation angle of an Optical Element, Source or Probe in the Scene.
@@ -221,6 +241,10 @@ _Avoid_: Intensity plot, energy plot, amplitude plot
 **Scene overlays**:
 The outlines of the Scene and everything in it, drawn over the waves in both views. They always show the present Scene, also over Outdated Frames.
 _Avoid_: Annotations, decorations, markers
+
+**Colours of light**:
+The way to draw Frames in which every wavelength has its own colour and all are added up as light. The Intensity view shows the intensities, the Field view the crests. The other colormaps show the sum of all waves instead.
+_Avoid_: True colours, RGB mode, false colours
 
 **Gain**:
 The display multiplier applied to the wave's amplitude before it is coloured, used to make weak waves visible. The Intensity view multiplies by its square. Both views share one Gain unless they are unlinked.

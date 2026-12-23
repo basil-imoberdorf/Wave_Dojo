@@ -174,40 +174,214 @@ The package in brackets has the details in `docs/plan/M3.md`.
 
 ---
 
-## M4: Colour and accuracy upgrades (outline)
+## M4: Colour
 
-**Not planned yet.** The next step is a session in which the user is questioned about it (`/grill-me`), and which ends with the decisions here and work packages in the form of those in `docs/plan/M3.md`. The first message for that session:
+Goal: **a white beam, made of red, green and blue, hits a grating and a prism side by side. Both split it into three coloured beams, in opposite order:** the grating bends red the most, because of λ itself, the prism blue, because of n(λ). Planned with the user on 2026-12-23. Whatever this picture doesn't need has to justify itself separately.
 
-> /grill-me about milestone M4 of Wave Dojo. Read `docs/PLAN.md` (the section M4 and "Carried forward"), `docs/SPEC.md` §1, §3.2, §3.3, §3.6 and §9, and `GLOSSARY.md` first. Start with the goal and the order, then go through the open questions one at a time, with your recommendation for each. Write the decisions into the plan, and work packages only when I agree.
+| Package | Status | Content |
+|---|---|---|
+| WP4.1 Study: do grating and prism convince? | not started | Pictures and numbers with today's solver. The user decides |
+| WP4.2 The diffraction grating | not started | A Basic Shape with any Material, rays of its orders |
+| WP4.3 Glass for several wavelengths | not started | Abbe number, ends of the valid range, n corrected for the grid |
+| WP4.4 One run per wavelength | not started | Precompute, Checkpoints, Previews, playback, estimates |
+| WP4.5 The Spectrum | not started | The wavelengths of the Scene, their colours, the choice on the Source |
+| WP4.6 Colours of light | not started | The coloured picture in both views |
+| WP4.7 Marks and Scope per wavelength | not started | Coloured crosshairs, chromatic shift, curves per wavelength |
+| WP4.8 Examples and acceptance | not started | Example, help, README, trial by the user |
 
-**Wished for so far**
-- **Dispersion and colour:** one run per wavelength with n(λ) from the Material Library, put together into a colour image. Sources have wavelengths of their own since WP2.5b, but every glass has the n of the Design Wavelength for all of them.
-- **A diffraction grating** as an Optical Element (the user, 2026-12-23): spacing d, slit width and number of slits, on an Optical Axis like the others. The orders leave at sin θ = m λ/d.
-- **An example with prism and grating side by side:** the prism bends blue the most, because of n(λ), the grating red, because of λ itself. So the order of the colours is reversed.
-- **The open questions of SPEC §9:** grazing incidence and PML, anti-reflection coatings, an internal ramp for absorbers, decenter and tilt on an axis.
+**Decided with the user**
+1. **Three colours, not a rainbow.** A Source emits the Design Wavelength, a wavelength of its own, or the **Spectrum**: a list of wavelengths that belongs to the Scene, so that all Sources share it. By default it has 630, 532 and 467 nm, the primaries of the screen standard Rec. 2020. Entries can be added, deleted and switched off. There is no fixed limit, only the warnings about time and memory that exist already. There is no colour mode of the program either: what a Source emits is physics and belongs in the Project.
+2. **Every wavelength in use gets its own run with its own n**, also without a Spectrum. Sources with the same wavelength share a run, so they interfere. The special averaging for beats (SPEC §3.6) goes away. Existing Projects with two wavelengths take twice as long.
+3. **One grid for all wavelengths**, set by the shortest one. A grid for each would save about 30% of the time, but their waves could no longer be added cell by cell.
+4. **n is corrected for the grid, always**, also with a single wavelength: averaged over all directions, waves in glass then have the right length compared with those in vacuum. The interface shows the true n.
+5. **Choosing the Spectrum raises the resolution** to 12 cells per shortest wavelength, if it is lower. The user accepts the longer Precompute.
+6. **The views** get one more entry in their colormap dropdown, *Colours of light*. Intensity: each wavelength in its colour, added up. Field: each wavelength's crests in its colour, added up, troughs and zero black. It is preselected when more than one wavelength is in use. The other colormaps show the sum of all waves.
+7. **Colours** follow the wavelength automatically, all equally bright, until the user picks one. Light beyond the visible range gets the colour at its end. Each wavelength of the Spectrum has the full amplitude of its Source.
+8. ***Custom n* gets an optional Abbe number**, so that a prism can show in a Scene this small what a real one shows. Below 20 the panel says that no real glass spreads colours that much.
+9. **A glass without data at a Source's wavelength** uses n at the nearest end of its range, with a note. The Design Wavelength must still lie within it. (The user's Newtonian telescope has beams of 150 nm. Its Lens now has a Custom n of 1.5, which is the same for every wavelength.)
+10. **The grating** is a row of bars of any Material: reflective, absorbing or glass.
+11. **Marks:** rays for the orders of a grating, a crosshair per wavelength for a selected Lens or axis. Everything else, also what attracts, stays with the Design Wavelength.
+12. **The Scope** can split the selected Probe by wavelength.
 
-**What was calculated beforehand (2026-12-23), for 450 and 650 nm**
+**Not in M4:** PML and grazing incidence, anti-reflection coatings, an internal ramp for absorbers, decenter and tilt on an axis, pulses that spread in glass, curved or blazed gratings, weights per wavelength.
 
-| | n(450) − n(650) | the grid alone adds, at 10 / 16 cells per 450 nm | 60° prism splits by | waist needed to see it |
+**What was calculated beforehand (2026-12-23)**
+
+*How far the colours separate*, for 630 / 532 / 467 nm. The prism has 60° and is lit at the angle of minimum deviation for green, the grating at normal incidence. "Separation" is the distance between neighbours 100 µm behind it, divided by the sum of their 1/e² radii, for Gaussian Beams with w₀ = 8 µm: from about 0.5 on there are separate peaks, from 1 on separate beams. "Focused" means in that distance. It ignores that a tilted beam gets narrower, so take it as a rough guide.
+
+| | Red to green / green to blue | Collimated | Focused |
+|---|---|---|---|
+| Prism, N-BK7 (V = 64) | 0.4° / 0.4° | 0.04 / 0.04 | 0.14 / 0.17 |
+| Prism, N-SF11 (V = 26) | 2.0° / 2.4° | 0.21 / 0.26 | 0.75 / 1.07 |
+| Prism, Custom n = 1.7, V = 10 | 3.9° / 4.5° | 0.41 / 0.48 | 1.5 / 2.0 |
+| Prism, Custom n = 1.7, V = 5 | 7.6° / 10.1° | 0.79 / 1.07 | 2.9 / 4.4 |
+| Grating, d = 2 µm | 2.9° / 1.9° | 0.31 / 0.20 | 1.1 / 0.84 |
+| Grating, d = 1 µm (39.1°, 32.1°, 27.8°) | 6.9° / 4.3° | 0.72 / 0.46 | 2.6 / 1.9 |
+| Grating, d = 0.8 µm (52.0°, 41.7°, 35.7°) | 10.3° / 6.0° | 1.08 / 0.63 | 3.9 / 2.6 |
+
+- **So a collimated beam on a prism of real glass stays white with coloured rims.** N-SF11 needs a beam at least 23 µm wide and focused, and a prism whose sides are about 100 µm long, because the beam arrives at 64°. That is a Scene at the 10 s limit or beyond.
+- **The colour error of a real Lens hardly shows either.** Its focus moves by 2.1% (N-BK7) to 5.4% (N-SF11) of f between 450 and 650 nm. That is as much as its depth of focus only at a Fresnel number of 48 to 19, and the telescope's objective has about 3. With an Abbe number of 10 it is about 10%.
+
+*The grid's own dispersion* makes the splitting between 630 and 467 nm wrong by this much, along the axes / the diagonals of the grid:
+
+| Cells per 467 nm | N-BK7 | N-BK7, n corrected | N-SF11 | N-SF11, n corrected |
 |---|---|---|---|---|
-| N-BK7 | 0.0108 | 0.0040 / 0.0006 | 0.95° | 21 µm |
-| F2 | 0.0234 | 0.0058 / 0.0009 | 2.3° | 8.7 µm |
-| N-SF11 | 0.0425 | 0.0100 / 0.0016 | 5.7° | 3.5 µm |
+| 10 | +43% / +11% | +16% / −16% | +30% / +8% | +11% / −11% |
+| 12 | +21% / +5% | +8% / −8% | +15% / +4% | +5% / −5% |
+| 16 | +7% / +2% | +3% / −3% | +5% / +1% | +2% / −2% |
 
-- **The grid has a dispersion of its own, of the same sign.** At the default resolution it makes the splitting by these three glasses 24 to 37% too large along the grid's axes, and 6 to 9% along the diagonals (N-BK7: 0.0040 and 0.0010). So a rainbow would look right and be too wide. With one run per wavelength, n can be corrected in each run, so that waves along an axis have the right wavelength in glass. Otherwise 16 cells per wavelength, which costs 4 times the time.
-- **The waist** is the w₀ of a Gaussian Beam whose own spread, λ/(π w₀) to each side, is half of the splitting. So N-SF11 makes a clear rainbow in a small Scene, and N-BK7 hardly any.
-- **A grating is easier:** d = 2 µm sends 450, 550 and 650 nm to 13.0°, 16.0° and 19.0°, without any glass. It would work today with bars built by hand.
-- **Lens colour errors will hardly show, against what this plan said until now.** The focus of a single Lens moves by 2.1% (N-BK7) to 5.4% (N-SF11) of f between 450 and 650 nm. That is as much as its depth of focus, λ f²/a², only at a Fresnel number a²/(λ f) of 48 to 19: with f = 100 µm an aperture of 103 to 64 µm. The telescope's objective has about 3. So its cemented triplet won't show what it is for, and an achromat or apochromat only convinces as a large, fast Lens, at the upper limit of what the GPU can hold.
+*What it costs:* three wavelengths at 12 cells per 467 nm take 8.5 times as long as one of 550 nm at 10 cells, with 2.0 times the cells, and each run has its own copy of the waves. Estimated: about 0.7 s for the Lens at what is 1024² today, 4.6 s at 2048². There, a Checkpoint of all three waves takes 0.33 GB, which leaves room for about 16 and seeks of about 0.3 s. A Scene of 150 × 100 µm with a light path of 225 µm, enough for prism and grating side by side: 10.6 million cells, 9,900 steps, at most 7 s.
 
-**Open questions for the session**
-1. **What is M4 for?** One picture that it must be able to show, as the telescope was for M3. A candidate: white light on a prism of N-SF11 and on a grating.
-2. **Order and size.** The grating needs neither dispersion nor colour, so it could come first and be useful at once. Is colour one milestone and accuracy (PML, coatings) another?
-3. **What is a colour?** A few single wavelengths (red, green, blue), any list of wavelengths, or white light as a kind of Source? Three make coloured beams, a continuous rainbow needs about 7 or more.
-4. **What may it cost?** K wavelengths take K times the time, and K times the GPU memory for Checkpoints if all of them are to play. The waves now follow an edit in 0.1 s, and that was the point of the first half of M3. Is colour a mode that is switched on?
-5. **What does the Field view show in colour?** The Intensities of different wavelengths add up and have an obvious colour. The Field has crests and troughs, whose colours are taken already. Perhaps colour belongs to the Intensity view only.
-6. **How is a wavelength turned into a colour on the screen?** By how the eye sees it (CIE, blue and red are dark), or evenly bright? What about ultraviolet and infrared, as with the 150 nm beams of the user's Newtonian telescope?
-7. **One grid for all wavelengths,** set by the shortest one, or one grid each? One grid is needed to add pictures cell by cell, and it gives red more cells than blue, which is what makes the error above.
-8. **Pulses:** a run per wavelength can't show how a short pulse spreads in glass. Is that wanted? It needs another model of glass in the solver.
-9. **Marks and numbers:** focal points hold for the Design Wavelength. Does a coloured setup need them per wavelength, or a chromatic shift in the panel?
-10. **The grating:** transmission only, or reflection as well? Opaque bars, or a phase grating of glass, which loses less light? Marks for the directions of its orders?
-11. **Accuracy:** did reflections at Edges or at glass ever disturb you in M3? If not, PML and coatings can wait.
+### WP4.1: Do grating and prism convince?
+- [ ] **Status**: not started
+- **Depends on:** –
+- **Why first:** the table above comes from formulas for ideal beams. The solver adds the finite prism and grating, reflections, and the grid. If the picture doesn't convince, the setup changes before anything is built for it. No change of the program is needed.
+- **Deliverables:**
+  1. **`studies/white_light.py`:** runs a Scene once per wavelength on the same grid, with a Source of that wavelength and every glass as a Custom n of that wavelength. It adds the three Intensities (and the crests of the three Fields) up to a colour picture and saves it. The grating is made of rectangles.
+  2. **Variants of the prism:** N-SF11 with a focused beam, and Custom n = 1.7 with V = 10 and V = 5, collimated and focused. **Of the grating:** d = 0.8 and 1 µm, reflective bars and glass bars (0.51 µm of N-BK7 delay 532 nm by half a wavelength), collimated and focused.
+  3. **n corrected and not**, at 10 and 12 cells per 467 nm, for one prism with its light along the grid's axis and one with it at 45°.
+  4. **The setup for WP4.8**, prism and grating in one Scene with a white beam each, with sizes, angles, duration and the estimated time.
+  5. Pictures in `docs/images/white_light/` and the numbers for the user, who decides: which prism, which grating, collimated or focused.
+- **The corrected n**, which WP4.3 builds into the program: n′ = (c₀Δt/dx) √(Σ(s + s²/3)) / sin(ωΔt/2), with s = sin²(k dx/2) for each axis (SPEC §3.3) and k = n k₀, where k₀ is the wavenumber that the same wave has on the grid in vacuum in this direction. Then the mean over the directions from 0° to 45°. It needs no search beyond k₀, and gives exactly 1 for n = 1. For N-SF11 at 12 cells: 1.7777, 1.7924 and 1.8085 instead of 1.7789, 1.7948 and 1.8127.
+- **Watch out:**
+  - Keep the Design Wavelength, the cell size and the duration the same in all three runs, so that the Sponge Layer and the time step are, too.
+  - The colours can come from the fit of Wyman, Sloan and Shirley (2013) to the CIE curves here. It is wrong beyond about 680 nm, where red turns orange. WP4.5 needs the real table.
+  - A focused beam behind a prism has its focus elsewhere than without it. Measure where the spots are smallest.
+- **Acceptance:**
+  - The orders of the grating leave within 0.5° of sin θ = m λ/d, and the prism deviates each wavelength by what Snell's law gives for the true n, within 0.5°, with the corrected n.
+  - The measured error of the splitting agrees with the table above, or the notes explain why not.
+  - **The user has seen the pictures and says go.**
+
+### WP4.2: The diffraction grating
+- [ ] **Status**: not started
+- **Depends on:** WP4.1 (spacing and Material of a new one)
+- **Why now:** it needs neither colour nor dispersion, and is useful with a single wavelength at once.
+- **Deliverables:**
+  1. **A new geometry of the Basic Shape** (SPEC §5): spacing d, slit width, number of slits N, thickness. N slits have N + 1 bars, so it ends in a bar on both sides and is N d + (d − slit width) high. Any Material. In the rasterizer with its NumPy reference, and in the Project file.
+  2. **Everything a Basic Shape can do:** Builder item with picture and text, outline, selection, Optical Axis, snapping, switching off, duplicating. *Suggestion for the shape handles:* the thickness, and the height, which adds and removes whole slits.
+  3. **Default:** reflective, d = 1 µm at 550 nm (1.8 λ, rounded to the tidy step), slits of d/2, about 0.6 H high and one wavelength thick.
+  4. **Properties panel:** total height, and the angle of every order. A note says that they hold for light along the element's own axis, and in vacuum. Warnings: a slit or bar is less than 4 cells wide (*suggestion*), or d is smaller than the wavelength, so that light that arrives straight has no orders.
+  5. **Rays of the orders** as overlays while it is selected, from its middle to the border of the Scene, for the Design Wavelength. *Suggestion:* behind it for every Material, and also in front of it for reflective bars. They follow a drag.
+- **Watch out:**
+  - What asks for rectangles must not take a grating for one: cementing (`app/contacts.py`), flat mirrors that reflect focal points (`app/flat_mirrors.py`), *Reverse* (greyed out, since it is symmetric).
+  - Reflective cells are a staircase. With a spacing that isn't a whole number of cells, bars differ by a cell. The mean spacing stays right, so the orders do, too. Look at what this adds between the orders.
+  - The rays are new in a drag, so they belong in `MovingOutline.areas`. The Builder's list and its number of items are tested.
+  - `properties.py` and `property_editor.py` are the largest files of the interface.
+- **Acceptance:**
+  - **V7** (SPEC §7): the first orders leave within 0.5° of sin θ = m λ/d, at normal incidence and with the grating rotated.
+  - The grid is the same, bit for bit, as that of the same bars built from rectangles. Numba kernel and NumPy reference agree.
+  - A glass grating that delays the light by half a wavelength sends clearly less light straight on than one of half the thickness. (The 40% per first order of the textbook holds for thin and coarse gratings only.)
+  - Rasterization stays within its target (SPEC §8) with a grating of 100 slits.
+
+### WP4.3: Glass for several wavelengths
+- [ ] **Status**: not started
+- **Depends on:** WP4.1 (the correction has proved itself)
+- **Deliverables:**
+  1. **Abbe number** of *Custom n*, optional, `null` in the file and by default: n(λ) = n_D + B (1/λ² − 1/λ_D²) with B = (n_D − 1) / (V (1/λ_F² − 1/λ_C²)), λ_F = 486.1 nm, λ_C = 656.3 nm, and n_D the typed n at the Design Wavelength λ_D. Units: [–]/[m⁻²] = [m²]. Without it, n is the same for every wavelength. If n is below 1 at a wavelength in use, the value is invalid (SPEC §3.2). The panel notes V below 20, and shows the Abbe number of the glasses in the Material Library.
+  2. **n at any wavelength** for all Materials, with n at the nearest end of the valid range outside it, and a way to ask whether that happened. The Design Wavelength outside the range stays an error.
+  3. **The corrected n** (formula in WP4.1) in every Precompute, for the Design Wavelength here, and for each wavelength from WP4.4 on. It depends on the wavelength and the cell size.
+  4. **What was measured with the uncorrected n is checked again** and corrected in the spec: V1 to V3, the distance between dot and simulated focus (SPEC §6), V3 at 6 cells per wavelength (§3.3), and numbers in the help. One paragraph more in ADR 0005.
+- **Watch out:**
+  - The scheme belongs to the solver package, so the rasterizer must be handed the n to use, not calculate it.
+  - Everything shown or calculated for the interface keeps the true n: focal points, Expected focus, cells per wavelength.
+  - The amplitudes of Sources inside glass are normalized for the n on the grid (SPEC §3.5). They must get the same n′ as the cells.
+  - On very coarse grids the wave in glass has no solution any more. Decide what happens there. A warning about the resolution exists already.
+- **Acceptance:**
+  - n′ = 1 exactly for n = 1, and the values of WP4.1 are reproduced.
+  - V2 and V3 are at least as good as before, and simulated foci lie closer to the dots on average.
+  - A Scene without glass gives the same bits as before.
+
+### WP4.4: One run per wavelength
+- [ ] **Status**: not started
+- **Depends on:** WP4.3
+- **The largest package, and the one with the most risk.** The solver stays as it is, and several of them run side by side. But almost everything around it assumes one. If it gets too large, split it: first the simulation without a window (1 to 3), then what the interface shows (4 to 6).
+- **Deliverables:**
+  1. **One run for every distinct wavelength of the Sources that are on**, each with its own n′ and Sources, on the same grid with the same time step.
+  2. **The Precompute steps them together**, a chunk of each in turn, so that a Preview shows all of them at the same moment. A Checkpoint holds the state of all of them at one step. Cancel, seek and playback work as before.
+  3. **Estimates and limits** (SPEC §4.1, §4.2) count the runs, for time, memory, Checkpoints and the longest seek.
+  4. **The views show the sum** of all Fields and of all Intensities, with the colormaps, scales and Gain of today. The Scope, too.
+  5. **The Intensity average** is 2 Periods in every run, and the rule for beats goes. *Suggestion:* Periods of the run's own wavelength, so that every colour ripples equally little.
+  6. **Notes in the panel:** those about one n for all wavelengths and about the averaging go. A new one names a glass that has no data at a wavelength in use.
+  7. **ADR 0008:** one run per wavelength on a common grid, and not a solver whose glass has a memory, or a grid for each.
+  8. **V8** (SPEC §7): each wavelength leaves a prism in the right direction.
+  9. `GLOSSARY.md`: *Precompute*, *Checkpoint*, *Design Wavelength* and *Intensity view* still speak of one run with one n.
+- **Watch out:**
+  - The waves must be added before they are coloured, on the GPU, with one image copied to the host. The auto scale needs the largest value of the *sum*.
+  - A saved state fits only the Medium object that it was saved with, and `GpuArray` frees nothing by itself: when the number of runs changes, the old ones must be closed.
+  - Rasterizing once per wavelength would cost up to three times 0.08 s. Only n differs, not which element a sample belongs to, so one pass can do all. Overlaps are reported once. Profile before optimizing.
+  - *Grid cells* shade glass by its 1/n², which now differs between runs. Take one of them, always the same.
+  - What is free on the GPU is read once per Precompute, for all runs together.
+- **Acceptance:**
+  - A Project with one wavelength gives the same bits as before, and no Precompute, seek or Frame gets slower.
+  - **Without glass**, the sum of the Fields of two wavelengths equals what one common run gives, within 5·10⁻⁵ of the largest value. With glass, each run equals, bit for bit, a Project that has only its Sources and its n.
+  - GPU memory as estimated within 1 MiB per run, and the Precompute time within 10%.
+  - 60 Frames per second with three wavelengths in a Scene of 2048² cells. The time from an edit to the first Preview is measured and noted.
+
+### WP4.5: The Spectrum
+- [ ] **Status**: not started
+- **Depends on:** WP4.4
+- **Deliverables:**
+  1. **Project file** (SPEC §5): the Scene has a `spectrum`, a list of wavelengths, each on or off and with a colour or `null` (automatic). A Source's `wavelength` can also be `"spectrum"`. Without the key, the Spectrum is the default one, so `format_version` stays 1.
+  2. **In the Scene's properties:** the list, with wavelength, colour and eye for each entry, *Add wavelength* and delete. At least one entry stays.
+  3. **On the Source:** the choice between *Design Wavelength*, *Own* and *Spectrum*.
+  4. **Colours:** the automatic one from the CIE 1931 curves, with negative parts cut off and the largest channel at 1, and constant beyond both ends of the visible range (from about 400 and 650 nm on). A click on it opens a colour dialog, and *Automatic* goes back.
+  5. **A colour for a wavelength that only one Source has.** *Suggestion:* the Source has the same colour field for its *Own* wavelength. If several say something about the same wavelength, the Spectrum counts first, then the first Source in the tree. Otherwise two ultraviolet beams would both be violet, and nothing could be done about it.
+  6. **Resolution:** choosing *Spectrum* sets 12 cells per shortest wavelength if there are fewer, in the same Edit. When the last Source leaves the Spectrum, exactly 12 becomes 10 again. The status bar says so.
+- **Rules:**
+  - The Spectrum counts for the shortest wavelength when a Source has it, also with entries or Sources that are off, so that the grid stays when they are switched (as in WP3.8).
+  - An entry that is off isn't emitted and gets no run.
+  - Ramp time and envelope width are the same in seconds for all wavelengths of a Source, so the colours of a Pulse arrive together in vacuum. *Suggestion:* the panel counts them in Periods of the Design Wavelength.
+  - Colours aren't part of what a Precompute depends on: a new colour needs none.
+- **Watch out:**
+  - The colour table needs a primary source and its licence, as the colormaps do.
+  - Every place that asks a Source for *the* wavelength: `emitted_wavelength`, *Expected peak*, the *Type in* switch, duplicating, the rescaling of time signals.
+  - Edits go through `app/edits.py`, which keeps the cells per wavelength.
+- **Acceptance:**
+  - 630, 532 and 467 nm are exactly red, green and blue, and add up to white.
+  - A Source with a Spectrum gives the same bits as three Sources with these wavelengths of their own.
+  - Undo takes back wavelength and resolution together. All older files open unchanged, the user's `projects/` among them (read only).
+
+### WP4.6: Colours of light
+- [ ] **Status**: not started
+- **Depends on:** WP4.5
+- **Deliverables:**
+  1. ***Colours of light* in both dropdowns.** Red, green and blue on the screen are the sum over the wavelengths of colour × value, with the value I in the Intensity view and max(u, 0) in the Field view. It is added up as light and only then converted for the screen (sRGB). If the colours of all wavelengths in use add up to more than 1 in a channel, everything is divided by that sum.
+  2. **Preselected** as soon as more than one wavelength is in use. Each view remembers a choice for one wavelength and one for several, in the Project. It can also be chosen for a single wavelength.
+  3. **Gain, fixed and auto scale, linking, raw values, Previews and greying out** work as with a colormap. The auto scale takes the largest channel. The colour bar runs from black to white with its range.
+- **Watch out:**
+  - The header is full (589 of 600 px). The name must fit in the dropdown.
+  - The colormap is a lookup table for *one* value per pixel (SPEC §4). This needs a kernel of its own, so compile the PTX again and commit it.
+  - Outlines and marks lie over a coloured picture now. Pink, cyan and green ones may be hard to see. Look at it.
+- **Acceptance:**
+  - Three equal waves give grey to white with equal channels, and a single one only its own colour. Images equal a NumPy reference within one step of 256.
+  - 60 Frames per second with three wavelengths in a Scene of 2048² cells, both views in colour.
+  - The user has looked at the views and likes them.
+
+### WP4.7: Marks and Scope per wavelength
+- [ ] **Status**: not started
+- **Depends on:** WP4.2, WP4.6
+- **Deliverables:**
+  1. **Grating:** its rays and its list of angles for every wavelength in use, in the colours of the light.
+  2. **Lens, cemented group, axis:** while it is selected, a small crosshair per wavelength at its Focal point, in the colour of the light, and in the panel the *Chromatic shift*, the distance between the outermost two. No dots, and nothing snaps to them.
+  3. **Scope:** a button *By wavelength* draws one curve per wavelength for the selected Probe, in the colours of the light, with peak, position and width of each. Without it, or without a selected Probe, everything is as before. It is greyed out with a single wavelength.
+- **Watch out:**
+  - Marks with a meaning have colours already (pink, sky blue, lemon, salmon, olive). The coloured crosshairs must differ by more than their colour, for example by their size.
+  - They use the true n, not the corrected one.
+  - If M4 becomes too large, the crosshairs of the Lens are the first thing to drop (agreed with the user).
+- **Acceptance:**
+  - Behind a grating, the peaks in the Scope lie where sin θ = m λ/d puts them, within 0.5°, for all three wavelengths.
+  - The chromatic shift equals the one calculated by hand from n(λ), within 10⁻¹² m.
+  - No drag gets slower than 60 Frames per second.
+
+### WP4.8: Examples and acceptance
+- [ ] **Status**: not started
+- **Depends on:** all others
+- **Deliverables:**
+  1. **The example of the goal:** a white beam on the grating and one on the prism, with the setup that the user chose in WP4.1, Probes behind both, and made by `examples/make_examples.py`. If the glass is a Custom one, title and help say that its dispersion is exaggerated.
+  2. **Help and README:** how to use the Spectrum, what the colours mean and what they don't, that three wavelengths make no rainbow, a new picture. The sentence that a prism doesn't split colours goes.
+  3. **All *(planned, WP4.n)* marks are gone** from the spec, and its performance targets have measured numbers.
+  4. The complete test suite, and `performance` when the user says that the GPU is idle.
+- **Acceptance:**
+  - In the example, the order of the colours is opposite behind prism and grating, and all six directions are within 0.5° of the calculated ones.
+  - It is Precomputed by itself: the estimate stays below 10 s.
+  - **The user has built the setup by hand** and is happy with it.
