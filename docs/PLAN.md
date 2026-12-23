@@ -1193,7 +1193,7 @@ Goal: build a real optical instrument with the mouse, and see what each of its p
   - **Dimensional check:** place of a cell: (view edge − origin) [m] / dx [m] = [–], and back · dx = [m]. Width on screen: dx [m] / zoom [m/px] = [px]. Opacity: 1 − 1/n² [–]. Only the sign of σ [1/s] is used.
 
 ### WP3.16: Display: raw values, buttons, colormaps, and Probes that snap to focal points
-- [ ] **Status**: open
+- [x] **Status**: done (2026-12-23). The user's trial by hand is still to come.
 - **Depends on:** WP3.14
 - **Wished by the user on 2026-12-23**, after trying the application.
 - **Deliverables:**
@@ -1211,6 +1211,50 @@ Goal: build a real optical instrument with the mouse, and see what each of its p
   - Drawing a Frame isn't slower than before, and playback stays at 60 Frames per second.
   - The new colormaps are 0 at the centre, equally light on both sides where they claim to be, and their sources and licences are recorded.
   - A Probe dragged near a crosshair or dot ends exactly on it. Alt switches it off.
+- **Notes:**
+  - **Built:** how it behaves is in SPEC §4 (`render`) and §6 (*Display controls*, *Raw values*, *Snapping to other nodes*).
+    - **Raw values:** `Solver.render(..., interpolated=False)`, in the GUI `WaveView.interpolated` → `ViewRequest.interpolated`. On the GPU it is a kernel of its own, `render_raw_values`, so that the usual one has no additional branch. The reference is `render_reference(..., interpolated=False)`.
+    - **Buttons:** `ViewHeader.grid_cells_button` and `raw_values_button` trigger the actions of the View menu, which are the only place where the state lives. To make room, the titles in the headers are "Field" and "Intensity", and a narrow colour bar leaves out its unit.
+    - **Colormaps:** Icefire (seaborn), Managua and Vanimo (Crameri), with the licence texts in `app/colormap_licences.txt`.
+    - **Probes:** `FocusKind.PROBE` in `app/snapping.py`.
+    - **`gui_scenarios.py`** has three additions: `--display` tries all of this in the real window, `--raw-values` measures playback with them on, and `--readme --pictures docs/images` makes the README's four pictures. All four are new.
+  - **Acceptance:**
+    - **Switch off, same bits:** 120 images (two examples, both quantities, whole, zoomed in and out, at the Edge, fixed and auto scale, Previews and Frames) have the same hashes before and after the change of the kernels.
+    - **Switch on:** `tests/test_solver_rendering.py` compares the pixels with the solver's state and the kernel with its reference. On the screen, `--display` compared 3,039 cells between the lines of the grid, inside, at the rim of a Lens and at the corner of the Scene: each has the one colour of its value in the solver (within 2 of 255).
+    - **Speed of a Frame,** old and new kernel in turns, four runs each, idle GPU, medians: 0.85 to 0.97 ms before and 0.80 to 0.88 after (560², zoomed out), 3.84 to 4.11 and 4.10 to 4.14 (2560 × 1280), 3.41 to 3.83 and 3.55 to 3.88 (zoomed in). So no difference beyond the scatter. Raw values take 0.55, 3.6 to 3.8 and 3.7 to 3.8 ms.
+    - **Playback** in the real window (1800 × 1000, Lens example, idle GPU, one run of 3 s each): 62.3 Frames/s without and with raw values, 95% of the intervals at most 16.9 ms.
+    - **Colormaps:** exactly black or white at u = 0, steady on both sides, and as equally light as the table in SPEC §6 says (`tests/test_app_colormaps.py`).
+    - **Probe:** ends exactly on crosshair and dot, and Alt switches it off (`tests/test_app_snapping.py`). The Scope's curve follows (`tests/test_gui_scope.py`). In the real window it went into the focus of a Lens too.
+  - **Deviations:** none from the deliverables.
+  - **Tests changed on purpose:**
+    - `test_the_telescope_leaves_room_between_what_attracts`: the share of the axis on which something attracts may now be 4% instead of 2%. A new Probe meets focal points there, which makes it 2.8% (0.7% before). Beside the axis it is 5.6% as before.
+    - `tests/test_gui_view_header.py`: order of the colormaps, the new default, two more buttons, the unit that a narrow colour bar leaves out.
+    - `test_pulling_an_element_off_and_putting_it_back`, see *Tests* below.
+  - **Decided here:**
+    - Raw values are a state of the window like the grid cells: not saved, off at every start, no key of their own.
+    - The centres of the three new colormaps were not quite black (Managua's is a dark purple), and are moved to exact black. Managua and Vanimo are reversed, so that crests have the warmer colour everywhere.
+    - Vanimo and Managua come from version 8.0 of Crameri's colormaps. In version 9.0 Vanimo is duller.
+    - No second light colormap: Vik, Broc, Balance and others were too similar to Red-White-Blue and less equal in lightness. Berlin is like Icefire, but very unequal (11.8 of 100).
+    - A Probe's middle goes into the focus. Its direction and length stay. It attracts nothing itself, so a Lens dragged past a Probe doesn't snap to it.
+  - **Worth knowing: Wildfire,** the old default, hides the sign of a wave from people with red-green colour blindness: full crests and full troughs differ by only 2 to 6 units there, against 36 to 42 for Red-Black-Blue and Managua (ΔE in CAM02-UCS). A tooltip says so.
+  - **Tried in the real window** with `--display --pictures`: all checks passed, nothing on stderr. Looked at all six colormaps with real waves, outlines, Probes, marks and grid cells, and at both headers at the smallest width (597 px). All stay readable. The weakest is the grey of the grid lines on Red-White-Blue where the waves are pale. On Wildfire, Icefire and Vanimo, zoomed out, the pink focal marks on a bright focus stand out less than on Red-Black-Blue.
+  - **Tests:** the full suite once. Without `performance` in eight parallel groups (3:17 minutes) 3,278 passed and one failed. The 49 `performance` tests passed alone on the idle GPU (4:50 minutes).
+    - The failure was `test_pulling_an_element_off_and_putting_it_back[30.0]` (0.1 µm beside the expected place), and the test's own fault. With the wide font of the offscreen platform the header used to hold the views at 998 px, and with the shorter titles it is 937. At the new scale it showed that the test expected an element at 11 µm that was really on a tidy step beside it. It now calculates from the real place, with the same tolerance. It passes at eight window sizes, with the old and the new code. After that only its file ran again (91 passed).
+    - In the real window the views are as wide as before.
+  - **Not tested:** real mouse, other screen scalings than 100%, playback with raw values in fullscreen.
+  - **For the next packages:**
+    - Whoever implements or fakes `Solver.render` must take `interpolated` (`tests/gui_fakes.py`, `precompute_fakes.py`).
+    - The header is full: 589 px of 600 at its narrowest. Another button needs something to go.
+    - After a change of `wave_kernels.cu`: `uv run python -m wave_dojo.solver.compile_kernels`.
+    - The licence of Wildfire is still open (SPEC §9). It is no longer the default, so it could simply be left out.
+    - Take new README pictures with `--readme` when the window changes.
+  - **For the trial by hand:**
+    - Can you tell from the icons which button is the grid and which the raw values? Are "Field" and "Intensity" enough as titles?
+    - Zoom to the rim of a Lens and switch both on. Then zoom out with raw values on: is the warning in the tooltip enough?
+    - Which of the six colormaps do you use? The others can go.
+    - Drag a Probe into the focus of a Lens. Does it snap where you want it, or does it get in the way when you want to go just beside it (Alt)?
+    - Should raw values and grid cells be remembered between starts?
+  - **Dimensional check:** the cell of a pixel: [cells] + [px] · [cells/px] = [cells]. Values and range are both in the unit of u or of I, so the place in the colormap is [–]. Snapping: distances [m], reach [px] · [m/px] = [m]. Colours [–]. No new physical quantity.
 
 ### WP3.17: Resizing the Scene with the mouse
 - [x] **Status**: done (2026-12-23), before WP3.16 at the user's wish. The user's trial by hand is still to come.

@@ -761,6 +761,8 @@ def test_pulling_an_element_off_and_putting_it_back(window, tilt):
     assert placed_on(window) == pytest.approx({"B": 21}, abs=1e-6)
     # near the line the outline jumps onto it, and Esc leaves everything as it was
     before = window.document.project
+    place = node_at(before, detached).pose  # on a tidy step of x and y, so not quite at 11
+    beside = pose.to_local(place.x, place.y)[0] * 1e6  # [µm] along the axis
     start, near = along(view, pose, 11, 2 + away), along(view, pose, 26, 2 + 4 * view.scale())
     press(view, start)
     move(view, near)
@@ -772,7 +774,7 @@ def test_pulling_an_element_off_and_putting_it_back(window, tilt):
     drag(view, start, near)
     assert window.document.selection == SECOND
     assert window.document.undo_label == "Attach A to Rail"
-    assert placed_on(window) == pytest.approx({"B": 21, "A": 26}, abs=0.051)
+    assert placed_on(window) == pytest.approx({"B": 21, "A": beside + 15}, abs=0.051)
     for _ in range(3):  # one Edit each, after that of the axis itself
         window.undo()
     assert window.document.undo_label is None
