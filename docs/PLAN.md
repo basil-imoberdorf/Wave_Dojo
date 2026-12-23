@@ -1213,8 +1213,8 @@ Goal: build a real optical instrument with the mouse, and see what each of its p
   - A Probe dragged near a crosshair or dot ends exactly on it. Alt switches it off.
 
 ### WP3.17: Resizing the Scene with the mouse
-- [ ] **Status**: open
-- **Depends on:** WP3.16
+- [x] **Status**: done (2026-12-23), before WP3.16 at the user's wish. The user's trial by hand is still to come.
+- **Depends on:** WP3.14
 - **Wished by the user on 2026-12-23:** "make the scene height and width also draggable from the plots so one can resize the simulation domain quickly".
 - **Deliverables:**
   1. **The Edges of the Scene can be dragged** in both views, and its corners for both directions at once. The cursor shows it. The opposite Edge stays where it is on the screen.
@@ -1229,6 +1229,46 @@ Goal: build a real optical instrument with the mouse, and see what each of its p
   - Dragging the right or top Edge gives the same Project as typing the size. Dragging the left or bottom Edge changes no distance between nodes, within 10⁻¹² m, and the waves after it are those of a Scene typed in with the same places.
   - One undo step, Esc leaves everything, nothing is Precomputed before the release.
   - A Scene can't be made smaller than its limits.
+- **Notes:**
+  - **Built:** how it behaves is in SPEC §6, *The Edges of the Scene*. The rule is `dragged_size` and `resize_scene` in `app/edits.py`, the drag `app/edge_dragging.py`. `NodeDragging` treats an `EdgeDrag` like a drag of a node, with its own outline `MovingEdges` (`gui/overlays.py`). `PrecomputeController.forecast(project)` says what a Project would cost without starting anything, and `forecast_text` (`gui/precompute_bar.py`) puts it into words.
+  - **The picture stays on the screen** with the left and bottom Edge, though every coordinate changes. For that, an Edit says how far the coordinates have moved (`Edit.coordinate_shift`), the `Document` adds it up with undo and redo, and every `WaveOrigin` keeps the value of its Precompute. `LinkedViews` moves its area by the difference, draws Outdated images displaced by it, and asks for their Frames and Probes in the coordinates of their own Scene.
+  - **Size and cells:** the width needn't be a whole number of cells. The grid has round(width / dx) of them, and the model only asks for one cell at least. But the left Edge moves the nodes against the cells, and a tidy step (100 nm) is no whole number of cells (55 nm). Measured with a Line Source and one element at 10 cells per wavelength, as the largest change of the Intensity along two lines after 300 fs, in units of its peak:
+
+    | Shift | off the cells by | Lens | concave mirror |
+    |---|---|---|---|
+    | 0.055, 0.55, 1.1 µm | 0 | below 10⁻⁵ | below 10⁻⁵ |
+    | 0.1 µm | 0.18 cells | 2.2% | 14% |
+    | 0.3 µm | 0.45 cells | 4.7% | 22% |
+
+    - The peak itself changes by 1.3% at most. The mirror's large numbers come from its standing wave, which moves with the staircase of its cells. Any other move of a node does the same.
+    - So the shift goes to the tidy step nearest to whole cells within ±5 steps (`WHOLE_CELLS_REACH`): exact in a new Project. Over 380 to 1600 nm and 6 to 24 cells per wavelength, 0.03 cells off in the median and 0.17 in 95% of the cases. In the worst case it is still half a cell, where a tidy step is nearly a whole number of cells, so that the small rest adds up only over a long way.
+  - **Acceptance:**
+    - **Right and top like typing:** `test_the_right_and_top_edge_do_what_typing_the_size_does` compares the Project with the one from the Properties panel, in both views. With *Scale positions*, every Edge gives what a typed size gives.
+    - **Left and bottom:** every node moves by the same length within 10⁻¹⁸ m, and there and back gives the same nodes bit for bit. The dragged Scene is equal to one typed with the same places (`test_a_dragged_scene_is_the_one_that_was_typed_with_the_same_places`), so the waves are the same. `test_the_grid_is_the_same_after_the_left_edge_was_dragged` compares the grids.
+    - **One undo step, Esc, nothing Precomputed before the release, the limit of one cell:** a test each in `tests/test_gui_edge_dragging.py`.
+  - **Deviations:** none from the deliverables.
+  - **Found and corrected:** `Simulation.gpu_memory` raised an error if the GUI asked for it in the few ms in which the worker replaces its grid by one of another size. It could also have hit the older estimates in the Properties panel. Only the real window showed it.
+  - **Decided here:**
+    - Order of taking hold: what belongs to the selected node, then the Edge, then panning. An unselected node at an Edge is still selected by a click. A pan that begins within 5 px of an Edge now resizes instead.
+    - The origin of an Optical Axis moves along like every node. So after dragging the left Edge outwards, an axis that began at the Edge begins inside the Scene.
+    - Dragged out of the view, the Edge follows the cursor, and the view doesn't zoom by itself. If the views showed the whole Scene before, they show the whole new one after the release.
+    - With the overlays hidden, Edges can't be dragged, like nodes.
+    - The nodes' outlines are drawn during the drag only with *Scale positions*, as otherwise nothing moves on the screen.
+  - **Measured:** `gui_scenarios.py --drag 8 --reshape corner` in the real window (1800 × 1000), GPU at 2% and 300 MHz just before, one run of 3 s, bottom left corner of the Lens example dragged while it plays: **62.6 Frames/s**, 95% of the intervals at most 19.5 ms, the longest 20.6 ms.
+  - **Tried in the real window** with real waves: `gui_scenarios.py --edges --pictures FOLDER`, all 15 checks passed, nothing on stderr. In the pictures before and after the release, nodes and Outdated waves are at the same place on the screen.
+  - **Tests:** the affected files without `performance`, 1,644 passed. The full suite and the other `performance` tests were not run.
+  - **Not tested:** real mouse, fullscreen, other screen scalings than 100%, periodic Edges by eye, the frame rate with *Scale positions* and many nodes. The text above 10 s was tested only with a lowered limit, because on this GPU the memory runs out first at usual durations.
+  - **For WP3.16:**
+    - An image can be displaced: `frame_item.setPos` is not 0 while Outdated waves are shown after a drag of the left or bottom Edge. Map pixels to the Scene with `frame_item.mapRectToScene`, not with the view box. The grid cells are children of `frame_item` and follow.
+    - `LinkedViews.frame_request` takes a `WaveOrigin` (a `PrecomputeRun` is one), no longer a Project, and the Probes' lines come from `LinkedViews.probe_lines(origin)`.
+    - `NodeDragging.dragged` is None while an Edge is dragged, and `NodeDragging.outline` changes its type with the drag.
+    - A cell is only the same cell after a shift if this was a whole number of cells: compare raw values within one Scene.
+  - **For the trial by hand:**
+    - Are 5 px on each side of an Edge the right zone, or does panning at the border resize by mistake? (`EDGE_REACH`, `CORNER_REACH`)
+    - Does the left Edge feel right, although it moves in steps of 1.1 µm? With the whole of a new Project in view, that is about 11 px. Alt makes it free. (`WHOLE_CELLS_REACH` = 0 gives steps of 0.1 µm.)
+    - Zoom in, drag the left Edge, and undo it: does the picture stay where it is?
+    - Is the text in the status bar short enough to read during the drag?
+  - **Dimensional check:** size and shift: [m] ± [m], tidy steps · step [m] = [m]. Off the cells: shift [m] / dx [m] = [–]. Zones: [px] · zoom [m/px] = [m]. Displacement of images: [m] / 10⁻⁶ m per µm = [µm], the unit of the view. No new physical quantity.
 
 ## M4: Colour and accuracy upgrades (outline)
 

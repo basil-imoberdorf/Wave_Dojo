@@ -228,6 +228,19 @@ def test_the_precompute_follows_the_plan_made_with_the_memory_there_is(solver_cl
         simulation.close()
 
 
+def test_the_gpu_memory_can_be_asked_for_while_the_grid_is_replaced(solver_class):
+    """By another thread, as a drag of an Edge of the Scene does (WP3.17). A solver frees its grid
+    before it takes one of another size, and is closed in between."""
+    simulation = Simulation(solver_factory=solver_class, memory_limit=room_for_five)
+    try:
+        result = simulation.precompute(small_project())
+        simulation.solver.close()
+        assert simulation.gpu_memory >= result.checkpoint_memory > 0
+        assert simulation.memory_limit > 0
+    finally:
+        simulation.close()
+
+
 def test_a_cancelled_precompute_keeps_what_it_computed(solver_class, small_simulation):
     project = small_project()
     cancel = threading.Event()

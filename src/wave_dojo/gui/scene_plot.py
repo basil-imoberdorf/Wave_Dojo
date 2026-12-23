@@ -21,6 +21,8 @@ then on, until the button is released, every mouse event belongs to this class (
 passes it on to ``NodeDragging``. Everything else goes to pyqtgraph as before, whose ``ViewBox``
 pans. So the two can't get into each other's way, also with several buttons down.
 
+**The Edges of the Scene** are dragged in the same way. A click on one is a click like any other.
+
 **A new node from the Builder** is dragged by the mouse events of its item (``gui/builder.py``), as
 that is where the button was pressed. ``point_below`` tells it where in the Scene the cursor is.
 
@@ -58,7 +60,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QApplication, QToolTip
 
-from wave_dojo.app import Grip, ShapeHandle
+from wave_dojo.app import Grip, MovedEdges, ShapeHandle
 from wave_dojo.app.number_text import MICROMETRE
 from wave_dojo.gui.node_dragging import NodeDragging
 from wave_dojo.gui.overlays import OverlayImage, SceneOverlays, Viewport
@@ -94,9 +96,11 @@ _CURSORS_ALONG = (  # a line at 0°, 45°, 90° and 135°, counter-clockwise fro
 )
 
 
-def _cursor_for(grip: Grip | ShapeHandle | None) -> Qt.CursorShape:
+def _cursor_for(grip: Grip | ShapeHandle | MovedEdges | None) -> Qt.CursorShape:
     """The mouse cursor that says what a drag would do: for a size, the direction nearest to the
     one that changes it."""
+    if isinstance(grip, MovedEdges):
+        return _CURSORS_ALONG[round(math.degrees(math.atan2(grip.y, grip.x)) / 45.0) % 4]
     if not isinstance(grip, ShapeHandle):
         return _CURSORS.get(grip, Qt.CursorShape.ArrowCursor)
     if grip.direction is None:
@@ -107,9 +111,9 @@ def _cursor_for(grip: Grip | ShapeHandle | None) -> Qt.CursorShape:
 
 @dataclass
 class _Press:
-    """The left button is down on the selected node."""
+    """The left button is down on the selected node, or on an Edge of the Scene."""
 
-    grip: Grip | ShapeHandle
+    grip: Grip | ShapeHandle | MovedEdges
     position: QPointF  # [px] where it was pressed
     cursor: QPointF  # [px] where the mouse is now
     is_drag: bool = False  # it has moved by DRAG_DISTANCE, whatever became of the drag since
@@ -162,7 +166,7 @@ class ScenePlot(pg.PlotWidget):
         covered = QRectF() if self.frame_item is None else self.frame_item.covered_rectangle()
         if covered.isEmpty():
             return QRect()
-        on_screen = self.view_box.childGroup.mapRectToScene(covered) & self._plot_area()
+        on_screen = self.frame_item.mapRectToScene(covered) & self._plot_area()
         left, top = math.ceil(on_screen.left()) + 1, math.ceil(on_screen.top()) + 1
         right, bottom = math.floor(on_screen.right()) - 1, math.floor(on_screen.bottom()) - 1
         return QRect(left, top, max(right - left, 0), max(bottom - top, 0))
@@ -302,14 +306,15 @@ class ScenePlot(pg.PlotWidget):
         if event.button() == _LEFT and self._plot_area().contains(position):
             self.clicked.emit(*self._scene_point(position))
 
-    def _grip_at(self, position: QPointF) -> Grip | ShapeHandle | None:
-        """What a drag from a pixel does with the selected node. None: it pans."""
+    def _grip_at(self, position: QPointF) -> Grip | ShapeHandle | MovedEdges | None:
+        """What a drag from a pixel does with the selected node or the Scene. None: it pans."""
         if not self._plot_area().contains(position):
             return None
         return self._dragging.grip_at(*self._scene_point(position), self.shown_part())
 
     def _takes_press(self, event: QMouseEvent) -> bool:
-        """Whether a press belongs to the selected node, or to a drag that has begun already."""
+        """Whether a press belongs to the selected node, to an Edge, or to a drag that has begun
+        already."""
         if self._press is not None and event.button() != _LEFT:
             return True  # another button during the drag does nothing
         self._press = None  # a second left press: the release of the first got lost
@@ -379,7 +384,8 @@ class ScenePlot(pg.PlotWidget):
         self._press = None
         if press.is_drag:
             self._dragging.drop()
-        elif press.grip is Grip.MOVE:  # a click on a handle does nothing
+        elif press.grip is Grip.MOVE or isinstance(press.grip, MovedEdges):
+            # a click, which does nothing on a handle
             self.clicked.emit(*self._scene_point(press.position))
         self._show_cursor(event.position())
 

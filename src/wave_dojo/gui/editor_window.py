@@ -35,8 +35,9 @@ off or on, works only while a view or the tree has the keyboard. The eye in the 
 node and leaves the selection alone. What is typed and not applied yet is applied before an action
 or a file command. Undo with a Draft open discards the Draft first.
 
-**Dragging a node** (``LinkedViews.dragging``), also a new one from the Builder, changes the
-document only on release. In between, the ``PrecomputeController`` starts nothing.
+**Dragging a node** (``LinkedViews.dragging``), also a new one from the Builder, or an Edge of the
+Scene, changes the document only on release. In between, the ``PrecomputeController`` starts
+nothing.
 """
 
 from collections.abc import Callable
@@ -104,7 +105,7 @@ from wave_dojo.gui.event_loop import QtEventLoop
 from wave_dojo.gui.file_menu import FileMenu
 from wave_dojo.gui.help import HelpWindow
 from wave_dojo.gui.player import Player
-from wave_dojo.gui.precompute_bar import PrecomputeBar, status_texts
+from wave_dojo.gui.precompute_bar import PrecomputeBar, forecast_text, status_texts
 from wave_dojo.gui.project_tree import ProjectTree
 from wave_dojo.gui.properties_panel import PropertiesPanel
 from wave_dojo.gui.scope import Scope
@@ -379,6 +380,8 @@ class EditorWindow(QMainWindow):
         self.views.left_pressed.connect(self.finish_typing)
         self.views.arrow_pressed.connect(self._shift_selected)
         dragging = self.views.dragging
+        dragging.scale_positions = lambda: self.properties.editor.preferences.scale_positions
+        dragging.cost_of = self._cost_of
         dragging.began.connect(self.precomputes.hold)
         dragging.moved.connect(self.statusBar().showMessage)
         dragging.dropped.connect(self.document.apply)
@@ -537,7 +540,7 @@ class EditorWindow(QMainWindow):
     def _on_document_change(self, change: Change) -> None:
         if change & (Change.OPENED | Change.SCENE | Change.SIMULATION | Change.DISPLAY):
             # also for the Simulation settings: a drag makes its Edit from the views' Project
-            self.views.show_project(self.document.project)
+            self.views.show_project(self.document.project, self.document.coordinate_shift)
         if change & (Change.OPENED | Change.SCENE | Change.SELECTION):
             # at once, as the old path may lead nowhere now, and a progress bar paints immediately
             self.views.show_selection(self.document.selection)
@@ -553,7 +556,7 @@ class EditorWindow(QMainWindow):
             self.views.fit_scene()
             self._start_over()
         elif change & (Change.SCENE | Change.SIMULATION):
-            self.precomputes.update(self.document.project)
+            self.precomputes.update(self.document.project, self.document.coordinate_shift)
             self._show_status(self._status)  # it also says if the recovery copy failed
         if change & (Change.OPENED | Change.SCENE | Change.SIMULATION):
             self._show_hint()
@@ -606,6 +609,15 @@ class EditorWindow(QMainWindow):
             return estimate_precompute(self.document.project)
         return self.precomputes.estimate()
 
+    def _cost_of(self, project: Project) -> str:
+        """What a Precompute of a Project would cost, in a few words, without starting any."""
+        if self.precomputes.phase is PrecomputePhase.IDLE:
+            return ""
+        try:
+            return forecast_text(self.precomputes.forecast(project))
+        except (MemoryError, ArithmeticError) as error:
+            return f"a Precompute is impossible: {error}"
+
     def _show_title(self) -> None:
         self.setWindowTitle(f"{self.files.name}[*] – Wave Dojo")
         self.setWindowModified(self.document.has_unsaved_changes)
@@ -651,7 +663,7 @@ class EditorWindow(QMainWindow):
         self.transport.close_run()
         self.views.clear()
         if self._started:
-            self.precomputes.open(self.document.project)
+            self.precomputes.open(self.document.project, self.document.coordinate_shift)
 
     def _precompute_now(self) -> None:
         """The Precompute button. What was typed just before counts."""

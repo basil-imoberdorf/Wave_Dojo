@@ -29,6 +29,11 @@ plot says why none are to be seen.
 ``LinkedViews`` stacks the two views and keeps them at the same zoom. It shows a Project: its
 Scene's size and overlays, its Display settings, and Frames of it. The overlays are always the
 present Scene's, also over an Outdated Frame.
+
+**When the left or bottom Edge was dragged**, every place on the screen has other coordinates than
+before (``Document.coordinate_shift``). The picture stays where it is all the same: the area shown
+moves along, and so do images of waves from before (``FrameItem.setPos``). What is asked for and
+drawn of such waves is in the coordinates of their own Scene.
 """
 
 import math
@@ -63,6 +68,7 @@ from wave_dojo.app import (
     held_range,
     probe_lines,
     scale_unit,
+    shifted_pose,
     value_range_of,
 )
 from wave_dojo.app.number_text import MICROMETRE
@@ -320,14 +326,21 @@ class WaveView(QWidget):
             padding=0.0,
         )
 
-    def view_request(self, project: Project, on_the_way: bool = False) -> ViewRequest | None:
+    def view_request(
+        self,
+        project: Project,
+        on_the_way: bool = False,
+        shift: tuple[float, float] = (0.0, 0.0),
+    ) -> ViewRequest | None:
         """What to render for the view as it is on screen now, in device pixels, with the
         Project's Display settings. None while it has no area (hidden or collapsed).
 
         Args:
             project: what the waves were computed from, with the Display settings to use.
             on_the_way: whether it is for waves on their way to the moment shown. Then the auto
-                scale keeps the range of the last Frame (``held_range``)."""
+                scale keeps the range of the last Frame (``held_range``).
+            shift: how much larger [m] x and y are in the present Scene than in that of the
+                Project."""
         if not self.isVisible():
             return None
         size = self.view_box.size()  # [px] logical
@@ -343,7 +356,12 @@ class WaveView(QWidget):
             value_range = held_range(value_range, unit, self._largest)
         return ViewRequest(
             quantity=self.quantity,
-            view=(x_min * MICROMETRE, y_min * MICROMETRE, x_max * MICROMETRE, y_max * MICROMETRE),
+            view=(
+                x_min * MICROMETRE - shift[0],
+                y_min * MICROMETRE - shift[1],
+                x_max * MICROMETRE - shift[0],
+                y_max * MICROMETRE - shift[1],
+            ),
             output_size=(width, height),
             colormap=colormap_of(project.display, self.quantity),
             value_range=value_range,
@@ -453,6 +471,7 @@ class LinkedViews(QSplitter):
         super().__init__(Qt.Orientation.Vertical)
         self.setChildrenCollapsible(False)
         self._project = project
+        self._coordinate_shift = (0.0, 0.0)  # [m] that of the document
         self._valid_inputs: SimulationInputs | None = None
         self._waves_expected = False
         self._grey_timer = QTimer(self)  # for images whose time in colour runs out
@@ -498,10 +517,15 @@ class LinkedViews(QSplitter):
     # The Project
     # --------------------------------------------
 
-    def show_project(self, project: Project) -> None:
-        """Take over a changed Project. Frames shown stay until new ones arrive or ``clear``."""
+    def show_project(
+        self, project: Project, coordinate_shift: tuple[float, float] = (0.0, 0.0)
+    ) -> None:
+        """Take over a changed Project. Frames shown stay until new ones arrive or ``clear``. The
+        shift [m] is ``Document.coordinate_shift``."""
         previous, scene = self._project.scene, project.scene
         self._project = project
+        if coordinate_shift != self._coordinate_shift:
+            self._follow_coordinates(coordinate_shift)
         self.dragging.show_project(project)
         self.overlays.show_project(project)
         self._repaint()
@@ -511,6 +535,35 @@ class LinkedViews(QSplitter):
                 view.set_scene(size, scene.cell_size)
             self._apply_area()
         self._show_display()
+
+    def _follow_coordinates(self, coordinate_shift: tuple[float, float]) -> None:
+        """Every place has other coordinates now. Keep showing the same ones."""
+        before, self._coordinate_shift = self._coordinate_shift, coordinate_shift
+        if self._area is not None:
+            (x, y), scale = self._area  # [µm], [µm per px]
+            more_x, more_y = (
+                (new - old) / MICROMETRE for new, old in zip(coordinate_shift, before, strict=True)
+            )  # [µm]
+            self._area = ((x + more_x, y + more_y), scale)
+            self._apply_area()
+        self._place_images()
+
+    def _shift_since(self, origin: WaveOrigin | None) -> tuple[float, float]:
+        """How much larger [m] x and y of a place are in the present Scene than in the one that
+        waves were computed from. Waves that are valid lie where they are, however the Scene came
+        to be the same again."""
+        if origin is None or self._valid_inputs == origin.inputs:
+            return (0.0, 0.0)
+        return tuple(
+            now - then
+            for now, then in zip(self._coordinate_shift, origin.coordinate_shift, strict=True)
+        )
+
+    def _place_images(self) -> None:
+        """Put the images where their waves are in the present Scene."""
+        for view in self.views:
+            x, y = self._shift_since(view.frame_origin)  # [m]
+            view.frame_item.setPos(x / MICROMETRE, y / MICROMETRE)
 
     def show_selection(self, path: NodePath | None) -> None:
         """Mark a node of the Project shown, or none."""
@@ -551,28 +604,30 @@ class LinkedViews(QSplitter):
             view.header.show_alone(self.visible_views == (view,))
 
     def frame_request(
-        self, step_number: int, computed_project: Project | None = None
+        self, step_number: int, origin: WaveOrigin | None = None
     ) -> FrameRequest | None:
         """The Frame that the visible views need, as they are on screen now.
 
         Args:
             step_number: the step to show [-].
-            computed_project: what the Checkpoints were computed from, default: the Project shown.
-                The value range follows from its Sources, with the present Display settings.
+            origin: what the Checkpoints were computed from, default: the Project shown. The value
+                range follows from its Sources, with the present Display settings.
         """
-        views = self._view_requests(computed_project)
+        views = self._view_requests(
+            None if origin is None else origin.project, shift=self._shift_since(origin)
+        )
         if not views:
             return None
-        probes = self._probe_lines(computed_project)
+        probes = self.probe_lines(origin)
         return FrameRequest(step_number=step_number, views=views, probes=probes)
 
     def preview_views(self, computed_project: Project) -> PreviewViews:
-        """What the visible views need of a running Precompute of a Project, as they are on screen
-        now."""
+        """What the visible views need of a running Precompute of the present Scene, as they are on
+        screen now."""
         return PreviewViews(
             at_the_moment=self._view_requests(computed_project),
             on_the_way=self._view_requests(computed_project, on_the_way=True),
-            probes=self._probe_lines(computed_project),
+            probes=probe_lines(self.probes_shown(), computed_project.scene),
         )
 
     @property
@@ -589,19 +644,30 @@ class LinkedViews(QSplitter):
             probes[dragged[0].index] = dragged[1]
         return enabled_probes(probes)
 
-    def _probe_lines(self, computed_project: Project | None) -> tuple[ProbeLine, ...]:
-        """What to sample along the Probes in the waves of a Project, default: the one shown."""
-        return probe_lines(self.probes_shown(), (computed_project or self._project).scene)
+    def probe_lines(self, origin: WaveOrigin | None = None) -> tuple[ProbeLine, ...]:
+        """What to sample along the Probes in the waves of a Precompute, default: one of the Project
+        shown."""
+        if origin is None:
+            return probe_lines(self.probes_shown(), self._project.scene)
+        x, y = self._shift_since(origin)  # [m]
+        probes = {
+            index: replace(probe, pose=shifted_pose(probe.pose, -x, -y))
+            for index, probe in self.probes_shown().items()
+        }
+        return probe_lines(probes, origin.project.scene)
 
     def _view_requests(
-        self, computed_project: Project | None, on_the_way: bool = False
+        self,
+        computed_project: Project | None,
+        on_the_way: bool = False,
+        shift: tuple[float, float] = (0.0, 0.0),
     ) -> tuple[ViewRequest, ...]:
-        """One per visible view. The arguments are those of ``frame_request`` and
-        ``WaveView.view_request``."""
+        """One per visible view, of waves computed from a Project, default: the one shown. The
+        other arguments are those of ``WaveView.view_request``."""
         project = self._project
         if computed_project is not None and computed_project is not project:
             project = replace(computed_project, display=project.display)
-        requests = (view.view_request(project, on_the_way) for view in self.views)
+        requests = (view.view_request(project, on_the_way, shift) for view in self.views)
         return tuple(request for request in requests if request is not None)
 
     def show_frame(self, frame: Frame, origin: WaveOrigin | None = None) -> None:
@@ -611,6 +677,7 @@ class LinkedViews(QSplitter):
         for image, request in zip(frame.images, frame.request.views, strict=True):
             cells = frame.cells.get(request.quantity)
             view_of[request.quantity].show_frame(image, request, origin, cells)
+        self._place_images()
         self._grey_out()
         self.dragging.follow_frame()
         self.frame_shown.emit(frame, origin)
@@ -625,6 +692,7 @@ class LinkedViews(QSplitter):
                 then may an Outdated image keep its colours for OUTDATED_DELAY."""
         self._valid_inputs = inputs
         self._waves_expected = waves_expected
+        self._place_images()
         self._grey_out()
 
     def _grey_out(self) -> None:

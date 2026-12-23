@@ -204,7 +204,7 @@ class Player(QObject):
             return
         step_number = self.clock.step_number
         self.ticked.emit(step_number, self.clock.playing)
-        request = self._views.frame_request(step_number, self.run.project)
+        request = self._views.frame_request(step_number, self.run)
         if request is not None:
             self.pipeline.request(request)
 

@@ -49,6 +49,8 @@ they start.
   ``NewNodeDrag`` and ``middle_of_view``: adding one from the Builder, and
   ``resting_point``: where a dragged position is rounded to (``node_dragging``). What other nodes
   attract, and in which order, is in ``snapping``.
+- ``edges_at`` and ``EdgeDrag``: resizing the Scene by dragging its Edges (``edge_dragging``). The
+  rule is ``resize_scene`` in ``edits``.
 - ``tree_entries`` and ``tree_names``: what the Project tree lists (``project_tree``).
 - Absorption length, tidy step and cells per vacuum wavelength (``conversions``).
 """
@@ -105,11 +107,13 @@ from wave_dojo.app.document import (
     Change,
     Document,
 )
+from wave_dojo.app.edge_dragging import EdgeDrag, NewSize, edges_at
 from wave_dojo.app.edits import (
     DISPLAY_PATH,
     SCENE_PATH,
     SIMULATION_PATH,
     Edit,
+    MovedEdges,
     NodeGroup,
     NodePath,
     add_node,
@@ -128,9 +132,11 @@ from wave_dojo.app.edits import (
     remove_axis,
     rename_node,
     replace_node,
+    resize_scene,
     reverse_node,
     reversed_element,
     shift_node,
+    shifted_pose,
     switch_node,
     type_name,
 )
@@ -204,6 +210,7 @@ from wave_dojo.app.precompute_controller import (
     AUTOMATIC_TIME_LIMIT,
     EDIT_DELAY,
     PrecomputeController,
+    PrecomputeForecast,
     PrecomputePhase,
     PrecomputeRun,
     WaveOrigin,
@@ -412,4 +419,11 @@ __all__ = [
     "probe_line",
     "probe_lines",
     "value_at",
+    "EdgeDrag",
+    "MovedEdges",
+    "NewSize",
+    "PrecomputeForecast",
+    "edges_at",
+    "resize_scene",
+    "shifted_pose",
 ]

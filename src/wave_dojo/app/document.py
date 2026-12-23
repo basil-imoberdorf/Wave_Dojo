@@ -9,6 +9,11 @@ so there is no code that reverses an Edit. A new Edit drops the states after the
 current ones apart and puts them into whichever state it shows, so undo leaves them alone, and
 changing them neither adds an Edit nor asks "Save changes?".
 
+**Coordinates.** A Scene always begins at (0, 0). When its left or bottom Edge is dragged, what
+stays in its place on the screen gets other coordinates. ``coordinate_shift`` adds this up from the
+opening on, and it belongs to the state, so undo takes it back too. The views need it to keep the
+picture where it is, together with waves from before.
+
 **Saved state.** ``has_unsaved_changes`` compares the Scene and the Simulation settings with the
 saved ones by value, so undoing back to them, or changing a value and typing the old one again,
 clears it.
@@ -22,7 +27,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from enum import Flag, auto
 
-from wave_dojo.app.edits import Edit, NodePath, node_at
+from wave_dojo.app.edits import Edit, NodePath, exact_sum, node_at
 from wave_dojo.model import DisplaySettings, Project
 
 
@@ -51,6 +56,7 @@ class _State:
     selection: NodePath | None = None  # the node last selected while this state was shown
     label: str = ""  # of the Edit that led here
     merge_key: Hashable | None = None  # an Edit with the same key replaces this state
+    coordinate_shift: tuple[float, float] = (0.0, 0.0)  # [m] along x and y, since the opening
 
 
 def _same_content(project: Project, other: Project | None) -> bool:
@@ -94,6 +100,12 @@ class Document:
     def selection(self) -> NodePath | None:
         """The selected node, or None. Always a node of the current Project."""
         return self._states[self._position].selection
+
+    @property
+    def coordinate_shift(self) -> tuple[float, float]:
+        """How much larger [m] the x and y of a place on the screen are than when the Project was
+        opened, because its left or bottom Edge was dragged."""
+        return self._states[self._position].coordinate_shift
 
     @property
     def undo_label(self) -> str | None:
@@ -180,13 +192,21 @@ class Document:
             if _same_content(edit.project, state.project):
                 self._select(edit.selection)
             else:
+                shift = tuple(
+                    exact_sum(before, more)
+                    for before, more in zip(
+                        state.coordinate_shift, edit.coordinate_shift, strict=True
+                    )
+                )  # [m]
                 del self._states[self._position + 1 :]
                 if merge_key is not None and merge_key == state.merge_key:
                     del self._states[self._position]
-                self._append(edit, merge_key)
+                self._append(edit, merge_key, shift)
             self._show(edit.project.display)
 
-    def _append(self, edit: Edit, merge_key: Hashable | None) -> None:
+    def _append(
+        self, edit: Edit, merge_key: Hashable | None, coordinate_shift: tuple[float, float]
+    ) -> None:
         """Add an Edit's state at the end of the history. Merged Edits that together lead back to
         where they started leave no entry, as there would be nothing to undo."""
         if merge_key is not None and _same_content(edit.project, self._states[-1].project):
@@ -199,6 +219,7 @@ class Document:
                 selection=edit.selection,
                 label=edit.label,
                 merge_key=merge_key,
+                coordinate_shift=coordinate_shift,
             )
         )
         self._position = len(self._states) - 1

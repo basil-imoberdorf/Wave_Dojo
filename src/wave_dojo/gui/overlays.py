@@ -21,6 +21,8 @@ long as copying an image. So there are two caches, and a Frame only copies:
 mouse move, and one outline is quickly drawn. Making the whole picture again costs about 10 ms.
 Below it, the picture shows the node where the waves still see it: thin, and without its handles.
 
+**Dragged Edges** of the Scene are drawn in the same way, by ``MovingEdges``.
+
 **Handles** come above all outlines, white with a dark border: an arrow bent into a circle on a dark
 disc for the rotation, small squares for sizes, and small round ones on the surfaces that they bend.
 They are smaller than a Point Source's dot, which is cyan.
@@ -45,6 +47,9 @@ from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QPolygon
 
 from wave_dojo.app import (
     ROTATION_HANDLE_RADIUS,
+    SCENE_PATH,
+    EdgeDrag,
+    Edit,
     FocalMark,
     MarkKind,
     NodePath,
@@ -430,6 +435,47 @@ class MovingOutline:
         for mark in _marks_in(self._marks, viewport):
             areas.append(viewport.bounds(np.array([(mark.x, mark.y)]), MARK_MARGIN) & everything)
         return areas
+
+
+class MovingEdges:
+    """What is drawn while Edges of the Scene are dragged: all four as they would become, and the
+    nodes if they move, too. One for both views, with the methods of ``MovingOutline``."""
+
+    def __init__(self) -> None:
+        self._moving: tuple[EdgeDrag, Edit] | None = None
+        self._outlines: tuple[float, tuple[Outline, ...]] | None = None  # (pixel size [m], they)
+
+    def show(self, drag: EdgeDrag, edit: Edit) -> None:
+        """Draw the Scene as an Edit of the drag would leave it."""
+        self._moving, self._outlines = (drag, edit), None
+
+    def clear(self) -> None:
+        self._moving = self._outlines = None
+
+    def _outlines_at(self, pixel_size: float) -> tuple[Outline, ...]:
+        if self._outlines is None or not math.isclose(
+            self._outlines[0], pixel_size, rel_tol=ZOOM_TOLERANCE
+        ):
+            drag, edit = self._moving
+            self._outlines = (pixel_size, drag.outlines(edit, pixel_size))
+        return self._outlines[1]
+
+    def paint(self, painter: QPainter, viewport: Viewport) -> None:
+        """The painter's coordinates are logical pixels from the viewport's top left corner."""
+        if self._moving is not None:
+            draw_outlines(painter, self._outlines_at(viewport.pixel_size), viewport, SCENE_PATH)
+
+    def areas(self, viewport: Viewport) -> list[QRect]:
+        """The parts of a view [px] that ``paint`` draws in."""
+        if self._moving is None:
+            return []
+        everything = QRect(0, 0, *viewport.size)
+        areas = [
+            viewport.bounds(line.points, MOVING_MARGIN) & everything
+            for outline in self._outlines_at(viewport.pixel_size)
+            for line in outline.lines
+        ]
+        return [area for area in areas if not area.isEmpty()]
 
 
 def probe_colour(index: int) -> QColor:

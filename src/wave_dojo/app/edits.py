@@ -34,6 +34,22 @@ reverse give the same bits. An element that touches its neighbour has a Gap of e
 Switched off axis. ``reversed_element`` turns an element front to back: whatever belongs to one of
 its two surfaces has to change sides there.
 
+**The size of the Scene** (``resize_scene``). The Scene begins at (0, 0), whichever Edge is moved.
+So a dragged right or top Edge is nothing but another width or height, as if it were typed. For the
+left or bottom Edge, all nodes get another x or y by the same length, so that they stay where they
+are among each other and on the screen, and only their coordinates change. With *Scale positions*,
+nodes keep their fraction of the size, and all four Edges give what a typed size does.
+
+``dragged_size`` rounds and limits a dragged size. With the right or top Edge, the new size is a
+multiple of the tidy step. With the left or bottom Edge the *way* is, so that the coordinates of the
+nodes stay as round as they are. But a tidy step is no whole number of cells (100 nm and 55 nm in a
+new Project), and nodes that lie differently on the cells give a slightly different picture: up to
+5% of the largest Intensity behind a Lens, and 22% in front of a mirror, whose standing wave moves
+with its staircase. So of the tidy steps within ``WHOLE_CELLS_REACH`` it takes the one nearest to a
+whole number of cells. In a new Project that is every 1.1 µm (20 cells), and the waves are the same
+to 10⁻⁵. At other wavelengths and resolutions the nodes are 0.03 cells off in the median, and up to
+half a cell where cell size and tidy step hardly drift against each other.
+
 **Sources and the grid.** The shortest wavelength in use sets the cell size (SPEC §3.3). So an
 operation that adds, deletes or changes a Source may change the cell size too, as part of the same
 Edit, and keeps the cells per wavelength.
@@ -41,7 +57,7 @@ Edit, and keeps the cells per wavelength.
 
 import math
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from enum import StrEnum
@@ -67,6 +83,9 @@ from wave_dojo.model import (
 )
 from wave_dojo.model.elements import ATTACHABLE_ELEMENT_TYPES, AttachableElement
 
+WHOLE_CELLS_REACH = 5  # [tidy steps] that a dragged left or bottom Edge is off, to suit the cells
+_FLOAT_NOISE = 1e-15  # [m] lengths that differ by less are the same
+_NOISE_DECIMALS = 16  # [-] of a length in m: 0.1 fm, far below everything that matters
 DUPLICATE_OFFSET_PER_HEIGHT = 0.05  # [-] a duplicate's shift along x, in Scene heights
 
 type ListedNode = Lens | CurvedMirror | BasicShape | OpticalAxis | Source | Probe
@@ -132,6 +151,9 @@ class Edit:
     project: Project
     selection: NodePath | None  # the node to select afterwards, a path in ``project``
     label: str  # what was done, for the Undo menu: "Delete Lens 1"
+    # [m] along x and y: how much larger the coordinates of a place on the screen are now. Only the
+    # left and the bottom Edge change them, as the Scene always begins at (0, 0)
+    coordinate_shift: tuple[float, float] = (0.0, 0.0)
 
 
 def _listed_nodes(project: Project, path: NodePath) -> tuple[ListedNode, ...]:
@@ -290,18 +312,22 @@ def with_scaled_positions(scene: Scene, old_width: float, old_height: float) -> 
         old, new = Decimal(repr(old)), Decimal(repr(new))
         return position if old == new else float(Decimal(repr(position)) / old * new)
 
+    return _with_poses(
+        scene,
+        lambda pose: replace(
+            pose,
+            x=scaled(pose.x, old_width, scene.width),
+            y=scaled(pose.y, old_height, scene.height),
+        ),
+    )
+
+
+def _with_poses(scene: Scene, changed: Callable[[Pose], Pose]) -> Scene:
+    """A Scene with another Pose for every node that has one. What is on an Optical Axis follows
+    the axis."""
+
     def moved(nodes: Iterable[ListedNode]) -> tuple[ListedNode, ...]:
-        return tuple(
-            replace(
-                node,
-                pose=replace(
-                    node.pose,
-                    x=scaled(node.pose.x, old_width, scene.width),
-                    y=scaled(node.pose.y, old_height, scene.height),
-                ),
-            )
-            for node in nodes
-        )
+        return tuple(replace(node, pose=changed(node.pose)) for node in nodes)
 
     return replace(
         scene,
@@ -414,7 +440,7 @@ def _shift_along_axis(project: Project, path: NodePath, steps_x: int, steps_y: i
         if abs(component) >= math.sqrt(0.5) - 1e-9:
             steps += count if component > 0 else -count
     step = tidy_step(project.scene.design_wavelength)  # [m]
-    gap = _exact_sum(axis.entries[index].gap, *[math.copysign(step, steps)] * abs(steps))  # [m]
+    gap = exact_sum(axis.entries[index].gap, *[math.copysign(step, steps)] * abs(steps))  # [m]
     moved = moved_along(axis, index, gap)
     if moved == axis:
         return Edit(project=project, selection=path, label=label)
@@ -563,7 +589,7 @@ class AxisPlace:
         return self.axis.placed_elements()[self.index]
 
 
-def _exact_sum(*lengths: float) -> float:
+def exact_sum(*lengths: float) -> float:
     """A sum of lengths [m], rounded once: 5.1e-06 and not 5.1000000000000005e-06."""
     return float(sum(Decimal(repr(float(length))) for length in lengths))
 
@@ -579,7 +605,7 @@ def _without_entry(axis: OpticalAxis, index: int) -> OpticalAxis:
     entries = list(axis.entries)
     removed = entries.pop(index)
     if index < len(entries):
-        gap = _exact_sum(removed.gap, _thickness(removed.element), entries[index].gap)  # [m]
+        gap = exact_sum(removed.gap, _thickness(removed.element), entries[index].gap)  # [m]
         entries[index] = replace(entries[index], gap=gap)
     return replace(axis, entries=tuple(entries))
 
@@ -594,9 +620,9 @@ def _with_entry(
     gap = gap if gap > 0.0 else 0.0
     if index < len(entries):
         following = entries[index]
-        room = max(_exact_sum(following.gap, -_thickness(element)), 0.0)  # [m]
+        room = max(exact_sum(following.gap, -_thickness(element)), 0.0)  # [m]
         gap = min(gap, room)
-        entries[index] = replace(following, gap=_exact_sum(room, -gap))
+        entries[index] = replace(following, gap=exact_sum(room, -gap))
     entries.insert(index, AxisEntry(gap=gap, element=element))
     return replace(axis, entries=tuple(entries))
 
@@ -621,10 +647,10 @@ def moved_along(
     gap = gap if gap > 0.0 else 0.0
     if index + 1 < len(entries) and not with_those_behind:
         following = entries[index + 1]
-        room = _exact_sum(present, following.gap)  # [m] both Gaps together
+        room = exact_sum(present, following.gap)  # [m] both Gaps together
         gap = min(gap, room)
         if gap != present:
-            entries[index + 1] = replace(following, gap=_exact_sum(room, -gap))
+            entries[index + 1] = replace(following, gap=exact_sum(room, -gap))
     entries[index] = replace(entries[index], gap=gap)
     return replace(axis, entries=tuple(entries))
 
@@ -761,4 +787,116 @@ def remove_axis(project: Project, path: NodePath) -> Edit:
         project=_with_listed_nodes(project, path.group, nodes),
         selection=None,
         label=f"Remove {display_name(axis)}, keep elements",
+    )
+
+
+# ============================================
+# THE SIZE OF THE SCENE
+# ============================================
+
+
+@dataclass(frozen=True)
+class MovedEdges:
+    """The Edge of the Scene that is moved to change its size, or two that meet in a corner. The
+    others stay where they are on the screen."""
+
+    x: int = 0  # [-] -1: the left Edge, 1: the right one, 0: neither
+    y: int = 0  # [-] -1: the bottom Edge, 1: the top one, 0: neither
+
+
+RIGHT_AND_TOP = MovedEdges(1, 1)  # what a typed width and height move
+
+
+def shifted_pose(pose: Pose, shift_x: float, shift_y: float) -> Pose:
+    """A Pose moved by lengths [m]. There and back gives the same bits."""
+    return replace(pose, x=exact_sum(pose.x, shift_x), y=exact_sum(pose.y, shift_y))
+
+
+def _beside_the_cells(cells: float) -> float:
+    """How far a number of cells is from a whole one [-], in hundredths, so that float noise doesn't
+    decide."""
+    return round(abs(cells - round(cells)), 2)
+
+
+def dragged_size(
+    scene: Scene,
+    edges: MovedEdges,
+    way_x: float,
+    way_y: float,
+    scale_positions: bool = False,
+    exact: bool = False,
+) -> tuple[float, float, bool]:
+    """The width and height [m] that a Scene gets when Edges of it are dragged, and whether a limit
+    has stopped them: like a typed size, it is at least one cell.
+
+    Args:
+        scene: as it was when the drag began.
+        edges: those that are dragged.
+        way_x, way_y: how far [m], positive to the right and upwards.
+        scale_positions: as in ``resize_scene``. It decides what is rounded (module docstring).
+        exact: don't round.
+    """
+    step, cell_size = tidy_step(scene.design_wavelength), scene.cell_size  # [m]
+
+    def dragged(length: float, edge: int, way: float) -> tuple[float, bool]:
+        if edge == 0:
+            return length, False
+        growth = edge * way  # [m]
+        if exact:
+            size, limited = exact_sum(length, growth), length + growth < cell_size
+        elif edge < 0 and not scale_positions:
+            fewest = math.ceil((cell_size - length) / step)  # [tidy steps] that leave one cell
+            steps = round(growth / step)  # [-]
+            limited, steps = steps < fewest, max(steps, fewest)
+            steps = min(
+                range(max(steps - WHOLE_CELLS_REACH, fewest), steps + WHOLE_CELLS_REACH + 1),
+                key=lambda count: (_beside_the_cells(count * step / cell_size), abs(count - steps)),
+            )
+            size = exact_sum(length, round_to_step(steps * step, step))
+        else:
+            steps, fewest = round((length + growth) / step), math.ceil(cell_size / step)  # [-]
+            size, limited = round_to_step(max(steps, fewest) * step, step), steps < fewest
+        size = max(size, cell_size)
+        return length if abs(size - length) < _FLOAT_NOISE else size, limited
+
+    width, narrowest = dragged(scene.width, edges.x, way_x)
+    height, lowest = dragged(scene.height, edges.y, way_y)
+    return width, height, narrowest or lowest
+
+
+def resize_scene(
+    project: Project,
+    width: float,
+    height: float,
+    edges: MovedEdges = RIGHT_AND_TOP,
+    scale_positions: bool = False,
+    selection: NodePath | None = SCENE_PATH,
+) -> Edit:
+    """Give the Scene another size. What is outside afterwards stays in the Project.
+
+    Args:
+        project: the Project to edit.
+        width, height: the new size [m]. Raises ProjectError if it is less than one cell.
+        edges: which Edges move on the screen. With the left or bottom one, all nodes keep their
+            place on the screen and get other coordinates.
+        scale_positions: every node keeps its fraction of the width and height instead
+            (``with_scaled_positions``). Then ``edges`` makes no difference to the Project.
+        selection: the node to select afterwards.
+    """
+    before = project.scene
+    scene = replace(before, width=width, height=height)
+    # without the float noise that a size may have, or it would get into every coordinate
+    shift = (
+        round(exact_sum(scene.width, -before.width), _NOISE_DECIMALS) if edges.x < 0 else 0.0,
+        round(exact_sum(scene.height, -before.height), _NOISE_DECIMALS) if edges.y < 0 else 0.0,
+    )  # [m]
+    if scale_positions:
+        scene = with_scaled_positions(scene, before.width, before.height)
+    elif shift != (0.0, 0.0):
+        scene = _with_poses(scene, lambda pose: shifted_pose(pose, *shift))
+    return Edit(
+        project=replace(project, scene=scene),
+        selection=selection,
+        label="Resize Scene",
+        coordinate_shift=shift,
     )

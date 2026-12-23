@@ -170,9 +170,13 @@ class Simulation:
         solver, store = self._solver, self._store
         held = 0 if store is None else store.nbytes  # [byte]
         if solver is not None:
-            held += solver_gpu_memory(
-                solver.shape, sum(source.cell_count for source in solver.sources)
-            )
+            try:
+                source_cells = sum(source.cell_count for source in solver.sources)  # [-]
+                held += solver_gpu_memory(solver.shape, source_cells)
+            except RuntimeError:
+                # Asked from another thread while the solver is replacing its grid by one of
+                # another size: it has freed the old one, and is closed for some ms.
+                pass
         return held
 
     @property

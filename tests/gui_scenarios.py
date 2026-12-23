@@ -19,6 +19,7 @@ Usage:
     python tests/gui_scenarios.py --scope [--pictures FOLDER]
     python tests/gui_scenarios.py --axis [--tilt DEGREES] [--pictures FOLDER]
     python tests/gui_scenarios.py --snapping [--tilt DEGREES] [--pictures FOLDER]
+    python tests/gui_scenarios.py --edges [--pictures FOLDER]
 
 Arguments:
     --project       Project file to open (str), default examples/plano_convex_lens.json
@@ -30,7 +31,8 @@ Arguments:
     --drag          drag the first Optical Element while playback is measured, with a mouse move
                     every so many milliseconds [ms] (int): 8 is a usual mouse, 1 a gaming mouse
     --reshape       with --drag: drag the handle for this size instead (str), such as radius_1 or
-                    clear_aperture, up to its limits and back
+                    clear_aperture, up to its limits and back. "corner" is the bottom left corner
+                    of the Scene
     --probes        add so many Probes (int), with the Scope open: upright ones, one along the beam
                     and one across the whole Scene. --drag then drags the first Probe
     --offscreen     use Qt's offscreen platform: no window appears
@@ -49,9 +51,10 @@ Arguments:
     --scope         try the Scope's window instead (see below)
     --axis          build and change an Optical Axis with the mouse instead (see below)
     --snapping      build a beam expander by dragging alone instead (see below)
+    --edges         resize the Scene with the mouse instead (see below)
     --tilt          with --axis or --snapping: the angle of the axis [°] (float), default 0
-    --pictures      with --scope, --axis or --snapping: save pictures of the windows there (str,
-                    path of a folder)
+    --pictures      with --scope, --axis, --snapping or --edges: save pictures of the windows there
+                    (str, path of a folder)
 
 Measures the acceptance criteria of WP1.10, which WP2.2 keeps:
     - the longest stall of the GUI event loop during the Precompute (a 5 ms timer's late ticks),
@@ -92,6 +95,9 @@ the real mouse.
 then attaching, moving with and without Shift, a limit, a thickness, detaching, and Undo of
 everything. With ``--pictures`` it saves the window before each release. It never moves the real
 mouse either, but the Builder needs a window that nothing covers.
+
+``--edges`` drags the Edges of the Scene for WP3.17: shorter, longer, with the picture zoomed in and
+waves from before in it, with *Scale positions*, to the limit, and above the GPU memory.
 
 ``--snapping`` does the same for WP3.13: a beam expander of two Lenses from the Builder, whose radii
 and distance are only dragged, a Point Source at the dot of a Lens, a node with the x of another
@@ -142,6 +148,7 @@ def main() -> None:
     parser.add_argument("--scope", action="store_true")
     parser.add_argument("--axis", action="store_true")
     parser.add_argument("--snapping", action="store_true")
+    parser.add_argument("--edges", action="store_true")
     parser.add_argument("--tilt", type=float, default=0.0)
     parser.add_argument("--pictures", type=Path, default=None)
     arguments = parser.parse_args()
@@ -164,6 +171,8 @@ def main() -> None:
             report = try_axis(Path(folder), arguments.tilt, arguments.pictures)
         elif arguments.snapping:
             report = try_snapping(Path(folder), arguments.tilt, arguments.pictures)
+        elif arguments.edges:
+            report = try_edges(Path(folder), arguments.pictures)
         elif arguments.new_machine:
             report = start_on_a_new_machine(Path(folder))
         else:
@@ -205,7 +214,9 @@ def start_drag(window, interval: int, size: str | None, path=None):
     settle()
     pose = node_at(window.document.project, path).pose
     start, radius = position(view, pose.x, pose.y), 120  # [px]
-    if size is not None:
+    if size == "corner":
+        start, radius = position(view, 0.0, 0.0), 60  # [px]
+    elif size is not None:
         viewport = view.plot_widget._viewport()[0]
         _, shapes = handles(
             window.document.project, path, viewport.rectangle(0.0), viewport.pixel_size
@@ -1567,6 +1578,128 @@ def try_axis(user_folder: Path, tilt: float, pictures: Path | None) -> dict:
 # ============================================
 # SNAPPING
 # ============================================
+
+
+def try_edges(user_folder: Path, pictures: Path | None) -> dict:
+    """The Scene resized with the mouse, as a user would. Returns the report: what was checked, and
+    whether it was so."""
+    from gui_mouse import move, position, press, release
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtTest import QTest
+
+    from wave_dojo.app import BuilderItem, PrecomputePhase, add_node, builder_node
+
+    project = EditingDesk.lens_project()
+    height = project.scene.height  # [m]
+    for item, x in ((BuilderItem.PROBE, 60e-6), (BuilderItem.CIRCLE, 85e-6)):
+        project = add_node(project, builder_node(item, project.scene, x, height / 2)).project
+    desk = EditingDesk(user_folder, copied_calibration(user_folder), project)
+    window, document = desk.window, desk.window.document
+    view = window.views.field_view
+    checks: dict[str, bool] = {}
+    texts: dict[str, str] = {}  # what the status bar said before each release
+    report: dict = {"status": "failed", "checks": checks, "texts": texts}
+
+    def picture(name: str) -> None:
+        desk.wait(0.15)
+        if pictures is not None:
+            pictures.mkdir(parents=True, exist_ok=True)
+            window.grab().save(str(pictures / f"{name}.png"))
+
+    def point(x: float, y: float) -> QPointF:
+        """A point [µm] of the Scene in the view [px]."""
+        return position(view, x * 1e-6, y * 1e-6)
+
+    def size() -> tuple[float, float]:
+        """The size of the Scene [µm]."""
+        return document.project.scene.width * 1e6, document.project.scene.height * 1e6
+
+    def dragged(name: str, start: QPointF, end: QPointF, let_go: bool = True) -> None:
+        """Drag, with pictures before and right after the release."""
+        press(view, start)
+        move(view, start + (end - start) / 2)
+        move(view, end)
+        picture(f"{name}_before")
+        texts[name] = window.statusBar().currentMessage()
+        if not let_go:
+            QTest.keyClick(view.plot_widget, Qt.Key.Key_Escape)
+        release(view, end)
+        picture(f"{name}_after")
+
+    def ready() -> bool:
+        desk.wait_until(desk.shows_the_present_scene)
+        return True
+
+    def scale_positions(on: bool) -> None:
+        editor = window.properties.editor
+        editor.preferences = replace(editor.preferences, scale_positions=on)
+
+    def places() -> np.ndarray:
+        """Where the nodes are on the screen [px]."""
+        scene = document.project.scene
+        nodes = (*scene.sources, *scene.optical_elements, *scene.probes)
+        points = [position(view, node.pose.x, node.pose.y) for node in nodes]
+        return np.array([(point.x(), point.y()) for point in points])
+
+    try:
+        window.start()
+        window.activateWindow()
+        ready()
+        started = len(desk.started)
+        dragged("01_escaped", point(99, 10), point(80, 10), let_go=False)
+        checks["Esc leaves everything"] = np.allclose(size(), (99, 33))
+        checks["nothing was Precomputed"] = len(desk.started) == started
+        dragged("02_right", point(99, 10), point(125, 10))
+        checks["the right Edge"] = np.allclose(size(), (125, 33), atol=0.06)
+        checks["the new waves came"] = ready()
+        picture("03_waves")
+        window.set_automatic_precompute(False)
+        window.player.pause()
+        window.views.show_area((14.0, 6.0), 0.05)  # [µm], [µm per px]
+        desk.wait(0.2)
+        before, places_before = document.project, places()
+        dragged("04_corner_zoomed", point(0, 0), point(-9, -4))
+        checks["the bottom left corner"] = np.allclose(size(), (125 + 8.8, 33 + 4.4), atol=0.06)
+        checks["the nodes stay on the screen"] = np.allclose(places(), places_before, atol=1e-6)
+        checks["it waits for the button"] = window.precomputes.phase is PrecomputePhase.MANUAL
+        window.undo()
+        picture("05_undone")
+        checks["undone, all is as before"] = document.project == before
+        window.redo()
+        window.set_automatic_precompute(True)
+        window.player.play()
+        checks["waves of the shifted Scene"] = ready()
+        window.views.fit_scene()
+        picture("06_fitted")
+        scale_positions(True)
+        width, height = size()
+        dragged("07_scaled", point(0, 0), point(width / 4, height / 4))
+        scale_positions(False)
+        checks["the waves of the scaled Scene"] = ready()
+        picture("08_scaled_waves")
+        width, height = size()
+        dragged("09_limit", point(width, height / 4), point(-20, height / 4))
+        checks["it stops at a cell"] = texts["09_limit"].split(":")[0].endswith("(limit)")
+        window.undo()
+        window.views.show_area((width, height / 2), 2.0)
+        dragged("10_long", point(width, 15), point(1500, 15))
+        checks["the long one was estimated"] = "Precompute about" in texts["10_long"]
+        window.undo()
+        window.views.show_area((width, height / 2), 100.0)
+        right = point(width, height / 2)
+        dragged("11_too_large", right, right + QPointF(700, 0))
+        checks["the drag said so"] = "too large to Precompute" in texts["11_too_large"]
+        checks["a huge one is refused"] = window.precomputes.phase is PrecomputePhase.REFUSED
+        window.undo()
+        window.views.fit_scene()
+        checks["and back again"] = ready()
+        picture("12_back")
+        report["status"] = "ok" if all(checks.values()) else "some checks failed"
+        for name, passed in checks.items():
+            checks[name] = bool(passed)
+    finally:
+        desk.close()
+    return report
 
 
 def try_snapping(user_folder: Path, tilt: float, pictures: Path | None) -> dict:

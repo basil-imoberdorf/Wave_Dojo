@@ -96,6 +96,9 @@ class WaveOrigin:
 
     project: Project  # its Display settings are those of that moment
     inputs: SimulationInputs
+    # [m] ``Document.coordinate_shift`` at that moment. Where it is another one now, the waves lie
+    # elsewhere in the coordinates of the present Scene
+    coordinate_shift: tuple[float, float] = (0.0, 0.0)
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
@@ -138,6 +141,24 @@ class PrecomputePhase(Enum):
     FAILED = auto()
 
 
+@dataclass(frozen=True, kw_only=True)
+class PrecomputeForecast:
+    """What an Edit that led to a Project would lead to."""
+
+    phase: PrecomputePhase  # NO_SOURCE, MEASURING, RUNNING, MANUAL, TOO_LONG or REFUSED
+    estimate: PrecomputeEstimate | None = None  # None: REFUSED
+    gpu_memory_shortage: NotEnoughGpuMemoryError | None = None  # if REFUSED
+
+
+def _automatic_phase(project: Project, precompute_time: float) -> PrecomputePhase:
+    """Whether a Precompute that takes this long [s] starts by itself, or why it doesn't."""
+    if not project.simulation.auto_precompute:
+        return PrecomputePhase.MANUAL
+    if precompute_time > AUTOMATIC_TIME_LIMIT:
+        return PrecomputePhase.TOO_LONG
+    return PrecomputePhase.RUNNING
+
+
 @dataclass(eq=False)
 class _Job:
     """A Precompute the worker was asked for and hasn't reported on yet."""
@@ -173,6 +194,7 @@ class PrecomputeController:
         self._clock = clock
         self._project: Project | None = None
         self._inputs: SimulationInputs | None = None
+        self._coordinate_shift = (0.0, 0.0)  # [m] that of the document
         self._run: PrecomputeRun | None = None
         self._job: _Job | None = None  # not reported yet, whether it is still wanted or not
         self._measuring = False
@@ -281,23 +303,45 @@ class PrecomputeController:
             self._estimate = (subject, estimate)
         return self._estimate[1]
 
+    def forecast(self, project: Project) -> PrecomputeForecast:
+        """What would happen if an Edit led to this Project, to show it during a drag. Nothing
+        changes. About 0.5 ms for usual Scenes, and quicker for one that is REFUSED. Raises
+        MemoryError or ArithmeticError for one that is absurdly large."""
+        needed = gpu_memory_estimate(project.scene)  # [byte]
+        available = self._worker.available_gpu_memory()  # [byte]
+        if needed > available:  # first, as the time of a huge grid would take long to estimate
+            shortage = NotEnoughGpuMemoryError(needed, available)
+            return PrecomputeForecast(phase=PrecomputePhase.REFUSED, gpu_memory_shortage=shortage)
+        estimate = estimate_precompute(project, self._worker.calibration, available)
+        if not project.scene.enabled_sources:
+            phase = PrecomputePhase.NO_SOURCE
+        elif estimate.precompute_time is None:
+            phase = PrecomputePhase.MEASURING
+        else:
+            phase = _automatic_phase(project, estimate.precompute_time)
+        return PrecomputeForecast(phase=phase, estimate=estimate)
+
     # ============================================
     # The document
     # ============================================
 
-    def open(self, project: Project) -> None:
-        """Another Project was opened (New, Open, or the start): begin from scratch, at once."""
+    def open(self, project: Project, coordinate_shift: tuple[float, float] = (0.0, 0.0)) -> None:
+        """Another Project was opened (New, Open, or the start): begin from scratch, at once. The
+        shift [m] is that of the document (``Document.coordinate_shift``)."""
         if self._job is not None:
             self._job.of_another_document = True
         self._run = None
+        self._coordinate_shift = coordinate_shift
         self._take_over(project)
         if self._worker.calibration is None:
             self._measure()  # also for an empty Scene, so that it is done before it is needed
         self._reconsider(delay=0.0)
         self._on_change()
 
-    def update(self, project: Project) -> None:
-        """The open Project was edited, or an edit was undone or redone."""
+    def update(self, project: Project, coordinate_shift: tuple[float, float] = (0.0, 0.0)) -> None:
+        """The open Project was edited, or an edit was undone or redone. The arguments are those
+        of ``open``."""
+        self._coordinate_shift = coordinate_shift
         if self.phase is PrecomputePhase.IDLE:
             return
         previous, self._project = self._project, project
@@ -439,14 +483,16 @@ class PrecomputeController:
         precompute_time = self.estimate().precompute_time  # [s]
         if self._requested:
             return PrecomputePhase.RUNNING
-        if not self._project.simulation.auto_precompute:
-            return PrecomputePhase.MANUAL
-        if precompute_time > AUTOMATIC_TIME_LIMIT:
-            return PrecomputePhase.TOO_LONG
-        return PrecomputePhase.RUNNING
+        return _automatic_phase(self._project, precompute_time)
 
     def _start(self) -> None:
-        job = _Job(WaveOrigin(project=self._project, inputs=self._inputs))
+        job = _Job(
+            WaveOrigin(
+                project=self._project,
+                inputs=self._inputs,
+                coordinate_shift=self._coordinate_shift,
+            )
+        )
         call_soon = self._event_loop.call_soon
         previews = None
         if self._preview_screen is not None:
@@ -520,7 +566,12 @@ class PrecomputeController:
         )
         if usable and not job.of_another_document:
             origin = job.origin
-            self._run = PrecomputeRun(project=origin.project, inputs=origin.inputs, result=result)
+            self._run = PrecomputeRun(
+                project=origin.project,
+                inputs=origin.inputs,
+                coordinate_shift=origin.coordinate_shift,
+                result=result,
+            )
         if self.current_run is not None:
             self._stop_waiting()
             self.phase = PrecomputePhase.READY

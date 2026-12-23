@@ -35,8 +35,16 @@ from wave_dojo.app import (
     shift_node,
     simulation_inputs,
     switch_node,
+    tidy_step,
 )
-from wave_dojo.app.edits import moved_along, place_on_axis
+from wave_dojo.app.edits import (
+    MovedEdges,
+    dragged_size,
+    moved_along,
+    place_node,
+    place_on_axis,
+    resize_scene,
+)
 from wave_dojo.model import (
     AxisEntry,
     BasicShape,
@@ -866,3 +874,195 @@ def test_attaching_and_detaching_without_moving_gives_the_same_grid(name, angle,
     for grid in grids[1:]:
         assert np.array_equal(grid.reflective_mask, grids[0].reflective_mask)
         assert np.array_equal(grid.coefficient, grids[0].coefficient)
+
+
+# ============================================
+# The size of the Scene
+# ============================================
+
+LEFT, RIGHT, BOTTOM, TOP = (MovedEdges(*way) for way in ((-1, 0), (1, 0), (0, -1), (0, 1)))
+CORNERS = tuple(MovedEdges(x, y) for x in (-1, 1) for y in (-1, 1))
+
+
+def all_poses(project: Project) -> list[Pose]:
+    """The Poses of all Sources, Probes and Optical Elements, attached ones included."""
+    scene = project.scene
+    nodes = [*scene.sources, *scene.probes, *scene.optical_elements]
+    return [node.pose for node in (*nodes, *scene.placed_optical_elements())]
+
+
+@pytest.mark.parametrize("edges", [LEFT, RIGHT, BOTTOM, TOP, *CORNERS])
+@pytest.mark.parametrize("way", [7.34e-6, -7.34e-6])
+def test_dragged_edges_move_and_everything_else_stays_on_the_screen(project, edges, way):
+    width, height, limited = dragged_size(project.scene, edges, edges.x * way, edges.y * way)
+    assert not limited
+    # 99 × 33 µm. The right and top Edge stop at every 0.1 µm, the others at every 1.1 µm
+    grown_x, grown_y = (
+        math.copysign(7.7e-6 if edge < 0 else 7.3e-6, way) for edge in (edges.x, edges.y)
+    )
+    assert width == pytest.approx(99e-6 + abs(edges.x) * grown_x, abs=1e-18)
+    assert height == pytest.approx(33e-6 + abs(edges.y) * grown_y, abs=1e-18)
+    edit = resize_scene(project, width, height, edges, selection=AXIS)
+    assert (edit.project.scene.width, edit.project.scene.height) == (width, height)
+    assert edit.selection == AXIS
+    shift = (grown_x * (edges.x < 0), grown_y * (edges.y < 0))
+    assert edit.coordinate_shift == pytest.approx(shift, abs=1e-18)
+    for before, after in zip(all_poses(project), all_poses(edit.project), strict=True):
+        moved = (after.x - before.x, after.y - before.y, after.angle - before.angle)
+        assert moved == pytest.approx((*shift, 0.0), abs=1e-18)
+    # nothing but the size and the places is different, and the way back gives the same bits
+    back = resize_scene(edit.project, project.scene.width, project.scene.height, edges)
+    assert back.project == project
+
+
+def test_the_left_edge_keeps_coordinates_as_round_as_they_were(project):
+    """Also if the width is not round."""
+    project = replace(project, scene=replace(project.scene, width=99.034e-6))
+    width, height, _ = dragged_size(project.scene, LEFT, -5.02e-6, 1e-6)
+    assert (width, height) == (104.534e-6, 33e-6)
+    moved = resize_scene(project, width, height, LEFT).project
+    assert moved.scene.probes[0].pose.x == 65.5e-6
+    assert dragged_size(project.scene, RIGHT, 5.02e-6, 1e-6)[:2] == (104.1e-6, 33e-6)
+    assert dragged_size(project.scene, LEFT, 0.0, 0.0)[:2] == (99.034e-6, 33e-6)
+
+
+@pytest.mark.parametrize("wavelength", [550e-9, 532e-9, 633e-9, 400e-9, 1.55e-6])  # [m]
+@pytest.mark.parametrize("cells", [6, 10, 12.5, 20])  # [-] per wavelength
+def test_the_left_edge_leaves_the_nodes_on_their_cells(project, wavelength, cells):
+    """As well as a multiple of the tidy step can within reach, which is exact for 10 cells per
+    wavelength at 550 nm. And it only ever goes forwards."""
+    scene = replace(project.scene, design_wavelength=wavelength, cell_size=wavelength / cells)
+    step = tidy_step(wavelength)  # [m]
+
+    def beside_the_cells(shift: float) -> float:
+        return abs(shift / scene.cell_size - round(shift / scene.cell_size))  # [-] of a cell
+
+    widths, off = [], []
+    for way in np.arange(0.0, 60.0, 0.25) * step:  # [m]
+        width, _, _ = dragged_size(scene, LEFT, -way, 0.0)
+        shift = width - scene.width  # [m]
+        assert abs(shift - way) <= 5.5 * step + 1e-15
+        assert shift / step == pytest.approx(round(shift / step), abs=1e-6)
+        assert beside_the_cells(shift) <= beside_the_cells(round(way / step) * step) + 0.01
+        widths.append(width)
+        off.append(beside_the_cells(shift))
+    assert widths == sorted(widths) and len(set(widths)) >= 5
+    assert np.mean(off) < 0.2  # 0.25 without looking at the cells
+    if (wavelength, cells) == (550e-9, 10):
+        assert max(off) < 1e-6
+
+
+def test_a_dragged_scene_is_the_one_that_was_typed_with_the_same_places(project):
+    """Bit for bit, so its waves are the same, too."""
+    edges = MovedEdges(-1, -1)
+    width, height, _ = dragged_size(project.scene, edges, -11.2e-6, -5.4e-6)
+    dragged = resize_scene(project, width, height, edges).project
+    typed = resize_scene(project, 110e-6, 38.5e-6).project
+    scene = project.scene
+    for group, nodes in (
+        (NodeGroup.SOURCES, scene.sources),
+        (NodeGroup.OPTICAL_ELEMENTS, scene.optical_elements),
+        (NodeGroup.PROBES, scene.probes),
+    ):
+        for index, node in enumerate(nodes):
+            x, y = (
+                float(f"{old + by:.10g}")
+                for old, by in ((node.pose.x, 11e-6), (node.pose.y, 5.5e-6))
+            )
+            pose = replace(node.pose, x=x, y=y)
+            typed = place_node(typed, NodePath(group, index), pose).project
+    assert replace(dragged.scene, width=110e-6) == typed.scene
+    assert dragged.scene.width == pytest.approx(110e-6, abs=1e-18)  # it began as 99.00000000000001
+
+
+def test_the_grid_is_the_same_after_the_left_edge_was_dragged(project):
+    """All that was there before has the same cells, apart from rounding."""
+    width, height, _ = dragged_size(project.scene, MovedEdges(-1, -1), -7e-6, -3e-6)
+    moved = resize_scene(project, width, height, MovedEdges(-1, -1)).project
+    before, after = rasterize(project.scene), rasterize(moved.scene)
+    x, y = (round(size / 55e-9) for size in (width - 99e-6, height - 33e-6))  # [cells]
+    assert (x, y) == (120, 60)
+    for name in ("coefficient", "reflective_mask", "damping"):
+        old, new = (
+            getattr(grid, name)[grid.layout.visible_slices].astype(float)
+            for grid in (before, after)
+        )
+        np.testing.assert_allclose(new[x:, y:], old, atol=1e-6)
+
+
+def test_an_edge_that_comes_back_changes_nothing(project):
+    """Also if the width isn't quite round, as in a new Project: 9.900000000000001e-05 m."""
+    assert project.scene.width != 99e-6
+    for edges in (LEFT, RIGHT, *CORNERS):
+        width, height, _ = dragged_size(project.scene, edges, 1e-8, -1e-8)
+        assert resize_scene(project, width, height, edges).project == project
+
+
+def test_without_rounding_the_edge_follows_exactly(project):
+    for edges, way in ((RIGHT, 1.23456e-6), (LEFT, -1.23456e-6)):
+        width, _, _ = dragged_size(project.scene, edges, way, 0.0, exact=True)
+        assert width == pytest.approx(100.23456e-6, abs=1e-18)
+
+
+@pytest.mark.parametrize("edges", [LEFT, RIGHT, BOTTOM, TOP, *CORNERS])
+@pytest.mark.parametrize("cell_size", [55e-9, 1e-7, 1.3e-7])  # [m]
+@pytest.mark.parametrize("exact", [False, True])
+def test_a_scene_stays_at_least_one_cell_large(project, edges, cell_size, exact):
+    project = replace(project, scene=replace(project.scene, width=99.034e-6, cell_size=cell_size))
+    for scale_positions in (False, True):
+        width, height, limited = dragged_size(
+            project.scene, edges, -edges.x, -edges.y, scale_positions, exact
+        )  # 1 m
+        assert limited
+        for size, edge, before in ((width, edges.x, 99.034e-6), (height, edges.y, 33e-6)):
+            # as near to one cell as whole tidy steps lead, and whole cells if nodes move
+            steps = 11 if edge < 0 and not scale_positions else 1
+            assert cell_size <= size <= cell_size + steps * 1e-7 if edge else size == before
+        resize_scene(project, width, height, edges, scale_positions)  # possible
+    with pytest.raises(ProjectError):
+        resize_scene(project, 0.9 * cell_size, 33e-6, edges)
+
+
+@pytest.mark.parametrize("edges", [LEFT, RIGHT, BOTTOM, TOP, *CORNERS])
+def test_with_scaled_positions_every_edge_does_what_a_typed_size_does(project, edges):
+    """All nodes keep their fraction of the size, so it makes no difference which Edge it was."""
+    width, height, _ = dragged_size(project.scene, edges, edges.x * 99e-6, edges.y * 33e-6, True)
+    edit = resize_scene(project, width, height, edges, scale_positions=True)
+    assert edit.project == resize_scene(project, width, height, scale_positions=True).project
+    for before, after in zip(project.scene.sources, edit.project.scene.sources, strict=True):
+        assert after.pose.x / width == pytest.approx(before.pose.x / 99e-6, rel=1e-12)
+        assert after.pose.y / height == pytest.approx(before.pose.y / 33e-6, rel=1e-12)
+    # what stays on the screen is the opposite Edge
+    grown = (width - 99e-6, height - 33e-6)
+    shift = (grown[0] * (edges.x < 0), grown[1] * (edges.y < 0))
+    assert edit.coordinate_shift == pytest.approx(shift, abs=1e-18)
+
+
+def test_what_ends_up_outside_stays_in_the_project(project):
+    for edges, way in ((RIGHT, -80e-6), (LEFT, 80e-6)):
+        width, height, _ = dragged_size(project.scene, edges, way, 0.0)
+        moved = resize_scene(project, width, height, edges).project
+        assert width == pytest.approx(19e-6, abs=0.5e-6) and len(all_poses(moved)) == len(
+            all_poses(project)
+        )
+        assert any(not 0 <= pose.x <= width for pose in all_poses(moved))
+        rasterize(moved.scene)
+
+
+def test_a_document_adds_up_the_shifts_and_undo_takes_them_back(project):
+    document = Document(project)
+    assert document.coordinate_shift == (0.0, 0.0)
+    document.apply(resize_scene(project, 104e-6, 33e-6, LEFT))
+    document.apply(resize_scene(document.project, 105e-6, 30e-6, MovedEdges(1, -1)))
+    assert document.coordinate_shift == pytest.approx((5e-6, -3e-6), abs=1e-18)
+    document.apply(delete_node(document.project, element(0)))
+    assert document.coordinate_shift == pytest.approx((5e-6, -3e-6), abs=1e-18)
+    document.undo()
+    document.undo()
+    assert document.coordinate_shift == pytest.approx((5e-6, 0.0), abs=1e-18)
+    document.undo()
+    assert document.coordinate_shift == (0.0, 0.0) and document.project == project
+    document.redo()
+    assert document.coordinate_shift == pytest.approx((5e-6, 0.0), abs=1e-18)
+    document.open(project)
+    assert document.coordinate_shift == (0.0, 0.0)

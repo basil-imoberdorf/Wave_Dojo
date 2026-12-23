@@ -10,6 +10,7 @@
 | Rotate | drag the bent arrow beside the selected item. It stops by itself at 0°, 90°, 180° and −90° |
 | Change a size | drag one of the small white squares on the selected item |
 | Bend a Lens or mirror surface | drag the small white circle on it to the left or right. In between it becomes flat |
+| Resize the Scene | drag one of its Edges or corners. Everything in it stays where it is, unless *Scale positions* is on (select *Scene* in the Project tree) |
 | Move straight, or rotate in steps of 15° | hold Shift while dragging |
 | Drag without rounding and snapping | hold Alt while dragging |
 | Cancel a drag, or deselect | Esc |
@@ -20,7 +21,7 @@
 | Turn a Lens or mirror front to back | *Edit → Reverse* |
 | Undo, redo | Ctrl+Z, Ctrl+Y |
 | Zoom | mouse wheel |
-| Pan | drag anywhere except on the selected item, or drag with the middle button |
+| Pan | drag anywhere except on the selected item and the Edges of the Scene, or drag with the middle button |
 | See the whole Scene | Home |
 | Play, pause | Space |
 | Jump to a moment | click on the time slider or drag it |

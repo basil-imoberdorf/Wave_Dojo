@@ -58,13 +58,12 @@ from wave_dojo.app import (
     curve_numbers,
     followed,
     probe_line,
-    probe_lines,
     tree_names,
 )
 from wave_dojo.gui.overlays import probe_colour
 from wave_dojo.gui.scope_plot import Curve, CurvePlot, ProbeRow, ProbeTable
 from wave_dojo.gui.views import LinkedViews
-from wave_dojo.model import Project, Scene
+from wave_dojo.model import Project
 from wave_dojo.solver import Quantity
 
 DEFAULT_SIZE = QSize(540, 430)  # [px]
@@ -194,7 +193,7 @@ class Scope(QWidget):
         self._samples: dict[Quantity, tuple[ProbeSamples, ...]] = {}  # as they are on screen
         self._units: dict[Quantity, float] = {}  # [u] A_max or [u²] A_max² of these
         self._computed_from: SimulationInputs | None = None
-        self._computed_scene: Scene | None = None
+        self._origin: WaveOrigin | None = None  # of the waves shown
         self._scales = {quantity: CurveScale() for quantity in Quantity}
 
         self.setWindowTitle("Scope")
@@ -249,8 +248,8 @@ class Scope(QWidget):
             for path, name in tree_names(project).items()
             if path.group is NodeGroup.PROBES
         }
+        lines = self._views.probe_lines(self._origin)
         for quantity, samples in self._samples.items():
-            lines = probe_lines(self._views.probes_shown(), self._computed_scene or project.scene)
             self._samples[quantity] = followed(samples, lines)
         self._refresh()
         if count == 0:
@@ -392,7 +391,7 @@ class Scope(QWidget):
                 for scale in self._scales.values():
                     scale.reset()
             self._computed_from = inputs
-        self._computed_scene = None if origin is None else origin.project.scene
+        self._origin = origin
         for view in frame.request.views:
             self._samples[view.quantity] = frame.samples
             self._units[view.quantity] = view.scale_unit
@@ -402,7 +401,7 @@ class Scope(QWidget):
         """The views have no waves any more."""
         self._samples.clear()
         self._units.clear()
-        self._computed_from = self._computed_scene = None
+        self._computed_from = self._origin = None
         for scale in self._scales.values():
             scale.reset()
         self._refresh()

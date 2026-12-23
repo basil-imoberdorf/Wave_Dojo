@@ -13,7 +13,9 @@ from PySide6.QtWidgets import QHBoxLayout, QProgressBar, QPushButton, QWidget
 
 from wave_dojo.app import (
     AUTOMATIC_TIME_LIMIT,
+    SEEK_TIME_LIMIT,
     PrecomputeController,
+    PrecomputeForecast,
     PrecomputePhase,
     PrecomputeRun,
     steps_per_period,
@@ -23,6 +25,7 @@ from wave_dojo.app.number_text import (
     GIBIBYTE,
     MEBIBYTE,
     format_duration,
+    format_memory,
     short_text,
 )
 from wave_dojo.gui.view_header import ToggleButton
@@ -112,6 +115,28 @@ def status_texts(controller: PrecomputeController) -> list[str]:
             f"{estimate.total_steps:,} steps, {duration}"
         )
     return [text, *estimate.warnings]
+
+
+def forecast_text(forecast: PrecomputeForecast) -> str:
+    """What a Scene would cost, in a few words, while the user is changing its size."""
+    phase, estimate = forecast.phase, forecast.estimate
+    if phase is PrecomputePhase.REFUSED:
+        shortage = forecast.gpu_memory_shortage
+        return (
+            f"too large to Precompute: it needs {_format_memory(shortage.needed, up=True)} of GPU "
+            f"memory, and can have {_format_memory(shortage.available, up=False)}"
+        )
+    layout = estimate.layout
+    parts = [f"{layout.visible_cells_x:,} × {layout.visible_cells_y:,} cells"]
+    if phase not in (PrecomputePhase.NO_SOURCE, PrecomputePhase.MEASURING):
+        parts.append(f"Precompute about {format_duration(estimate.precompute_time)}")
+    parts.append(f"{format_memory(estimate.total_gpu_memory)} of GPU memory")
+    if phase is PrecomputePhase.TOO_LONG:
+        parts.append(f"above {AUTOMATIC_TIME_LIMIT:.0f} s it waits for the Precompute button")
+    seek_time = estimate.longest_seek_time  # [s]
+    if phase is not PrecomputePhase.NO_SOURCE and seek_time and seek_time > SEEK_TIME_LIMIT:
+        parts.append(f"seeking may take {format_duration(seek_time)}")
+    return ", ".join(parts)
 
 
 class PrecomputeBar(QWidget):
