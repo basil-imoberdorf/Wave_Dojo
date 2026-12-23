@@ -123,6 +123,9 @@ def test_the_memory_is_what_nvml_showed():
     assert solver_gpu_memory((1104, 1104), source_cell_count=3000) == 36 * MIB
     assert solver_gpu_memory((2208, 2208), source_cell_count=6000) == 112 * MIB
     assert checkpoint_memory(1104**2) == 14 * MIB and checkpoint_memory(2208**2) == 56 * MIB
+    # with three runs, everything small is still in one block (WP4.4b)
+    assert solver_gpu_memory((1104, 1104), 3 * 3000, run_count=3) == (3 * 34 + 2) * MIB
+    assert solver_gpu_memory((2208, 2208), 3 * 6000, run_count=3) == (3 * 110 + 2) * MIB
 
 
 @pytest.mark.parametrize("one_sided", [False, True], ids=["two-sided", "one-sided"])
@@ -222,7 +225,11 @@ def test_the_estimates_add_up_the_runs_of_all_wavelengths():
     three = estimate_precompute(project(sources=[*lamps, lamps[1], off]), CALIBRATION)
     assert (one.run_count, three.run_count) == (1, 3)
     assert three.layout == one.layout and three.total_steps == one.total_steps
-    assert three.gpu_memory == 3 * one.gpu_memory
+    # but for what is small, which shares one block of 2 MiB
+    shape = one.layout.padded_shape
+    assert one.gpu_memory == solver_gpu_memory(shape, 2)
+    assert three.gpu_memory == solver_gpu_memory(shape, 4, run_count=3)
+    assert 0 <= 3 * one.gpu_memory - three.gpu_memory <= 2 * 2 * MIB
     plan, single = three.checkpoint_plan, one.checkpoint_plan
     assert plan.interval == single.interval and plan.checkpoint_count > 0  # saving is 3 × too
     assert three.checkpoint_memory == 3 * one.checkpoint_memory

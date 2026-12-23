@@ -175,15 +175,20 @@ class Simulation:
         reuses it."""
         waves, store = self._waves, self._store
         held = 0 if store is None else store.nbytes  # [byte]
+        source_cells: dict[tuple[int, int], list[int]] = {}  # [-] of each solver, by its shape
         for solver in () if waves is None else waves.solvers:
             try:
-                source_cells = sum(source.cell_count for source in solver.sources)  # [-]
-                held += solver_gpu_memory(solver.shape, source_cells)
+                source_cells.setdefault(solver.shape, []).append(
+                    sum(source.cell_count for source in solver.sources)
+                )
             except RuntimeError:
                 # Asked from another thread while this solver is replacing its grid by one of
                 # another size: it has freed the old one, and is closed for some ms.
                 pass
-        return held
+        return held + sum(
+            solver_gpu_memory(shape, sum(counts), len(counts))
+            for shape, counts in source_cells.items()
+        )
 
     @property
     def memory_limit(self) -> int:

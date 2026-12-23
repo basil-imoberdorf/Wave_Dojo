@@ -109,14 +109,15 @@ def test_the_worker_counts_what_its_solvers_and_checkpoints_hold(monkeypatch, ru
     assert worker.available_gpu_memory() == 2 * GB
     worker._simulation._waves = SimpleNamespace(solvers=run_count * (SolverStub(),))
     cells = 2208 * 2208  # [-]
-    solver_memory = solver_gpu_memory(SolverStub.shape, source_cell_count=0)  # [byte]
-    assert solver_memory == 112 * MIB  # five arrays of 18.6 and one of 9.3 MiB, and a block
-    assert worker.available_gpu_memory() == 2 * GB + run_count * solver_memory
+    solver_memory = solver_gpu_memory(SolverStub.shape, 0, run_count)  # [byte]
+    # five arrays of 18.6 and one of 9.3 MiB for each, and a block for everything small
+    assert solver_memory == (run_count * 110 + 2) * MIB
+    assert worker.available_gpu_memory() == 2 * GB + solver_memory
     plan = plan_checkpoints(60, cells, budget=GB, minimum_interval=30, run_count=run_count)
     worker._simulation._store = CheckpointStore(plan)
     for step_number in plan.checkpoint_steps:
         worker._simulation._store.add(StateStub(step_number, nbytes=run_count * 12 * cells))
-    held = run_count * (solver_memory + 2 * checkpoint_memory(cells))  # [byte]
+    held = solver_memory + 2 * run_count * checkpoint_memory(cells)  # [byte]
     assert worker.available_gpu_memory() == 2 * GB + held
 
 

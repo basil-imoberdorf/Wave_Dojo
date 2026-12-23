@@ -6,7 +6,7 @@ The runs are computed by as many solvers, which a `SolverGroup` steps, saves and
 
 **The waves are added on the GPU, before they are coloured.** The kernels that read a line or an image get the arrays of the other solvers as well. Only one image is copied to the host, and the auto scale knows the largest value of the sum.
 
-**The Intensity is the sum of the Intensities**, each averaged over its own wave. Different wavelengths then don't beat in it, as for the eye or a camera, whose exposure is far longer than a beat. In a common run, 630 and 467 nm beat with a period of 6 fs, and an average over 2 Periods still swings by ±30% where the sum of two averages swings by ±4% (WP4.4a).
+**The Intensity is the sum of the Intensities**, each averaged over its own wave. Different wavelengths then don't beat in it, as for the eye or a camera, whose exposure is far longer than a beat. In a common run, 630 and 467 nm beat with a period of 6 fs, and an average over 2 Periods still swings by ±30% where the sum of two averages swings by ±4% (WP4.4a). The average takes the same time in every run, 2 Periods of the Design Wavelength. With 2 oscillations of its own, each colour would ripple equally, but blue light would answer faster than red, and a white Pulse would get a blue head and a red tail that look like dispersion (WP4.4b, SPEC §3.6).
 
 ## Considered Options
 

@@ -29,6 +29,7 @@ the GPU.
 """
 
 import math
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 
@@ -135,24 +136,27 @@ def reflection_warning(scene: Scene) -> str | None:
     )
 
 
-def solver_gpu_memory(shape: tuple[int, int], source_cell_count: int) -> int:
-    """GPU memory [byte] that the solver of one run takes, without Checkpoints and the CUDA context.
+def solver_gpu_memory(shape: tuple[int, int], source_cell_count: int, run_count: int = 1) -> int:
+    """GPU memory [byte] that the solvers of all runs take together, without Checkpoints and the
+    CUDA context.
 
     Args:
         shape: the grid's cells along x and y [-], Sponge Layer included.
-        source_cell_count: cells into which the Sources inject [-], added up over the Sources.
+        source_cell_count: cells into which the Sources inject [-], added up over all Sources.
+        run_count: runs [-], each with a solver on this grid.
     """
     cell_count = shape[0] * shape[1]  # [-]
     # Beside the arrays of the grid: the damping profiles of the Sponge Layer, the table of
     # materials, and the lists of the Sources, where a cell appears in each tile that holds it (≤ 4)
     small = (
-        4 * (shape[0] + shape[1])
-        + 8 * MAXIMUM_MATERIAL_VALUES
-        + 4 * (tile_count(shape) + 1)
+        run_count
+        * (4 * (shape[0] + shape[1]) + 8 * MAXIMUM_MATERIAL_VALUES + 4 * (tile_count(shape) + 1))
         + (SOURCE_ENTRY.itemsize + 4 * TILE_SOURCE_CELL.itemsize) * source_cell_count
-    )  # [byte]
-    arrays = [bytes_per_cell * cell_count for bytes_per_cell in SOLVER_ARRAYS] + [small]
-    return whole_blocks(sum(allocated_memory(byte_count) for byte_count in arrays))
+    )  # [byte] of all solvers, because they share the blocks for it (measured, WP4.4b)
+    grid_arrays = sum(
+        allocated_memory(bytes_per_cell * cell_count) for bytes_per_cell in SOLVER_ARRAYS
+    )  # [byte] of one solver
+    return whole_blocks(run_count * grid_arrays + allocated_memory(small))
 
 
 def _source_cell_count(source: Source, layout: GridLayout) -> int:
@@ -170,11 +174,11 @@ def gpu_memory_estimate(scene: Scene) -> int:
     """GPU memory [byte] that the solvers of all runs take for a Scene, without Checkpoints and the
     CUDA context. It is what counts against the memory limit (SPEC §4.1)."""
     layout = grid_layout(scene)
-    return sum(
-        solver_gpu_memory(
-            layout.padded_shape, sum(_source_cell_count(source, layout) for source in sources)
-        )
-        for sources in sources_by_wavelength(scene).values()
+    source_cell_count = sum(
+        _source_cell_count(source, layout) for source in scene.enabled_sources
+    )  # [-]
+    return solver_gpu_memory(
+        layout.padded_shape, source_cell_count, len(sources_by_wavelength(scene))
     )
 
 
@@ -216,14 +220,22 @@ def active_tiles_per_launch(
 ) -> np.ndarray:
     """Tiles [-] that each launch works on in one run of step_count steps from rest, with these
     Sources: those that the active region around them touches (``solver/active_region.py``)."""
+    return _tiles_per_launch(_writing_cells(sources, layout), layout, step_count)
+
+
+def _writing_cells(sources: Iterable[Source], layout: GridLayout) -> tuple[SourceCells, ...]:
+    """Where and when these Sources write, without those outside the visible Scene."""
+    time_step = stable_time_step(layout.cell_size)  # [s]
+    cells = (_source_cells(source, layout, time_step) for source in sources)
+    return tuple(each for each in cells if each is not None)
+
+
+def _tiles_per_launch(
+    writing: tuple[SourceCells, ...], layout: GridLayout, step_count: int
+) -> np.ndarray:
+    """``active_tiles_per_launch`` for Sources that write there."""
     shape = layout.padded_shape
     closed_axes = (not layout.periodic_x, not layout.periodic_y)
-    time_step = stable_time_step(layout.cell_size)  # [s]
-    writing = [
-        cells
-        for source in sources
-        if (cells := _source_cells(source, layout, time_step)) is not None
-    ]
     counts = np.zeros(math.ceil(step_count / STEPS_PER_LAUNCH))
     if not writing:
         return counts
@@ -365,9 +377,12 @@ def estimate_precompute(
     precompute_time = None
     longest_seek_time = None
     if calibration is not None:
+        # Runs with Sources in the same places, as in a white beam, have the same active region. It
+        # is calculated once for them, because it takes most of the time of an estimate
+        alike = Counter(_writing_cells(sources, layout) for sources in runs)  # [-] runs of each
         launch_times = sum(
-            calibration.launch_times(active_tiles_per_launch(sources, layout, plan.total_steps))
-            for sources in runs
+            count * calibration.launch_times(_tiles_per_launch(writing, layout, plan.total_steps))
+            for writing, count in alike.items()
         )  # [s] of each launch, all runs together
         save_time = run_count * calibration.checkpoint_save_time(cell_count)  # [s]
         load_time = run_count * calibration.checkpoint_load_time(cell_count)  # [s]

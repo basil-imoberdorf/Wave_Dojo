@@ -184,7 +184,7 @@ Goal: **a white beam, made of red, green and blue, hits a grating and a prism si
 | WP4.2 The diffraction grating | done | A Basic Shape with any Material, rays of its orders, V7 |
 | WP4.3 Glass for several wavelengths | done | Abbe number, ends of the valid range, n corrected for the grid |
 | WP4.4a Several waves on one grid | done | Solvers that act as one, the sum of their waves on the GPU, ADR 0008, V8 |
-| WP4.4b One run per wavelength | not started | Precompute, Checkpoints, estimates, averaging, notes in the panel |
+| WP4.4b One run per wavelength | done | Every wavelength has its own n on screen. K wavelengths take K times the time and the memory, 62 Frames/s with three at 2048² |
 | WP4.5 The Spectrum | not started | The wavelengths of the Scene, their colours, the choice on the Source |
 | WP4.6 Colours of light | not started | The coloured picture in both views |
 | WP4.7 Marks and Scope per wavelength | not started | Coloured crosshairs, chromatic shift, curves per wavelength |
@@ -417,7 +417,7 @@ Goal: **a white beam, made of red, green and blue, hits a grating and a prism si
   - **Tests:** all 3,681 tests without `performance` passed in eight parallel groups (2:23 minutes), then all 62 with `performance` on an idle GPU (5:33 minutes), so every target of SPEC §8 that they test still holds.
 
 ### WP4.4b: One run per wavelength
-- [ ] **Status**: not started
+- [x] **Status**: done 2026-12-24
 - **Depends on:** WP4.4a
 - **Deliverables:**
   1. **The Precompute** computes the runs of WP4.4a together, a chunk of each in turn, so that a Preview shows all of them at the same moment. A Checkpoint holds the state of all of them at one step. Cancel, seek and playback work as before.
@@ -437,6 +437,38 @@ Goal: **a white beam, made of red, green and blue, hits a grating and a prism si
   - With several, each run is the same as in WP4.4a, also after seeking.
   - GPU memory as estimated within 1 MiB per run, and the Precompute time within 10%. Cancelling stops within 0.2 s.
   - 60 Frames per second with three wavelengths in a Scene of 2048² cells. The time from an edit to the first Preview is measured and noted.
+- **Notes:**
+  - **Built:** the `Simulation` holds a `SolverGroup` with one solver per wavelength, always, also for a single one. Its property `solver` is now `waves`, and the single solvers are `waves.solvers`, the longest wavelength first. `app/wavelength_runs.py` has what a Precompute, a calibration and a test need to set the runs up: `sources_by_wavelength`, `rasterize_runs` and `load_runs`. The estimates and `CheckpointPlan` have a `run_count`.
+  - **Not as suggested: the Intensity is averaged over 2 Periods of the Design Wavelength in every run,** not of the run's own wavelength. Its own Periods would make every colour ripple equally (±4.0% instead of 4.6 / 3.9 / 3.4% for 630 / 532 / 467 nm). But blue would then answer faster than red: a white Pulse would get a blue head (peaks 0.93 : 1 : 1.05) and a red tail (1.75 : 1 : 0.60 after 10 Periods), which looks like dispersion and isn't. SPEC §3.6 has the table.
+  - **The calibration measures what a further run adds to the Scene set-up** (version 9, so every machine is measured once more at the next start, 1.5 s). It is about half of the first run, because one pass of the rasterizer does all of them.
+  - **Acceptance, one wavelength:**
+    - The same bits: the tests against the solver alone and the reference are unchanged and pass.
+    - Precompute and longest seek before / after (`bench_precompute.py`, medians of 7):
+
+      | | Precompute 1024² | Precompute 2048² | Longest seek 2048² |
+      |---|---|---|---|
+      | calibration Scene | 0.111 / 0.110 s | 0.353 / 0.356 s | 0.039 / 0.040 s |
+      | plano-convex Lens | 0.077 / 0.078 s | 0.513 / 0.514 s | 0.045 / 0.046 s |
+      | double slit | 0.087 / 0.087 s | 0.556 / 0.560 s | 0.045 / 0.046 s |
+
+      The differences are within the spread of the runs. At 1024² the longest seek went from 0.013 to 0.015 s. This is not the code: the interval between Checkpoints follows from the measured time to save one, which scatters from calibration to calibration. In eight calibrations each, in turn, the interval was 468 to 540 steps with the old code and 498 to 540 with the new.
+  - **Acceptance, several wavelengths** (630, 532 and 467 nm on an idle GPU):
+    - Each run has the same bits as a solver that gets only its Sources and its n, also after seeking and with Previews.
+    - Precompute time: estimated between 1.5% too short and 4.8% too long, for three examples with two and three wavelengths, in two rounds. The Lens at 2048² takes 0.51 / 1.01 / 1.50 s with 1 / 2 / 3.
+    - GPU memory: equal to the estimate within 1 MiB in all, at 1024² and 2048². **The first estimate was 4 MiB too high,** because it counted a block of 2 MiB for the small arrays of each solver. They share one. `solver_gpu_memory` now takes the number of runs.
+    - Longest seek at 2048²: 0.13 s with three, 0.04 s with one. Cancelling took at most 28 ms.
+    - The whole editor at 2048², both views, while the Lens is dragged: 62.6 Frames/s, 95% of the intervals under 17.7 ms, the longest 20 ms. That is offscreen, at 1800 × 1000.
+    - From an edit to the first new waves: 0.23 s. To the moment on screen: 0.23 / 1.58 s, if it lies at 5% / 90% of the run.
+  - **An estimate would have become slower with every wavelength** (telescope: 2.6 → 7.0 ms), and a drag asks for one. Sources in the same places have the same active region, so it is now calculated once for them, and three wavelengths take as long as one.
+  - **The user's Projects** all have a single wavelength, so none of them gets slower. In `newtwon_telescope.json` the light has 150 nm and the Design Wavelength is 550 nm, but its glass is a Custom n without an Abbe number, so nothing changes there either.
+  - **For WP4.5:**
+    - `sources_by_wavelength` is the place where a Source with a Spectrum goes into several runs. The estimates, the memory, the Precompute and the calibration follow from it.
+    - `_emitted_wavelengths` and `_missing_data_notes` in `app/derived_values.py` ask each Source for *the* wavelength.
+    - The Precompute time grows with every entry of the Spectrum that is on, and 12 instead of 10 cells per wavelength add a factor of 1.2³ = 1.7 (cells × steps). So three wavelengths can take 5 times as long as one, and large Scenes pass the 10 s after which a Precompute waits for the button. Say so where a Spectrum is chosen.
+  - **For WP4.6:** the views still add all waves into one colormap, so a white beam behind a prism shows as one broad beam that is brighter in the middle. The colours are there only in `waves.solvers`.
+  - **For WP4.7:** the *Grid cells* shade glass by the n of the longest wavelength, which is always the first solver.
+  - **Dimensional check:** memory: [–] runs · [byte/cell] · [cell] = [byte]. Set-up of a further run: [s] + [cell] / ([cell/s]) = [s]. Time of a launch, added up over the runs: [s]. Interval between Checkpoints: ([–] · [s]) / ([–] · [s]) = [–], the runs cancel out. τ_I = 2 λ_D / c₀ = [m] / ([m/s]) = [s], and its weight 2Δt / τ_I = [–].
+  - **Tests:** all 3,691 tests without `performance` in eight parallel groups (2:05 minutes), then all 78 with `performance` on an idle GPU (7:14 minutes), so every target of SPEC §8 that they test still holds. Two cases of `test_a_drag_shows_whether_it_docks_and_leaves_no_trace` failed in the parallel run and passed alone, three times out of three. It is the race described in WP4.3, still not fixed.
 
 ### WP4.5: The Spectrum
 - [ ] **Status**: not started

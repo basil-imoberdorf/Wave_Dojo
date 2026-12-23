@@ -137,7 +137,9 @@ def main() -> None:
         f"{calibration.checkpoint_save_rate / 1e9:.1f} GB/s, load "
         f"{calibration.checkpoint_load_rate / 1e9:.1f} GB/s; Scene set-up "
         f"{calibration.scene_setup_overhead * 1e3:.1f} ms + "
-        f"{calibration.scene_setup_rate / 1e6:.1f} M cells/s"
+        f"{calibration.scene_setup_rate / 1e6:.1f} M cells/s, and for each further wavelength "
+        f"{calibration.further_run_setup_overhead * 1e3:.1f} ms + "
+        f"{calibration.further_run_setup_rate / 1e6:.1f} M cells/s"
     )
     print(f"{device_name()}, {free_gpu_memory() / 1e9:.1f} GB of GPU memory free")
     simulation = Simulation(calibration=calibration)
