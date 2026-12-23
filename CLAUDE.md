@@ -6,12 +6,12 @@
 
 ## Python conventions
 
-- Tooling: `uv sync`, `uv run pytest`, `uv run ruff check`, `uv run ruff format`. Python 3.13 and taichi 1.7.4 are pinned on purpose. Don't upgrade them without asking.
+- Tooling: `uv sync`, `uv run pytest`, `uv run ruff check`, `uv run ruff format`. Python 3.13 and numba 0.68.1 are pinned on purpose (ADR 0004). Don't upgrade them without asking.
 - Naming follows PEP 8 (snake_case functions and variables, PascalCase classes), with descriptive names and no abbreviations beyond universally known ones.
 - Every module starts with a docstring stating its purpose, and for scripts the arguments with types and units.
 - All physical quantities are stored in SI units. Put the unit in a trailing comment where a value is assigned, e.g. `cell_size = 25e-9  # [m]`.
-- **Speed:** profile before optimizing. Where a CPU hot loop is too slow, use Numba (`@njit`, `cache=True`, `prange` for independent per-cell work) and keep a plain NumPy reference implementation for the tests. The model stays pure Python. GPU work stays in Taichi: never use `numba.cuda` (ADR 0004).
-- Tests build a solver only from the fixture `solver_class` (`tests/conftest.py`) and use only what the `Solver` interface promises, so they run on every solver. What concerns Taichi alone goes into `tests/test_solver_taichi.py`, with the fixture `taichi_gpu`: Taichi is initialized once per process.
+- **Speed:** profile before optimizing. Where a CPU hot loop is too slow, use Numba (`@njit`, `cache=True`, `prange` for independent per-cell work) and keep a plain NumPy reference implementation for the tests. The model stays pure Python. GPU work stays in the CUDA C kernels of the `CudaSolver` (ADR 0007): never use `numba.cuda` (ADR 0004).
+- Tests build a solver only from the fixture `solver_class` (`tests/conftest.py`) and use only what the `Solver` interface promises, so they run on every solver. What concerns the `CudaSolver` alone goes into `tests/test_solver_cuda.py`, with the fixture `cuda_gpu`.
 
 ## Agent skills
 

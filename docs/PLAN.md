@@ -465,7 +465,7 @@ The package in brackets has the details in `docs/plan/M2.md`.
     10. Look at the status bar during quick edits. Is the progress bar that appears briefly annoying?
 
 ### WP3.6: Taichi goes
-- [ ] **Status**: open. Only the three lines about Taichi in `CLAUDE.md` are left (see the notes)
+- [x] **Status**: done (2026-12-23)
 - **Depends on:** WP3.1–WP3.5, and the user's trial by hand
 - **Deliverables:**
   1. **The gate:** one table with every condition of "Taichi goes only when" above, measured on an idle GPU. The old numbers come from the last commit with the application on Taichi. **Show it to the user and wait for the go.** If a condition fails, stop here.
@@ -495,7 +495,7 @@ The package in brackets has the details in `docs/plan/M2.md`.
     | The user has tried it by hand and says go | met on 2026-12-23 |
 
   - **Why the difference is acceptable:** it is rounding, not an error of one solver. At 2048² the concave mirror is 8.0·10⁻⁴ (Taichi) and 8.1·10⁻⁴ (CUDA) away from float64 with the same float32 coefficients, and the two are 0.6·10⁻⁴ from each other. The limit of 5·10⁻⁵ came from the example files as they are, whose differences were at most 1.7·10⁻⁵ (WP3.2). The Lens at 4096² was not checked against float64. The drift itself is now a known limit in SPEC §7.
-  - **Removed:** the five files above, the fixture `taichi_gpu`, the option `--solver` of `bench_solver.py`, and the packages taichi, dill, rich, markdown-it-py and mdurl. No other package changed in `uv.lock`. The tag `last-taichi` is on 1aad176, on this computer only.
+  - **Removed:** the five files above, the fixture `taichi_gpu`, the option `--solver` of `bench_solver.py`, and the packages taichi, dill, rich, markdown-it-py and mdurl. No other package changed in `uv.lock`. The tag `last-taichi` is on 1aad176, and pushed.
   - **No check was lost with `test_solver_taichi.py`:** `test_solver_cuda.py` has the counterpart of each test that isn't about Taichi itself.
   - **New: a complete run against float64** (`test_solver_reference.py`, about 12 s), because the comparison of two solvers is gone. `FastReferenceRun` in `solver_checks.py` is the reference step as a Numba loop, itself compared with `reference_step`. The limits are about 1.6 times the measured drift. The same test runs a solver whose 1/n² is 2·10⁻⁶ too small, which must fail them: 1.3·10⁻³ and 1.9·10⁻⁴.
   - **Throughput test:** 30 instead of 12 G cell-updates/s in the worst case. Measured: 39 to 42 at 2048² and 40 to 44 at 4096².
@@ -503,7 +503,7 @@ The package in brackets has the details in `docs/plan/M2.md`.
   - **From start to window:** 2.37 s with the application on Taichi (f98402e) → 1.56 s on 1aad176 → 1.58 s after the removal (medians of 5, the last from 1.54 to 1.65 s). The removal itself changes nothing here, because the application had stopped starting Taichi in WP3.3.
   - **Fresh clone:** after `uv sync --no-dev` (8 packages, without NVIDIA's compiler) the application starts, opens and plays all five examples, and quits.
   - **Final test run:** all 2,028 tests pass, 1,981 without `performance` in eight parallel groups (1:47 minutes) and the 47 `performance` tests alone (4:10 minutes). There were 2,266 before. Compared by name, without `performance` only the variants for `TaichiSolver`, `test_solver_taichi.py` and three smoke tests of Taichi itself are gone.
-  - **`CLAUDE.md` still names Taichi in three lines** (tooling, speed, tests). It is the user's file, so their wording was left to them.
+  - **`CLAUDE.md`:** the three lines about Taichi (tooling, speed, tests) were changed with the user's approval. The first now names Numba's pin, which was in `pyproject.toml` already.
   - **Dimensional check:** no quantity of the model changed. In the new test: drift [u] / [u] = [-] and [u²] / [u²] = [-], step count [s] / [s] = [-].
 
 ### Second part: optical design (outline)
