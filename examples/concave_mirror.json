@@ -16,12 +16,15 @@
     "optical_elements": [
       {
         "type": "curved_mirror",
+        "name": "",
+        "enabled": true,
         "pose": {
           "x": 5.115e-05,
           "y": 2.816e-05,
           "angle": 0.0
         },
         "radius": -4.4e-05,
+        "conic": 0.0,
         "clear_aperture": 3.08e-05,
         "thickness": 1.1e-06,
         "material": {
@@ -31,6 +34,8 @@
     ],
     "sources": [
       {
+        "name": "",
+        "enabled": true,
         "pose": {
           "x": 1.1e-05,
           "y": 2.816e-05,
@@ -39,17 +44,21 @@
         "amplitude": 1.0,
         "shape": {
           "type": "line",
-          "length": 2.75e-05
+          "length": 2.75e-05,
+          "one_sided": false
         },
         "time_signal": {
           "type": "pulse",
           "envelope_width": 3.669205047179673e-15
         },
-        "start_time": 0.0
+        "start_time": 0.0,
+        "wavelength": null
       }
     ],
     "probes": [
       {
+        "name": "",
+        "enabled": true,
         "pose": {
           "x": 2.8600000000000004e-05,
           "y": 2.816e-05,
@@ -68,6 +77,8 @@
     "intensity_colormap": "magma",
     "gain": 1.0,
     "scale_mode": "fixed",
+    "intensity_gain": null,
+    "intensity_scale_mode": null,
     "playback_speed": 5.0,
     "field_view_visible": true,
     "intensity_view_visible": true

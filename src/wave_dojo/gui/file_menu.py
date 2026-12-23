@@ -1,5 +1,5 @@
-"""The File menu (SPEC §6): New, Open, Open Recent, Save, Save As and Quit, with "Save changes?",
-and the offer of a recovery copy at the start.
+"""The File menu (SPEC §6): New, Open, Open Recent, Examples, Save, Save As and Quit, with "Save
+changes?", and the offer of a recovery copy at the start.
 
 It holds the order of the questions. What happens to the files is in ``ProjectFiles``, and the
 window follows through the document's listeners.
@@ -12,9 +12,10 @@ from PySide6.QtCore import QStandardPaths
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import QMenu, QWidget
 
-from wave_dojo.app import Document, ProjectFiles
+from wave_dojo.app import EXAMPLES, Document, ProjectFiles
 from wave_dojo.app.project_files import UNTITLED
 from wave_dojo.gui.dialogs import Dialogs, RecoveryChoice, SaveChoice
+from wave_dojo.gui.help import as_tooltip, section_text
 from wave_dojo.model import Project
 
 
@@ -59,6 +60,14 @@ class FileMenu(QMenu):
         self.addAction("&Open…", QKeySequence(keys.Open), self.open)
         self.recent_menu = self.addMenu("Open &Recent")
         self.recent_menu.aboutToShow.connect(self._fill_recent_menu)
+        self.examples_menu = self.addMenu("&Examples")
+        self.examples_menu.setToolTipsVisible(True)
+        for example in EXAMPLES:
+            action = self.examples_menu.addAction(example.title)
+            action.setToolTip(as_tooltip(section_text(example.title)))
+            action.triggered.connect(
+                lambda _checked=False, path=example.path: self.open_example(path)
+            )
         self.addSeparator()
         self.addAction("&Save", QKeySequence(keys.Save), self.save)
         self.addAction("Save &As…", QKeySequence("Ctrl+Shift+S"), self.save_as)
@@ -84,10 +93,16 @@ class FileMenu(QMenu):
         if self.may_discard():
             self._open(path)
 
-    def _open(self, path: Path) -> None:
-        """Open a file. One that can't be read leaves the open Project as it is."""
+    def open_example(self, path: Path) -> None:
+        """Open a copy of an example, without a file: Save then asks for a name."""
+        if self.may_discard():
+            self._open(path, self._files.open_copy)
+
+    def _open(self, path: Path, open_file: Callable[[Path], None] | None = None) -> None:
+        """Open a file, by default as the Project's own. One that can't be read leaves the open
+        Project as it is."""
         try:
-            self._files.open(path)
+            (open_file or self._files.open)(path)
         except (OSError, ValueError) as error:
             self._dialogs.error(f"Cannot open {path}:\n\n{_reason(error)}")
 

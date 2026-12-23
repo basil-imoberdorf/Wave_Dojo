@@ -16,6 +16,8 @@
     "optical_elements": [
       {
         "type": "lens",
+        "name": "",
+        "enabled": true,
         "pose": {
           "x": 9.014599483145334e-06,
           "y": 2.816e-05,
@@ -23,6 +25,8 @@
         },
         "radius_1": 1.711123879148616e-05,
         "radius_2": null,
+        "conic_1": 0.0,
+        "conic_2": 0.0,
         "centre_thickness": 4.829198966290665e-06,
         "clear_aperture": 2.2e-05,
         "material": {
@@ -33,6 +37,8 @@
     ],
     "sources": [
       {
+        "name": "",
+        "enabled": true,
         "pose": {
           "x": 3.3e-06,
           "y": 2.816e-05,
@@ -41,17 +47,21 @@
         "amplitude": 1.0,
         "shape": {
           "type": "line",
-          "length": 2.09e-05
+          "length": 2.09e-05,
+          "one_sided": false
         },
         "time_signal": {
           "type": "continuous_wave",
           "ramp_time": 5.5038075707695096e-15
         },
-        "start_time": 0.0
+        "start_time": 0.0,
+        "wavelength": null
       }
     ],
     "probes": [
       {
+        "name": "",
+        "enabled": true,
         "pose": {
           "x": 4.1249002871943315e-05,
           "y": 2.816e-05,
@@ -70,6 +80,8 @@
     "intensity_colormap": "magma",
     "gain": 1.0,
     "scale_mode": "fixed",
+    "intensity_gain": null,
+    "intensity_scale_mode": null,
     "playback_speed": 5.0,
     "field_view_visible": true,
     "intensity_view_visible": true

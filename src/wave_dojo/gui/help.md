@@ -1,0 +1,137 @@
+# Wave Dojo: Help
+
+## Controls
+
+| To | do this |
+|---|---|
+| Add something | drag it from the Builder onto a view, or double-click it |
+| Select | click it in a view or in the Project tree |
+| Move | drag the selected item, or use the arrow keys |
+| Rotate | drag the bent arrow beside the selected item. It stops by itself at 0°, 90°, 180° and −90° |
+| Change a size | drag one of the small white squares on the selected item |
+| Bend a Lens or mirror surface | drag the small white circle on it to the left or right. In between it becomes flat |
+| Move straight, or rotate in steps of 15° | hold Shift while dragging |
+| Drag without rounding and snapping | hold Alt while dragging |
+| Cancel a drag, or deselect | Esc |
+| Enter exact values | type them in the Properties panel, then press Enter. Other units work too, such as `550 nm`, `20 fs` or `25 %` |
+| Rename, duplicate, delete | F2, Ctrl+D, Delete |
+| Change the order | drag the entry in the Project tree, or press Ctrl+Up or Ctrl+Down. Where two items overlap, the lower one in the tree wins |
+| See what something does | switch it off and on again: click the eye beside it in the Project tree, or select it and press H |
+| Turn a Lens or mirror front to back | *Edit → Reverse* |
+| Undo, redo | Ctrl+Z, Ctrl+Y |
+| Zoom | mouse wheel |
+| Pan | drag anywhere except on the selected item, or drag with the middle button |
+| See the whole Scene | Home |
+| Play, pause | Space |
+| Jump to a moment | click on the time slider or drag it |
+| Fullscreen | F11 |
+| This help | F1 |
+
+On an item that looks small, some or all of the white handles are missing, so that they don't get in the way. Zoom in to see them.
+
+Every panel and either view can be closed. The View menu brings them back, and so does a button in the header of the view that is left.
+
+**Weak waves** become visible with the *Gain* slider above a view, or with *Auto*, which always fits the colours to what is shown.
+
+**Every Source can have its own wavelength.** Without one it uses the Design Wavelength of the Scene.
+
+**Line Sources and Gaussian Beams are one-sided at first:** they send their wave only in the direction of the arrow. Switch *One-sided* off in the Properties panel, and they send it both ways.
+
+**Conic constant:** the shape of a Lens or mirror surface away from its middle. 0 is a circle, −1 a parabola. The *Aspheric Lens* and the *Parabolic Mirror* in the Builder show what it is good for: they bring parallel light together in one point.
+
+## Focal points
+
+Two pink marks show where a Lens or curved mirror focuses. The **crosshair** is the textbook focal point. The **dot** is where the light is expected to be brightest, if a plane wave fills the whole aperture. It usually lies a little closer, because of diffraction and because the outer rays are bent more. A shorter or tilted Line Source, or a Point Source, focuses somewhere else. A pale, broken crosshair marks a virtual focal point, from which the light only seems to come. The exact distances are in the Properties panel.
+
+## Optical Axes
+
+An Optical Axis is a line on which Lenses, mirrors and shapes stay lined up.
+
+| To | do this |
+|---|---|
+| Put something on the axis | drag it close to the line. Its outline jumps onto it before you let go |
+| Move it along the axis | drag it, or use the arrow keys. The others stay where they are, and it stops where it touches the next one |
+| Take all that are behind it along | hold Shift while dragging |
+| Set an exact distance | type the *Gap* in the Properties panel. What is behind moves along |
+| Take it off the axis | drag it well away from the line, or *Edit → Detach from axis* |
+| Move the whole axis | select the axis, then drag its line or anything on it |
+| Cement two Lenses | push them together until they touch, then press *Cement* beside the radius. It copies the surface of the neighbour |
+
+**Select the axis** to see where all its Lenses together focus, and their focal length. If parallel light leaves as parallel light, as in a telescope, the Properties panel says *afocal* and gives the magnification. A single Lens on an axis shows its own marks only while it is selected.
+
+## Snapping
+
+What you drag jumps to places nearby. A green line or ring shows it, and the status bar says what was found:
+
+- the middle of the Scene's height, and the line of an Optical Axis,
+- focal points: a Point Source jumps to the focal point of a Lens or mirror, and a Lens to where its focal point meets a Point Source or that of another Lens. On an Optical Axis, the Lenses in front count as one. That is how a telescope is focused: drag the first Lens of the eyepiece with Shift,
+- the x and the y of other items.
+
+If two of them are too close together to choose, zoom in. Alt switches all of it off.
+
+## Probes and the Scope
+
+A Probe is a line along which the wave is plotted, in a small window of its own: the Scope. The curves follow while you drag the Probe, also while the waves play. Close the Scope with its ×, and click a Probe to bring it back. Its scale grows with the waves and never shrinks by itself. A double-click on a plot resets it.
+
+The numbers below the plots are for orientation only. **The width is meant for a single peak**, such as a focus. If there are several peaks on the Probe, it is that of the highest one, and along a beam with ripples that of a single ripple.
+
+## Grid cells
+
+*View → Grid cells* shows the cells that the waves are computed on, once you have zoomed in far enough. Glass is grey, and paler where a cell is only partly glass. Mirrors are chequered and absorbers violet. Their rims are staircases, because each cell belongs to them as a whole or not at all.
+
+## What the picture can't show
+
+The picture shows the right physics, but numbers read off it are only roughly right.
+
+- **Everything is tiny.** A Scene is a few hundred wavelengths wide, so each setup is about a thousand times smaller than the real instrument. Light spreads by diffraction far more than it does there.
+- **Lens errors hardly show.** They shrink with the setup, but the wavelength doesn't. At F/7 a single Lens focuses as well as the corrected objective of a telescope. Only wide apertures and steep angles show what a correction is for.
+- **Two dimensions.** Every shape is the cross-section of an endless cylinder, so a round Lens acts like a cylindrical one. The waves of a Point Source fade more slowly than in space and leave a trail behind them. There is no astigmatism either.
+- **One polarization.** The electric field points out of the screen.
+- **Glass has one refractive index**, that of the Design Wavelength, for all colours. So a prism doesn't split them yet.
+- **Glass has no anti-reflection coating.** Every surface reflects 4 to 6% of the light. In setups of several Lenses that gives ghost images and fringes.
+- **Absorbing Edges reflect light that grazes them:** 5% of the amplitude at 70° from the perpendicular, and 33% at 80°. At a high Gain it is visible.
+- **A Wave Packet changes its shape** on its way, also in empty space. It is so short that it holds many wavelengths, and on the grid they travel at slightly different speeds.
+- **A focus can be brighter than the colours can show.** At Gain 1 the colours end at the amplitude of the brightest Source, but a Lens can make the wave several times as high. Everything above looks the same, and so does the surrounding of a Point Source. Lower the Gain, or use *Auto*.
+- **A focused Gaussian Beam is brightest before its focus distance.** The narrower the beam is at the Source, the larger the difference. The Properties panel shows the *Expected peak*.
+
+## Examples
+
+*File → Examples* opens a copy, so you can change everything. Save asks for a new name.
+
+### Plano-convex Lens
+
+A plane wave meets a Lens with its curved side first. The focus is drawn out along the axis, because the outer rays cross the axis earlier than the inner ones. Reverse the Lens to see that it gets worse.
+
+### Plano-convex Lens, finer grid
+
+The same on a grid with cells half as large. It needs four times the memory and about eight times as long.
+
+### Double slit
+
+A plane wave passes two slits in a mirror. Behind them the waves overlap and make fringes. The Probe shows them as a curve.
+
+### Prism
+
+A Gaussian Beam crosses a prism of glass and leaves it 39° away from its old direction.
+
+### Concave mirror
+
+A short pulse is focused by a mirror and spreads out again afterwards.
+
+### Cooke triplet
+
+Three Lenses that make a sharp and flat image, and in the same place, switched off, a single Lens of the same focal length. Switch *Cooke triplet* off and *Single Lens instead* on to compare them. The Probe stands where the image should be, for instance on the film of a camera.
+
+- **What to see:** two beams arrive, one straight and one at 20°. The triplet brings both to a focus on the Probe.
+- **The triplet's gain is a flat image, not sharper foci.** The single Lens has a sharp focus at 20° too, even a brighter one. But it is 23 µm in front of the Probe, because the image of a single Lens is curved. On the Probe, the triplet's focus is half as wide.
+- **On the axis both are equally sharp**, and the single Lens is brighter, because the six surfaces of the triplet reflect a third of the light.
+- **To read the width of the tilted beam's focus** in the Scope, push the Probe up by 10 µm, so that the straight beam isn't on it any more.
+
+### Telescope
+
+Seven Lenses: an objective of three that are cemented together, and an eyepiece of four. The light of a star arrives at 2° upwards, and leaves the eyepiece at about 8.6° downwards. So the telescope magnifies angles 4.3 times and turns the image upside down.
+
+- **Switch the star at 2° off and the one on the axis on** to compare. Both at once would make fringes.
+- **The beam behind the eyepiece spreads by 3 to 4°.** That is diffraction, because it is only a few wavelengths wide.
+- **Select the axis:** the Properties panel says *afocal* and gives the magnification.
+- **The Field view is closed**, because with the whole telescope in view a wavelength has only about two pixels, which makes false patterns. Zoom in before you open it.

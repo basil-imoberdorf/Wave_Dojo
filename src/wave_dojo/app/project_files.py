@@ -6,7 +6,7 @@ Edit, removed once there are no unsaved changes, after which there is nothing to
 settings alone don't cause a write, as they are not Edits (ADR 0006), but each copy holds those
 of its moment.
 
-The caller asks "Save changes?" before ``new``, ``open``, ``recover`` and ``close``.
+The caller asks "Save changes?" before ``new``, ``open``, ``open_copy``, ``recover`` and ``close``.
 """
 
 from pathlib import Path
@@ -82,6 +82,11 @@ class ProjectFiles:
             raise
         self._use(path)
         self._document.open(project)
+
+    def open_copy(self, path: Path) -> None:
+        """Open what is in a Project file as a new Project without a file, so that saving can't
+        overwrite it. Raises like ``open``, and everything stays as it was."""
+        self.new(load_project(path))
 
     def save(self, path: Path | None = None) -> None:
         """Save to a file, which becomes the Project's own; default: the one it has. Raises

@@ -15,10 +15,10 @@ uv sync              # once: installs everything into .venv
 uv run wave-dojo     # starts with an empty Scene
 ```
 
-The very first start measures how fast your machine is, which takes about 7 seconds. To open a saved Project straight away, add its file, for example one of those in `examples/`:
+The very first start measures how fast your machine is, which takes about 1.5 seconds. To open a saved Project straight away, add its file:
 
 ```
-uv run wave-dojo examples/plano_convex_lens.json
+uv run wave-dojo my_project.json
 ```
 
 ## Your first setup
@@ -32,46 +32,23 @@ uv run wave-dojo examples/plano_convex_lens.json
 
 While the new waves are being computed, the old ones are shown in grey with stripes, because they no longer belong to the Scene. If that would take longer than about 10 seconds, it doesn't start by itself: press **Precompute** at the bottom right.
 
-## Controls
+## What else it can do
 
-| To | do this |
-|---|---|
-| Add something | drag it from the Builder onto a view, or double-click it |
-| Select | click it in a view or in the Project tree |
-| Move | drag the selected item, or use the arrow keys |
-| Rotate | drag the bent arrow beside the selected item. It stops by itself at 0°, 90°, 180° and −90° |
-| Change a size | drag one of the small white squares on the selected item: the width and height of a rectangle, the radius of a circle, the corners of a polygon, the aperture and thickness of a Lens, the length of a Line Source or Probe |
-| Bend a Lens or mirror surface | drag the small white circle on it to the left or right. In between it becomes flat |
-| Move straight, or rotate in steps of 15° | hold Shift while dragging |
-| Drag without rounding and snapping | hold Alt while dragging |
-| Cancel a drag, or deselect | Esc |
-| Enter exact values | type them in the Properties panel, then press Enter. Other units work too, such as `550 nm`, `20 fs` or `25 %` |
-| Rename, duplicate, delete | F2, Ctrl+D, Delete |
-| See what something does | switch it off and on again: click the eye beside it in the Project tree, or select it and press H |
-| Turn a Lens or mirror front to back | *Edit → Reverse* |
-| Undo, redo | Ctrl+Z, Ctrl+Y |
-| Zoom | mouse wheel |
-| Pan | drag anywhere except on the selected item, or drag with the middle button |
-| See the whole Scene | Home |
-| Play, pause | Space |
-| Jump to a moment | click on the time slider or drag it |
-| Fullscreen | F11 |
+- **Optical design.** Put Lenses and mirrors on an *Optical Axis*: they stay lined up, and you move them along it. Select the axis to see where all its Lenses together focus. Touching Lenses can be cemented.
+- **Snapping.** What you drag jumps to the middle of the Scene, to the line of an axis, to focal points and to the place of other items. So a telescope can be focused by dragging alone.
+- **Before and after.** Switch any Lens, mirror or Source off and on again with the eye in the Project tree or with H.
+- **Probes.** Drag a *Probe* across a focus, and a small window, the *Scope*, plots the wave along it while it moves.
+- **Surfaces that aren't circles:** a parabolic mirror and an aspheric Lens are in the Builder.
+- **The grid itself:** *View → Grid cells* shows what the waves are computed on.
 
-On an item that looks small, some or all of the white handles are missing, so that they don't get in the way. Zoom in to see them.
-
-**Two pink marks show where a Lens or curved mirror focuses.** The crosshair is the textbook focal point. The dot is where the light is expected to be brightest, if a plane wave fills the whole aperture. It lies a little closer, because of diffraction and because the outer rays are bent more. A shorter or tilted Line Source, or a Point Source, focuses somewhere else. A pale, broken crosshair marks a virtual focal point, from which the light only seems to come. The exact distances are in the Properties panel. A Lens on an Optical Axis shows its marks only while it is selected. Select the axis to see where all its Lenses together focus.
-
-Every panel and either view can be closed. The View menu brings them back.
-
-**Weak waves** become visible with the *Gain* slider above a view, or with *Auto*, which always fits the colours to what is shown.
-
-**Every Source can have its own wavelength.** Without one it uses the Design Wavelength of the Scene. Glass bends all wavelengths equally for now, so a prism doesn't split colours yet.
-
-**Line Sources and Gaussian Beams are one-sided at first:** they send their wave only in the direction of the arrow. Switch *One-sided* off in the Properties panel, and they send it both ways.
+**All controls, what the picture can't show, and what the examples are about** are in the help: press F1, or [read it here](src/wave_dojo/gui/help.md).
 
 ## Examples
 
-`examples/` has a plano-convex Lens (also on a finer grid), a double slit, a prism and a concave mirror.
+*File → Examples* has seven. Two of them are real instruments, about a thousand times smaller:
+
+- **Cooke triplet:** three Lenses that make a flat image, and a single Lens to exchange them with.
+- **Telescope:** a cemented objective and an eyepiece of four Lenses. The light of a star that arrives at 2° leaves at about 8.6°, on the other side of the axis.
 
 ## For development
 
@@ -89,4 +66,4 @@ uv run python benchmarks/bench_precompute.py # Precompute, seek and estimates
 
 The GPU kernels in `src/wave_dojo/solver/wave_kernels.cu` are compiled to `wave_kernels.ptx`, which is committed. After a change, run `uv run python -m wave_dojo.solver.compile_kernels` and commit both files.
 
-The example files are generated by `examples/make_examples.py`. Change that script and run it again rather than editing the JSON files.
+The example files are generated by `examples/make_examples.py`. Change that script and run it again rather than editing the JSON files. Their titles are in `src/wave_dojo/app/examples.py`, and what they show is said in `src/wave_dojo/gui/help.md`.

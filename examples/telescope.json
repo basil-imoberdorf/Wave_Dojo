@@ -1,0 +1,219 @@
+{
+  "format_version": 1,
+  "scene": {
+    "width": 0.000462,
+    "height": 6e-05,
+    "cell_size": 5.5e-08,
+    "design_wavelength": 5.5e-07,
+    "edges": {
+      "periodic_x": false,
+      "periodic_y": false,
+      "left": "absorbing",
+      "right": "absorbing",
+      "bottom": "absorbing",
+      "top": "absorbing"
+    },
+    "optical_elements": [
+      {
+        "type": "optical_axis",
+        "name": "Telescope",
+        "enabled": true,
+        "pose": {
+          "x": 0.0,
+          "y": 3e-05,
+          "angle": 0.0
+        },
+        "entries": [
+          {
+            "gap": 1.5e-05,
+            "element": {
+              "type": "lens",
+              "name": "Objective 1",
+              "enabled": true,
+              "radius_1": 0.00011999999999999999,
+              "radius_2": 6.343e-05,
+              "conic_1": 0.0,
+              "conic_2": 0.0,
+              "centre_thickness": 2.857e-06,
+              "clear_aperture": 4.1e-05,
+              "material": {
+                "type": "library",
+                "name": "N-ZK7"
+              }
+            }
+          },
+          {
+            "gap": 0.0,
+            "element": {
+              "type": "lens",
+              "name": "Objective 2",
+              "enabled": true,
+              "radius_1": 6.343e-05,
+              "radius_2": -0.00013886,
+              "conic_1": 0.0,
+              "conic_2": 0.0,
+              "centre_thickness": 5.429e-06,
+              "clear_aperture": 4.1e-05,
+              "material": {
+                "type": "library",
+                "name": "S-FPL53"
+              }
+            }
+          },
+          {
+            "gap": 0.0,
+            "element": {
+              "type": "lens",
+              "name": "Objective 3",
+              "enabled": true,
+              "radius_1": -0.00013886,
+              "radius_2": -0.00053714,
+              "conic_1": 0.0,
+              "conic_2": 0.0,
+              "centre_thickness": 2.857e-06,
+              "clear_aperture": 4.1e-05,
+              "material": {
+                "type": "library",
+                "name": "N-ZK7"
+              }
+            }
+          },
+          {
+            "gap": 0.00033004000000000003,
+            "element": {
+              "type": "lens",
+              "name": "Eyepiece 1",
+              "enabled": true,
+              "radius_1": null,
+              "radius_2": 5.4999999999999995e-05,
+              "conic_1": 0.0,
+              "conic_2": 0.0,
+              "centre_thickness": 2.4999999999999998e-06,
+              "clear_aperture": 3.6e-05,
+              "material": {
+                "type": "library",
+                "name": "F2"
+              }
+            }
+          },
+          {
+            "gap": 0.0,
+            "element": {
+              "type": "lens",
+              "name": "Eyepiece 2",
+              "enabled": true,
+              "radius_1": 5.4999999999999995e-05,
+              "radius_2": -5.4999999999999995e-05,
+              "conic_1": 0.0,
+              "conic_2": 0.0,
+              "centre_thickness": 9e-06,
+              "clear_aperture": 3.6e-05,
+              "material": {
+                "type": "library",
+                "name": "N-BK7"
+              }
+            }
+          },
+          {
+            "gap": 1e-06,
+            "element": {
+              "type": "lens",
+              "name": "Eyepiece 3",
+              "enabled": true,
+              "radius_1": 5.4999999999999995e-05,
+              "radius_2": -5.4999999999999995e-05,
+              "conic_1": 0.0,
+              "conic_2": 0.0,
+              "centre_thickness": 9e-06,
+              "clear_aperture": 3.6e-05,
+              "material": {
+                "type": "library",
+                "name": "N-BK7"
+              }
+            }
+          },
+          {
+            "gap": 0.0,
+            "element": {
+              "type": "lens",
+              "name": "Eyepiece 4",
+              "enabled": true,
+              "radius_1": -5.4999999999999995e-05,
+              "radius_2": null,
+              "conic_1": 0.0,
+              "conic_2": 0.0,
+              "centre_thickness": 2.4999999999999998e-06,
+              "clear_aperture": 3.6e-05,
+              "material": {
+                "type": "library",
+                "name": "F2"
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "sources": [
+      {
+        "name": "Star on the axis",
+        "enabled": false,
+        "pose": {
+          "x": 6e-06,
+          "y": 3e-05,
+          "angle": 0.0
+        },
+        "amplitude": 1.0,
+        "shape": {
+          "type": "gaussian_beam",
+          "waist": 1.3e-05,
+          "focus_distance": null,
+          "one_sided": true
+        },
+        "time_signal": {
+          "type": "continuous_wave",
+          "ramp_time": 5.5038075707695096e-15
+        },
+        "start_time": 0.0,
+        "wavelength": null
+      },
+      {
+        "name": "Star at 2\u00b0",
+        "enabled": true,
+        "pose": {
+          "x": 6e-06,
+          "y": 2.968571307457427e-05,
+          "angle": 0.03490658503988659
+        },
+        "amplitude": 1.0,
+        "shape": {
+          "type": "gaussian_beam",
+          "waist": 1.3e-05,
+          "focus_distance": null,
+          "one_sided": true
+        },
+        "time_signal": {
+          "type": "continuous_wave",
+          "ramp_time": 5.5038075707695096e-15
+        },
+        "start_time": 0.0,
+        "wavelength": null
+      }
+    ],
+    "probes": []
+  },
+  "simulation": {
+    "duration": 2.568443533025771e-12,
+    "auto_precompute": true
+  },
+  "display": {
+    "field_colormap": "wildfire",
+    "intensity_colormap": "magma",
+    "gain": 0.6,
+    "scale_mode": "fixed",
+    "intensity_gain": null,
+    "intensity_scale_mode": null,
+    "playback_speed": 20.0,
+    "field_view_visible": false,
+    "intensity_view_visible": true
+  }
+}

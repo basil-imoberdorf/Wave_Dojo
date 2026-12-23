@@ -16,6 +16,8 @@
     "optical_elements": [
       {
         "type": "basic_shape",
+        "name": "",
+        "enabled": true,
         "pose": {
           "x": 1.65e-05,
           "y": 1.1880000000000001e-05,
@@ -32,6 +34,8 @@
       },
       {
         "type": "basic_shape",
+        "name": "",
+        "enabled": true,
         "pose": {
           "x": 1.65e-05,
           "y": 2.816e-05,
@@ -48,6 +52,8 @@
       },
       {
         "type": "basic_shape",
+        "name": "",
+        "enabled": true,
         "pose": {
           "x": 1.65e-05,
           "y": 4.444e-05,
@@ -65,6 +71,8 @@
     ],
     "sources": [
       {
+        "name": "",
+        "enabled": true,
         "pose": {
           "x": 6.6e-06,
           "y": 2.816e-05,
@@ -73,17 +81,21 @@
         "amplitude": 1.0,
         "shape": {
           "type": "line",
-          "length": 5.852e-05
+          "length": 5.852e-05,
+          "one_sided": false
         },
         "time_signal": {
           "type": "continuous_wave",
           "ramp_time": 5.5038075707695096e-15
         },
-        "start_time": 0.0
+        "start_time": 0.0,
+        "wavelength": null
       }
     ],
     "probes": [
       {
+        "name": "",
+        "enabled": true,
         "pose": {
           "x": 4.9500000000000004e-05,
           "y": 2.816e-05,
@@ -102,6 +114,8 @@
     "intensity_colormap": "magma",
     "gain": 3.0,
     "scale_mode": "fixed",
+    "intensity_gain": null,
+    "intensity_scale_mode": null,
     "playback_speed": 5.0,
     "field_view_visible": true,
     "intensity_view_visible": true

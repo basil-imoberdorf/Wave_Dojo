@@ -28,6 +28,7 @@ they start.
 - ``Document``: the open Project with its undo history, selection and saved state (``document``).
 - ``ProjectFiles``: the file the open Project belongs to, the recent files and the recovery copy
   (``project_files``, ``user_settings``, ``recovery``).
+- ``EXAMPLES``: the example Projects of the File menu (``examples``).
 - ``NodePath``, ``Edit`` and the edit operations: functions from a Project to a changed one
   (``edits``). Among them ``switch_node`` (off and on) and ``reverse_node``, and
   ``attach_node``, ``detach_node`` and ``remove_axis`` for Optical Axes.
@@ -145,6 +146,7 @@ from wave_dojo.app.estimates import (
     solver_gpu_memory,
     total_steps,
 )
+from wave_dojo.app.examples import EXAMPLES, Example
 from wave_dojo.app.focal_points import (
     FocalMark,
     FocalPoint,
@@ -247,6 +249,7 @@ __all__ = [
     "COLORMAP_NAMES",
     "DISPLAY_PATH",
     "EDIT_DELAY",
+    "EXAMPLES",
     "MINIMUM_CELLS_PER_WAVELENGTH",
     "MINIMUM_CELL_WIDTH",
     "PREVIEW_DELAY",
@@ -266,6 +269,7 @@ __all__ = [
     "DerivedValues",
     "Document",
     "Edit",
+    "Example",
     "FocalMark",
     "FocalPoint",
     "Frame",

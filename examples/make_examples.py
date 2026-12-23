@@ -9,17 +9,25 @@ changing an example, run the script again:
 
 No arguments. It overwrites the JSON files next to it.
 
-Every example uses a 1024² visible grid at the default 10 cells per vacuum wavelength (6.6 in
+The first five use a 1024² visible grid at the default 10 cells per vacuum wavelength (6.6 in
 N-BK7, above the resolution warning of 6; ADR 0005), absorbing Edges, and a Design Wavelength of
 550 nm (green). The Scenes are 102.4 wavelengths across, as they were on 2048² at 20 cells per
 wavelength with the 5-point Laplacian (decided 2026-12-21).
 
 ``plano_convex_lens_2048`` is the plano-convex Lens with half the cell size: 2048² visible at
 20 cells per vacuum wavelength, M1's playback check at the larger size (SPEC §8).
+
+``cooke_triplet`` and ``telescope`` are the two showcases of optical design. Their lens tables,
+Sources and sizes are those of ``studies/showcases.py``, which found out what they show (WP3.7), so
+its numbers hold for them.
+
+An example gets its title in ``wave_dojo/app/examples.py`` and its text in
+``wave_dojo/gui/help.md``.
 """
 
 import dataclasses
 import math
+import sys
 from pathlib import Path
 
 from wave_dojo.model import (
@@ -48,6 +56,8 @@ from wave_dojo.model import (
 from wave_dojo.model.project_json import save_project
 
 EXAMPLES_FOLDER = Path(__file__).resolve().parent
+sys.path.insert(0, str(EXAMPLES_FOLDER.parent / "studies"))
+import showcases  # noqa: E402
 
 DESIGN_WAVELENGTH = 550e-9  # [m] in vacuum
 CELLS_PER_WAVELENGTH = 10  # [-] in vacuum, the default (SPEC §3.3)
@@ -215,7 +225,7 @@ def prism() -> Project:
 # CONCAVE MIRROR FOCUSING
 # A spherical (circular in 2D) Curved Mirror, R = −80 λ, focuses a plane-wave Pulse at
 # |R| / 2 = 40 λ in front of its vertex. Aperture 56 λ: the marginal rays cross the axis about
-# 3 λ further from the mirror (spherical aberration). After the focus the Pulse spreads out
+# 3 λ closer to the mirror (spherical aberration). After the focus the Pulse spreads out
 # again, passes back through the (soft) Line Source and leaves through the left Edge.
 # ============================================
 
@@ -242,12 +252,101 @@ def concave_mirror() -> Project:
     return project(scene([mirror], [plane_pulse], [focal_plane]), duration_periods=180)
 
 
+# ============================================
+# COOKE TRIPLET AND SINGLE LENS
+# Both have f = 100 µm and their image plane at the same place, and each is an Optical Axis of its
+# own, so that one click exchanges them. A straight and a 20° Gaussian Beam. The Probe stands in the
+# image plane across both foci, which are 36 µm apart: pushed 8 µm or more upwards it has only that
+# of the tilted beam.
+# ============================================
+
+SHOWCASE_PLAYBACK_SPEED = 20.0  # [Periods/s] the fastest: 20 s and 70 s from start to end
+PLACE_DIGITS = 9  # [-] decimal places of a length in m: whole nanometres
+
+
+def named_axis(name: str, lenses, lens_names, front_x: float, y: float, enabled=True):
+    """An Optical Axis with the Lenses of a table on it, the first vertex at (front_x, y) [m]."""
+    axis = showcases.optical_axis(lenses, round(front_x, PLACE_DIGITS), y)
+    entries = tuple(
+        dataclasses.replace(entry, element=dataclasses.replace(entry.element, name=lens_name))
+        for entry, lens_name in zip(axis.entries, lens_names, strict=True)
+    )
+    return dataclasses.replace(axis, name=name, entries=entries, enabled=enabled)
+
+
+def cooke_triplet() -> Project:
+    beams = ("straight", "tilted")
+    base = showcases.triplet_project("triplet", beams, CELLS_PER_WAVELENGTH)
+    centre_y = base.scene.height / 2  # [m]
+    triplet = named_axis(
+        "Cooke triplet",
+        showcases.TRIPLET,
+        ("Front crown", "Flint", "Rear crown"),
+        showcases.triplet_front_x("triplet"),
+        centre_y,
+    )
+    single_lens = named_axis(
+        "Single Lens instead",
+        showcases.SINGLE_LENS,
+        ("Single Lens",),
+        showcases.triplet_front_x("single"),
+        centre_y,
+        enabled=False,
+    )
+    image_plane = Probe(
+        name="Image plane",
+        pose=Pose(x=showcases.IMAGE_PLANE_X, y=centre_y + 18e-6),  # [m] midway between the foci
+        length=50e-6,  # [m]
+    )
+    return dataclasses.replace(
+        base,
+        scene=dataclasses.replace(
+            base.scene, optical_elements=(triplet, single_lens), probes=(image_plane,)
+        ),
+        display=DisplaySettings(gain=0.45, playback_speed=SHOWCASE_PLAYBACK_SPEED),
+    )
+
+
+# ============================================
+# TELESCOPE
+# A cemented triplet as the objective and a Plössl eyepiece on one Optical Axis. Of the two stars
+# only the one at 2° is on: both together would make fringes. Only the Intensity view is open,
+# because with the whole Scene in view a wavelength has about 2 pixels, which gives false patterns
+# (moiré) in the Field view.
+# ============================================
+
+
+def telescope() -> Project:
+    base = showcases.telescope_project("gaussian", ("straight", "tilted"), CELLS_PER_WAVELENGTH)
+    axis = named_axis(
+        "Telescope",
+        showcases.TELESCOPE,
+        (
+            *(f"Objective {number}" for number in range(1, 4)),
+            *(f"Eyepiece {number}" for number in range(1, 5)),
+        ),
+        showcases.TELESCOPE_FRONT_X,
+        base.scene.height / 2,
+    )
+    star_on_the_axis, star_at_2_degrees = base.scene.sources
+    sources = (dataclasses.replace(star_on_the_axis, enabled=False), star_at_2_degrees)
+    return dataclasses.replace(
+        base,
+        scene=dataclasses.replace(base.scene, optical_elements=(axis,), sources=sources),
+        display=DisplaySettings(
+            gain=0.6, playback_speed=SHOWCASE_PLAYBACK_SPEED, field_view_visible=False
+        ),
+    )
+
+
 EXAMPLES = {
     "plano_convex_lens": plano_convex_lens,
     "plano_convex_lens_2048": plano_convex_lens_2048,
     "double_slit": double_slit,
     "prism": prism,
     "concave_mirror": concave_mirror,
+    "cooke_triplet": cooke_triplet,
+    "telescope": telescope,
 }
 
 

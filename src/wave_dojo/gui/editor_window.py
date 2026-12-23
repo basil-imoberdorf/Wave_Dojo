@@ -3,7 +3,7 @@
 ``EditorWindow`` only connects its parts:
 
 - ``Document`` and ``ProjectFiles`` (``wave_dojo.app``): the open Project, its history and files,
-- ``FileMenu`` with its ``Dialogs``,
+- ``FileMenu`` with its ``Dialogs``, and the ``HelpWindow``,
 - ``ProjectTree`` and ``PropertiesPanel``: the nodes, and what the selected one is made of,
 - ``LinkedViews``: the Field view and Intensity view, showing the Project with its overlays, each
   below a ``ViewHeader`` with its display controls,
@@ -102,6 +102,7 @@ from wave_dojo.gui.builder import Builder, scene_hint
 from wave_dojo.gui.dialogs import Dialogs
 from wave_dojo.gui.event_loop import QtEventLoop
 from wave_dojo.gui.file_menu import FileMenu
+from wave_dojo.gui.help import HelpWindow
 from wave_dojo.gui.player import Player
 from wave_dojo.gui.precompute_bar import PrecomputeBar, status_texts
 from wave_dojo.gui.project_tree import ProjectTree
@@ -337,6 +338,10 @@ class EditorWindow(QMainWindow):
         self.grid_cells_action.setCheckable(True)
         self.grid_cells_action.toggled.connect(self.views.set_grid_cells_visible)
         view_menu.addAction("F&ullscreen", QKeySequence(Qt.Key.Key_F11), self.toggle_fullscreen)
+
+        self.help_window: HelpWindow | None = None  # built when it is first asked for
+        help_menu = self.menuBar().addMenu("&Help")
+        help_menu.addAction("&Controls, limits and examples", QKeySequence("F1"), self.show_help)
 
     def _connect_parts(self) -> None:
         self.tree.node_selected.connect(self.document.select)
@@ -697,6 +702,11 @@ class EditorWindow(QMainWindow):
         """Switch between fullscreen and what the window was before, normal or maximized."""
         self.setWindowState(self.windowState() ^ Qt.WindowState.WindowFullScreen)
 
+    def show_help(self) -> None:
+        if self.help_window is None:
+            self.help_window = HelpWindow()
+        self.help_window.bring_up()
+
     def restore_layout(self) -> bool:
         """Take over the layout of the last time. Call it before ``show``. Returns False if there
         is none, and the window keeps the default one."""
@@ -726,6 +736,8 @@ class EditorWindow(QMainWindow):
         self._save_layout()
         self.scope.save_place()
         self.scope.hide()
+        if self.help_window is not None:
+            self.help_window.close()
         self.precomputes.close()
         self.player.start_over()  # no more Frames
         self.files.close()

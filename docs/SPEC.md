@@ -8,7 +8,7 @@ What Wave Dojo is and how it behaves. This document changes rarely. Work package
 
 Wave Dojo lets a user build a 2D optical setup (Lenses, Curved Mirrors, prisms, stops and Sources) and watch how waves travel through it. It is a tool for **physically honest, qualitative visualization**: the picture must show the right physics, but numbers read off it are indicative only ([ADR 0003](adr/0003-qualitative-fidelity-target.md)).
 
-Consequences the user must understand, stated in the help window (planned, WP3.14):
+Consequences the user must understand, stated in the help window (F1), in plainer words (`gui/help.md`):
 
 - **Scaled-down optics.** A 4096² grid holds about 100–400 wavelengths. Every setup is a miniature of a real instrument, where diffraction is far stronger than in the real thing.
 - **2D means cylindrical.** Every shape is the cross-section of an infinitely long cylinder, so a circular Lens behaves as a cylindrical lens. A Point Source in 2D fades as 1/√r and leaves a trailing wake behind its wavefront.
@@ -93,7 +93,7 @@ The **Material Library** holds named transparent Materials with Sellmeier coeffi
   | Exact discrete reflection coefficient | 5.3·10⁻⁴ | 8.2·10⁻⁴ | 2.5·10⁻³ | 5% | 33% |
   | Pulse Gaussian Beam, measured at 6 cells per wavelength (V4) | 5.9·10⁻⁴ | 8.7·10⁻⁴ | – | – | – |
 
-  §7 V4 allows 2% and 5%. **Grazing incidence is the weak spot** of any sponge: a wave running nearly parallel to an absorbing Edge is partly reflected (the help window should say so). A broadband Wave Packet also carries other frequencies, which reflect more: up to 9·10⁻³ at half the design frequency (0–45°). Glass at the Edge reflects less than vacuum.
+  §7 V4 allows 2% and 5%. **Grazing incidence is the weak spot** of any sponge: a wave running nearly parallel to an absorbing Edge is partly reflected (the help window says so). A broadband Wave Packet also carries other frequencies, which reflect more: up to 9·10⁻³ at half the design frequency (0–45°). Glass at the Edge reflects less than vacuum.
 - **Other wavelengths** than the Design Wavelength λ_D meet the same layer (WP2.5b). Exact discrete reflection coefficient, worst angle from 0° to 45°, 10 cells per shortest wavelength:
 
   | Source's wavelength | 450 nm | 650 nm | 400 nm | 800 nm | 800 nm |
@@ -309,10 +309,10 @@ Dark theme throughout: the window background, panels, menus, dialogs and control
 
 **Menu bar.**
 - **File:** New, Open, Open Recent (the last 8 files opened or saved), Save, Save As, Quit. New, Open and Quit first ask "Save changes?" when the Scene or the Simulation settings differ from the saved file. Starting the application without a file opens a new Project.
-  - **Examples** *(planned, WP3.14)*: the Projects in `examples/`. They open without a file, so Save asks for a name and can't overwrite them.
+  - **Examples:** the Projects in `examples/`, by their titles. The tooltip of each says what it shows. They open without a file, so Save asks for a name and can't overwrite them. Like New, opening one doesn't count as an unsaved change, and it isn't listed under Open Recent. `uv sync` installs Wave Dojo from the repository itself, so the folder is there in every clone.
 - **Edit:** Undo, Redo, Rename (F2), Duplicate, Delete, Move up, Move down, Switch off or Switch on (H), Reverse, Detach from axis, and Remove axis, keep elements. All but the first two act on the selected node and are also the context menu of the Project tree.
 - **View:** show or hide each panel and view, fit the Scene, show or hide the Scene overlays, show or hide the grid cells, fullscreen (F11).
-- **Help** *(planned, WP3.14)*: one window (F1) with the controls and the known limits (§1).
+- **Help:** one window (F1) with the controls, the known limits (§1) and what the examples show. It is a window of its own that can stay open beside the editor, and Esc or F1 closes it. Its text is in `gui/help.md` and nowhere else: the README links to it, and the tooltips of the examples are taken from it.
 - **Recovery copy:** after every edit the Project is also written to the user's local application folder. A normal exit removes the copy, and so does saving or undoing back to the saved state, as there is nothing to recover then. If one is left over from a crash, the next start offers to open it, to delete it, or to ask again next time. (A crash in the GPU driver ends the whole process.) An opened copy has unsaved changes, and Save writes to the file it came from. Every running copy of the application has its own recovery copy, and only those whose process has ended are offered.
 
 **Layout.** Three sections: the Project tree above the Properties panel on the left, the views and the transport in the middle, the Builder on the right.

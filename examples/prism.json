@@ -16,6 +16,8 @@
     "optical_elements": [
       {
         "type": "basic_shape",
+        "name": "",
+        "enabled": true,
         "pose": {
           "x": 2.86e-05,
           "y": 3.08e-05,
@@ -46,6 +48,8 @@
     ],
     "sources": [
       {
+        "name": "",
+        "enabled": true,
         "pose": {
           "x": 7.536740972927079e-06,
           "y": 2.8495009666446294e-05,
@@ -55,13 +59,15 @@
         "shape": {
           "type": "gaussian_beam",
           "waist": 2.2e-06,
-          "focus_distance": null
+          "focus_distance": null,
+          "one_sided": false
         },
         "time_signal": {
           "type": "continuous_wave",
           "ramp_time": 5.5038075707695096e-15
         },
-        "start_time": 0.0
+        "start_time": 0.0,
+        "wavelength": null
       }
     ],
     "probes": []
@@ -75,6 +81,8 @@
     "intensity_colormap": "magma",
     "gain": 1.0,
     "scale_mode": "fixed",
+    "intensity_gain": null,
+    "intensity_scale_mode": null,
     "playback_speed": 5.0,
     "field_view_visible": true,
     "intensity_view_visible": true
