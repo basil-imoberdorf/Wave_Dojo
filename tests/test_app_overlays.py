@@ -30,6 +30,7 @@ from wave_dojo.model import (
     ContinuousWave,
     CurvedMirror,
     CustomIndexMaterial,
+    DiffractionGrating,
     EdgeKind,
     Edges,
     Ellipse,
@@ -181,6 +182,35 @@ def test_points_half_a_cell_beside_the_outline_are_inside_and_outside(name):
         assert np.count_nonzero(clear) >= len(clear) / 2
         inside = contains(element, *element.pose.to_local(*points[clear].T))
         assert np.array_equal(inside, distance[clear] > 0)
+
+
+GRATING = DiffractionGrating(spacing=1.1e-6, slit_width=0.4e-6, slit_count=6, thickness=1.3e-6)
+
+
+def test_a_grating_has_an_outline_for_every_bar():
+    """Of the same cells as the rasterizer fills."""
+    element = BasicShape(pose=OFF_CENTRE, geometry=GRATING, material=MIRROR)
+    (outline,) = node_outlines(element, NodePath(NodeGroup.OPTICAL_ELEMENTS, 0), PIXEL, scene_of())
+    assert len(outline.lines) == 7 and all(line.closed for line in outline.lines)
+    filled = rasterize(scene_of(element)).reflective_mask
+    centres = (np.arange(filled.shape[0]) + 0.5) * CELL  # [m]
+    x, y = np.meshgrid(centres, centres, indexing="ij")
+    distances = [signed_distance(line, x, y) for line in outline.lines]
+    distance = np.max(distances, axis=0) / CELL  # [cells]
+    assert np.count_nonzero(distance >= 0.5) > 500
+    assert np.all(filled[distance >= 0.5])
+    assert not np.any(filled[distance <= -0.5])
+
+
+def test_the_bars_of_a_grating_become_one_rectangle_when_they_are_too_small_to_see():
+    element = BasicShape(pose=OFF_CENTRE, geometry=GRATING, material=MIRROR)
+    path = NodePath(NodeGroup.OPTICAL_ELEMENTS, 0)
+    for pixels, line_count in ((8.1, 7), (7.9, 1)):  # [px] a spacing on the screen
+        (outline,) = node_outlines(element, path, GRATING.spacing / pixels, scene_of())
+        assert len(outline.lines) == line_count
+        points = np.concatenate([line.points for line in outline.lines])  # [m]
+        _, local_y = element.pose.to_local(*points.T)
+        assert np.ptp(local_y) == pytest.approx(GRATING.height, rel=1e-9)
 
 
 def test_an_attached_element_is_outlined_where_it_is_rasterized():
@@ -368,6 +398,17 @@ def test_a_source_over_a_lens_is_hit_near_its_line_and_the_lens_elsewhere():
         arrow = 6e-6 + 0.8 * ARROW_LENGTH * pixel_size  # [m]
         assert node_at_point(project, arrow, 6e-6, pixel_size) == source_path
     assert node_at_point(project, 1e-6, 1e-6, PIXEL) is None
+
+
+def test_a_grating_is_hit_in_its_slits_too():
+    grating = BasicShape(pose=Pose(x=6e-6, y=6e-6, angle=0.4), geometry=GRATING, material=MIRROR)
+    project = project_of(scene_of(grating))
+    path = NodePath(NodeGroup.OPTICAL_ELEMENTS, 0)
+    pixel_size = PIXEL / 100
+    for local_y in np.linspace(-0.49, 0.49, 41) * GRATING.height:
+        assert node_at_point(project, *grating.pose.to_scene(0.0, local_y), pixel_size) == path
+    beyond = GRATING.height / 2 + 1.1 * HIT_DISTANCE * pixel_size  # [m]
+    assert node_at_point(project, *grating.pose.to_scene(0.0, beyond), pixel_size) is None
 
 
 def test_the_lower_one_in_the_tree_is_hit_where_two_elements_overlap():

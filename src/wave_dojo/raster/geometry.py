@@ -5,9 +5,11 @@ Each placed Optical Element (a Lens, Curved Mirror or Basic Shape) is described 
 - ``contains(element, local_x, local_y)``: a boolean array saying which points [m], given in the
   local frame, lie inside it. Points on the boundary count as inside,
 - ``boundary_points(element, spacing)``: points everywhere on its boundary, for the rasterizer,
-- ``outline_points(element, tolerance)``: its boundary as one closed line, for the interface. Both
-  take a surface's points from the formula of the inside test, so what is drawn is what the grid
-  holds.
+- ``outlines(element, tolerance)``: its boundary as closed lines, for the interface: one, and for a
+  Diffraction grating one for every bar. Both take a surface's points from the formula of the inside
+  test, so what is drawn is what the grid holds,
+- ``covers(element, local_x, local_y)``: which points belong to it for the user, who can take hold
+  of a grating by its slits, too.
 
 The conventions are those of ``wave_dojo.model.elements``: a Lens or Curved Mirror has its front
 vertex at local x = -t/2, light travels along local +x, and a radius R > 0 has its centre of
@@ -22,6 +24,7 @@ from wave_dojo.model import (
     BasicShape,
     Circle,
     CurvedMirror,
+    DiffractionGrating,
     Ellipse,
     Lens,
     Polygon,
@@ -95,6 +98,13 @@ def local_bounds(element: PlacedElement) -> tuple[float, float, float, float]:
             x_values = [x for x, _ in polygon.vertices]
             y_values = [y for _, y in polygon.vertices]
             return (min(x_values), max(x_values), min(y_values), max(y_values))
+        case BasicShape(geometry=DiffractionGrating() as grating):
+            return (
+                -grating.thickness / 2,
+                grating.thickness / 2,
+                -grating.height / 2,
+                grating.height / 2,
+            )
     raise TypeError(f"Cannot rasterize a {type(element).__name__}")
 
 
@@ -139,7 +149,18 @@ def contains(element: PlacedElement, local_x: np.ndarray, local_y: np.ndarray) -
             return scaled_x * scaled_x + scaled_y * scaled_y <= 1.0
         case BasicShape(geometry=Polygon() as polygon):
             return _polygon_contains(polygon.vertices, local_x, local_y)
+        case BasicShape(geometry=DiffractionGrating() as grating):
+            return _grating_contains(grating, local_x, local_y)
     raise TypeError(f"Cannot rasterize a {type(element).__name__}")
+
+
+def covers(element: PlacedElement, local_x: float, local_y: float) -> bool:
+    """Whether a point [m], in the element's local frame, belongs to the element for the user: it
+    lies inside it, or in a slit of a Diffraction grating."""
+    if isinstance(element, BasicShape) and isinstance(element.geometry, DiffractionGrating):
+        x_min, x_max, y_min, y_max = local_bounds(element)
+        return x_min <= local_x <= x_max and y_min <= local_y <= y_max
+    return bool(contains(element, np.float64(local_x), np.float64(local_y)))
 
 
 def cemented_contains(
@@ -183,6 +204,17 @@ def _polygon_contains(
     return inside
 
 
+def _grating_contains(
+    grating: DiffractionGrating, local_x: np.ndarray, local_y: np.ndarray
+) -> np.ndarray:
+    """A point is inside if it is in the bar whose middle is nearest along y."""
+    half_count = grating.slit_count / 2  # [-]
+    nearest_bar = np.floor(local_y / grating.spacing + (half_count + 0.5))  # [-]
+    nearest_bar = np.clip(nearest_bar, 0.0, float(grating.slit_count))
+    offset = local_y - (nearest_bar - half_count) * grating.spacing  # [m]
+    return (np.abs(offset) <= grating.bar_width / 2) & (np.abs(local_x) <= grating.thickness / 2)
+
+
 def boundary_points(element: PlacedElement, spacing: float) -> tuple[np.ndarray, np.ndarray]:
     """Points (local_x, local_y) [m] along the element's whole boundary, in its local frame.
 
@@ -213,31 +245,42 @@ def boundary_points(element: PlacedElement, spacing: float) -> tuple[np.ndarray,
                 [(front_x, front_y), (rear_x, front_y), *_rims(front_x, rear_x, front_y, spacing)]
             )
         case BasicShape(geometry=Rectangle() as rectangle):
-            half_width = rectangle.width / 2  # [m]
-            half_height = rectangle.height / 2  # [m]
-            corners = (
-                (-half_width, -half_height),
-                (half_width, -half_height),
-                (half_width, half_height),
-                (-half_width, half_height),
-            )
-            return _polygon_points(corners, spacing)
+            return _polygon_points(_corners(rectangle.width, rectangle.height), spacing)
         case BasicShape(geometry=Circle() as circle):
             return _ellipse_points(circle.radius, circle.radius, spacing)
         case BasicShape(geometry=Ellipse() as ellipse):
             return _ellipse_points(ellipse.semi_axis_x, ellipse.semi_axis_y, spacing)
         case BasicShape(geometry=Polygon() as polygon):
             return _polygon_points(polygon.vertices, spacing)
+        case BasicShape(geometry=DiffractionGrating() as grating):
+            bar_x, bar_y = _polygon_points(_corners(grating.thickness, grating.bar_width), spacing)
+            positions = np.array(grating.bar_positions())  # [m]
+            return np.tile(bar_x, len(positions)), np.add.outer(positions, bar_y).ravel()
     raise TypeError(f"Cannot rasterize a {type(element).__name__}")
 
 
-def outline_points(element: PlacedElement, tolerance: float) -> tuple[np.ndarray, np.ndarray]:
-    """The element's outline as one closed line in its local frame: the corners (local_x, local_y)
-    [m] of a polygon, in order, the first one not repeated at the end.
+def _corners(width: float, height: float) -> tuple[tuple[float, float], ...]:
+    """Those of a rectangle [m] around the local origin, counter-clockwise."""
+    right, top = width / 2, height / 2  # [m]
+    return (-right, -top), (right, -top), (right, top), (-right, top)
+
+
+def outlines(element: PlacedElement, tolerance: float) -> list[tuple[np.ndarray, np.ndarray]]:
+    """The element's outline as closed lines in its local frame. Each is given by the corners
+    (local_x, local_y) [m] of a polygon, in order, the first one not repeated at the end.
 
     The corners lie on the true boundary, and no point of the boundary is further than
-    ``tolerance`` [m] from the line. Straight pieces have no points between their ends.
+    ``tolerance`` [m] from the lines. Straight pieces have no points between their ends.
     """
+    if isinstance(element, BasicShape) and isinstance(element.geometry, DiffractionGrating):
+        grating = element.geometry
+        bar_x, bar_y = np.array(_corners(grating.thickness, grating.bar_width)).T
+        return [(bar_x, position + bar_y) for position in grating.bar_positions()]
+    return [_outline_points(element, tolerance)]
+
+
+def _outline_points(element: PlacedElement, tolerance: float) -> tuple[np.ndarray, np.ndarray]:
+    """``outlines`` for an element in one piece."""
     match element:
         case Lens():
             surfaces = (
@@ -250,12 +293,8 @@ def outline_points(element: PlacedElement, tolerance: float) -> tuple[np.ndarray
                 (element.radius, element.conic, element.thickness / 2),
             )
         case BasicShape(geometry=Rectangle() as rectangle):
-            half_width = rectangle.width / 2  # [m]
-            half_height = rectangle.height / 2  # [m]
-            return (
-                np.array([-half_width, half_width, half_width, -half_width]),
-                np.array([-half_height, -half_height, half_height, half_height]),
-            )
+            corners = np.array(_corners(rectangle.width, rectangle.height))
+            return corners[:, 0], corners[:, 1]
         case BasicShape(geometry=Circle(radius=radius)):
             chord = _chord_length(radius, 2 * math.pi * radius, tolerance)  # [m]
             x, y = _ellipse_points(radius, radius, chord)

@@ -75,7 +75,7 @@ An Optical Element with one surface defined like a Lens surface and a reflective
 _Avoid_: Concave/convex object
 
 **Basic Shape**:
-An Optical Element defined by simple geometry (rectangle, circle, ellipse, polygon), used for prisms, stops and blockers.
+An Optical Element defined by simple geometry (rectangle, circle, ellipse, polygon, Diffraction grating), used for prisms, stops, blockers and gratings.
 _Avoid_: Primitive, generic object
 
 **Diffraction grating**:

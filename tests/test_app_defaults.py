@@ -23,6 +23,7 @@ from wave_dojo.model import (
     LibraryMaterial,
     Pose,
     Probe,
+    ReflectiveMaterial,
     Scene,
     period,
 )
@@ -113,6 +114,22 @@ def test_lens_presets_have_the_scene_height_as_focal_length(item, wavelength):
         assert thinnest == pytest.approx(2 * wavelength, abs=0.51 * tidy_step(wavelength))
         aperture = lens.clear_aperture / scene.height  # [-]
         assert aperture == pytest.approx(0.6, abs=0.005)
+
+
+def test_a_new_grating_splits_green_and_blue_light_into_two_orders():
+    for height in range(34, 134):
+        scene = scene_of_height(height)
+        shape = builder_node(BuilderItem.DIFFRACTION_GRATING, scene, 0.0, 0.0)
+        grating = shape.geometry
+        assert shape.material == ReflectiveMaterial()
+        assert grating.spacing == 0.8e-6 and grating.slit_width == 0.4e-6
+        assert grating.thickness == WAVELENGTH
+        assert grating.height == pytest.approx(0.6 * scene.height, abs=0.4001e-6)  # half a slit
+    for wavelength in WAVELENGTHS:
+        scene = scene_of_height(60, wavelength)
+        spacing = builder_node(BuilderItem.DIFFRACTION_GRATING, scene, 0.0, 0.0).geometry.spacing
+        for color in (0.85 * wavelength, wavelength):  # [m]
+            assert color < spacing < 2 * color
 
 
 def test_lens_presets_have_their_shapes():

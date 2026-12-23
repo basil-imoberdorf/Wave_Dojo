@@ -78,6 +78,11 @@ DESCRIPTIONS = {
         "A shape with any corners. It starts as a triangle of glass, a prism, and its corners can "
         f"be changed in the Properties panel. {_MATERIALS}"
     ),
+    BuilderItem.DIFFRACTION_GRATING: (
+        "A row of mirrors with slits between them. Splits a beam from the left into several beams, "
+        "called orders. The closer the slits, the larger the angles between them. Its Material can "
+        "also be an absorber, or glass, which wastes less light."
+    ),
     BuilderItem.OPTICAL_AXIS: (
         "A line that keeps Lenses and mirrors in a row. It runs from the left Edge through "
         "the whole Scene, and you choose its height. What you drop near it, or drag there, is "

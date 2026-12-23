@@ -13,6 +13,7 @@ from wave_dojo.model import (
     ContinuousWave,
     CurvedMirror,
     CustomIndexMaterial,
+    DiffractionGrating,
     DisplaySettings,
     EdgeKind,
     Edges,
@@ -127,6 +128,9 @@ def test_lens_negative_size_is_rejected(field_name):
         lambda: Rectangle(width=-1e-6, height=1e-6),
         lambda: Circle(radius=0.0),
         lambda: Ellipse(semi_axis_x=1e-6, semi_axis_y=-1e-6),
+        lambda: make_grating(spacing=0.0),
+        lambda: make_grating(slit_width=-1e-6),
+        lambda: make_grating(thickness=0.0),
         lambda: LineSource(length=-1e-6),
         lambda: GaussianBeam(waist=0.0),
         lambda: Probe(pose=Pose(), length=-1e-6),
@@ -284,6 +288,43 @@ def test_the_edge_thickness_with_conic_surfaces():
     assert lens.edge_thickness == pytest.approx((3 - 14 / 18 - 1) * 1e-6, rel=1e-12)
     with pytest.raises(ProjectError, match="edge thickness"):
         replace(lens, centre_thickness=1.7e-6)
+
+
+# ============================================
+# Diffraction gratings
+# ============================================
+
+
+def make_grating(**changes) -> DiffractionGrating:
+    values = dict(spacing=0.8e-6, slit_width=0.3e-6, slit_count=4, thickness=0.5e-6)
+    return DiffractionGrating(**(values | changes))
+
+
+def test_a_grating_ends_in_a_bar_on_both_sides():
+    grating = make_grating()
+    positions = grating.bar_positions()
+    assert len(positions) == 5
+    assert positions == pytest.approx([-1.6e-6, -0.8e-6, 0.0, 0.8e-6, 1.6e-6], abs=1e-18)
+    assert grating.bar_width == pytest.approx(0.5e-6, abs=0)
+    assert grating.height == pytest.approx(4 * 0.8e-6 + 0.5e-6, abs=0)  # N d + (d − slit width)
+    assert grating.height == pytest.approx(positions[-1] - positions[0] + 0.5e-6, abs=0)
+    assert grating.x_extent() == (-0.25e-6, 0.25e-6)
+
+
+@pytest.mark.parametrize("slit_width", [0.8e-6, 0.9e-6])
+def test_slits_as_wide_as_the_spacing_leave_no_bars(slit_width):
+    with pytest.raises(ProjectError, match="slit_width must be less than the spacing"):
+        make_grating(slit_width=slit_width)
+
+
+@pytest.mark.parametrize("slit_count", [0, -3, 2.5, 2001, math.inf])
+def test_the_number_of_slits_must_be_a_whole_one_within_the_limits(slit_count):
+    with pytest.raises(ProjectError, match="slit_count must be a whole number from 1 to 2,000"):
+        make_grating(slit_count=slit_count)
+
+
+def test_a_whole_number_of_slits_is_stored_as_an_integer():
+    assert type(make_grating(slit_count=5.0).slit_count) is int
 
 
 # ============================================

@@ -16,6 +16,7 @@ from wave_dojo.model import (
     Circle,
     CurvedMirror,
     CustomIndexMaterial,
+    DiffractionGrating,
     Edges,
     Ellipse,
     Lens,
@@ -27,7 +28,7 @@ from wave_dojo.model import (
     Scene,
     surface_sag,
 )
-from wave_dojo.raster.geometry import boundary_points, contains, outline_points, surface_sag_array
+from wave_dojo.raster.geometry import boundary_points, contains, outlines, surface_sag_array
 
 CELL_SIZE = 100e-9  # [m]
 CELLS = 256  # [-] per axis
@@ -97,8 +98,12 @@ LENSES = {
             Polygon(vertices=[(-4e-6, -3e-6), (5e-6, -3e-6), (0.0, 5e-6)]),
             0.5 * 9e-6 * 8e-6,
         ),
+        (
+            DiffractionGrating(spacing=1.6e-6, slit_width=0.9e-6, slit_count=5, thickness=4e-6),
+            6 * 0.7e-6 * 4e-6,  # the bars alone
+        ),
     ],
-    ids=["circle", "ellipse", "triangle"],
+    ids=["circle", "ellipse", "triangle", "grating"],
 )
 def test_transparent_basic_shape_area(geometry, expected_area):
     scene = periodic_scene(BasicShape(pose=CENTRE, geometry=geometry, material=GLASS))
@@ -343,7 +348,7 @@ def test_the_outline_stays_close_to_the_surface(radius, conic, half, tolerance):
     mirror = CurvedMirror(
         pose=CENTRE, radius=radius, conic=conic, clear_aperture=2 * half, thickness=thickness
     )
-    x, y = outline_points(mirror, tolerance)  # [m]
+    ((x, y),) = outlines(mirror, tolerance)  # [m]
     sag = x + thickness / 2  # [m] on the front
     on_front = np.abs(sag - surface_sag_array(radius, y, conic)) < 1e-9 * thickness
     assert np.ptp(y[on_front]) == pytest.approx(2 * half)

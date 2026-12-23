@@ -30,6 +30,7 @@ in tree order):
     Circle: radius [m]
     Ellipse: semi-axis x [m], semi-axis y [m]
     Polygon: none (vertices in ``polygon_vertices``)
+    Diffraction grating: half thickness [m], half width of a bar [m], spacing [m], slits [-]
 - ``poses`` (float64, n × 4): x [m], y [m], cos(angle) [-], sin(angle) [-].
 - ``sample_boxes`` (int64, n × 4): first and last sample along x, first and last along y,
   inclusive, on the visible Scene's sample grid. Samples outside the box are never tested.
@@ -53,6 +54,7 @@ KIND_RECTANGLE = 2
 KIND_CIRCLE = 3
 KIND_ELLIPSE = 4
 KIND_POLYGON = 5
+KIND_GRATING = 6
 
 SAMPLES_PER_CELL_AXIS = 4  # [-] must equal rasterize.SAMPLES_PER_CELL_AXIS (checked there)
 STRIP_CELLS = 8  # [-] cell columns per parallel work item
@@ -111,6 +113,16 @@ def _contains(
         scaled_x = local_x / parameters[element, 0]  # [-]
         scaled_y = local_y / parameters[element, 1]  # [-]
         return scaled_x * scaled_x + scaled_y * scaled_y <= 1.0
+    if kind == KIND_GRATING:  # same as geometry._grating_contains
+        if not abs(local_x) <= parameters[element, 0]:
+            return False
+        spacing = parameters[element, 2]  # [m]
+        slit_count = parameters[element, 3]  # [-]
+        half_count = slit_count / 2  # [-]
+        nearest_bar = _clip(
+            np.floor(local_y / spacing + (half_count + 0.5)), 0.0, slit_count
+        )  # [-]
+        return abs(local_y - (nearest_bar - half_count) * spacing) <= parameters[element, 1]
     # KIND_POLYGON: even-odd rule, edges half-open in y (geometry._polygon_contains)
     inside = False
     first_vertex = polygon_offsets[element]

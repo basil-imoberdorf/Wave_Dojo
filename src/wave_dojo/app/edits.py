@@ -67,6 +67,7 @@ from wave_dojo.model import (
     AxisEntry,
     BasicShape,
     CurvedMirror,
+    DiffractionGrating,
     DisplaySettings,
     GaussianBeam,
     Lens,
@@ -204,6 +205,7 @@ _TYPE_NAMES = {
     PointSource: "Point Source",
     LineSource: "Line Source",
     GaussianBeam: "Gaussian Beam",
+    DiffractionGrating: "Diffraction Grating",
 }
 _NUMBERED_NAME = re.compile(r"(?P<base>.*\S)\s+\d+", re.DOTALL)
 
@@ -212,7 +214,8 @@ def type_name(node: Node) -> str:
     """What kind of node this is, as shown to the user. A Basic Shape is called after its
     geometry ("Rectangle"), a Source after its shape ("Gaussian Beam")."""
     if isinstance(node, BasicShape):
-        return type(node.geometry).__name__
+        kind = type(node.geometry)
+        return _TYPE_NAMES.get(kind, kind.__name__)
     if isinstance(node, Source):
         return _TYPE_NAMES[type(node.shape)]
     return _TYPE_NAMES[type(node)]
@@ -379,7 +382,7 @@ def reversed_element(element: AttachableElement) -> AttachableElement:
             turned = tuple((0.0 - x, 0.0 - y) for x, y in vertices)  # [m]
             return replace(element, geometry=Polygon(vertices=turned))
         case BasicShape():
-            return element  # a rectangle, circle or ellipse, centred on its origin
+            return element  # all others are symmetric about their origin
     raise TypeError(f"not an Optical Element with a front and a rear: {element!r}")
 
 

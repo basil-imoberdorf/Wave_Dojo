@@ -24,6 +24,7 @@ from wave_dojo.model import (
     ContinuousWave,
     CurvedMirror,
     CustomIndexMaterial,
+    DiffractionGrating,
     DisplaySettings,
     Ellipse,
     GaussianBeam,
@@ -38,12 +39,14 @@ from wave_dojo.model import (
     Project,
     ProjectError,
     Rectangle,
+    ReflectiveMaterial,
     Scene,
     SimulationSettings,
     Source,
     period,
     surface_sag,
 )
+from wave_dojo.model.elements import MAXIMUM_SLIT_COUNT
 
 # ============================================
 # NEW PROJECT
@@ -130,6 +133,7 @@ class BuilderItem(StrEnum):
     CIRCLE = "Circle"
     ELLIPSE = "Ellipse"
     POLYGON = "Polygon"
+    DIFFRACTION_GRATING = "Diffraction Grating"
     OPTICAL_AXIS = "Optical Axis"
     POINT_SOURCE = "Point Source"
     LINE_SOURCE = "Line Source"
@@ -155,6 +159,7 @@ BASIC_SHAPES = (
     BuilderItem.CIRCLE,
     BuilderItem.ELLIPSE,
     BuilderItem.POLYGON,
+    BuilderItem.DIFFRACTION_GRATING,
 )
 SOURCES = (BuilderItem.POINT_SOURCE, BuilderItem.LINE_SOURCE, BuilderItem.GAUSSIAN_BEAM)
 
@@ -182,11 +187,16 @@ RECTANGLE_SIZE = (0.2, 0.6)  # along x and y
 CIRCLE_RADIUS = 0.15
 ELLIPSE_SEMI_AXES = (0.1, 0.2)  # along x and y
 PRISM_SIDE = 0.5
+GRATING_HEIGHT = 0.6
 LINE_SOURCE_LENGTH = 0.6
 GAUSSIAN_BEAM_WAIST = 0.1
 PROBE_LENGTH = 0.6
 
 MINIMUM_THICKNESS = 2.0  # [Design Wavelengths] of a Lens at its thinnest place, and of a mirror
+# [Design Wavelengths] d. The first orders leave at 43° and there is no second one, also for blue
+# light at 0.85 of the Design Wavelength (WP4.1)
+GRATING_SPACING = 1.45
+GRATING_THICKNESS = 1.0  # [Design Wavelengths]
 SOURCE_AMPLITUDE = 1.0  # [u]
 CONIC_DECIMALS = 4  # [-] of a calculated conic constant: right to 0.001 wavelengths at the rim
 
@@ -291,9 +301,25 @@ def _basic_shape(item: BuilderItem, scene: Scene, lengths: _TidyLengths) -> Basi
             base_y = lengths.heights(-PRISM_SIDE * math.sqrt(3) / 6)  # [m]
             apex_y = lengths.heights(PRISM_SIDE * math.sqrt(3) / 3)  # [m]
             geometry = Polygon(vertices=((-half_side, base_y), (half_side, base_y), (0.0, apex_y)))
+        case BuilderItem.DIFFRACTION_GRATING:
+            return BasicShape(geometry=_grating(scene, lengths), material=ReflectiveMaterial())
         case _:
             raise ValueError(f"{item} is not a Basic Shape")
     return BasicShape(geometry=geometry, material=default_glass(scene.design_wavelength))
+
+
+def _grating(scene: Scene, lengths: _TidyLengths) -> DiffractionGrating:
+    """Bars as wide as the slits, so N slits are N d + d/2 high [m]. The thickness isn't rounded: it
+    is exactly one Design Wavelength."""
+    spacing = lengths.tidy(GRATING_SPACING * scene.design_wavelength)  # [m]
+    slit_width = spacing / 2  # [m]
+    slit_count = round((GRATING_HEIGHT * scene.height - slit_width) / spacing)  # [-]
+    return DiffractionGrating(
+        spacing=spacing,
+        slit_width=slit_width,
+        slit_count=min(max(slit_count, 1), MAXIMUM_SLIT_COUNT),
+        thickness=GRATING_THICKNESS * scene.design_wavelength,
+    )
 
 
 def _source(item: BuilderItem, scene: Scene, pose: Pose, lengths: _TidyLengths) -> Source:

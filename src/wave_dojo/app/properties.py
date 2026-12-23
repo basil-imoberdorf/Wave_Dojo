@@ -65,6 +65,7 @@ from wave_dojo.model import (
     ContinuousWave,
     CurvedMirror,
     CustomIndexMaterial,
+    DiffractionGrating,
     DisplaySettings,
     EdgeKind,
     Edges,
@@ -249,8 +250,18 @@ def position_unit(extent_name: str, extent: float, relative: bool) -> Unit:
     )
 
 
+def _whole(number: Decimal, _wavelength: float) -> int:
+    """A typed number of things."""
+    if number != number.to_integral_value():
+        raise ValueError("it must be a whole number")
+    if abs(number) > 1e9:
+        raise OverflowError
+    return int(number)
+
+
 PERIODS_PER_SECOND = _as_it_is("Periods/s")
 PLAIN_NUMBER = _as_it_is("")
+WHOLE_NUMBER = Unit(symbol="", to_shown=_plain, to_model=_whole)
 
 
 # ============================================
@@ -480,6 +491,11 @@ GEOMETRY_OPTIONS = (
     _kind("Circle", Circle, _built(BuilderItem.CIRCLE, "geometry")),
     _kind("Ellipse", Ellipse, _built(BuilderItem.ELLIPSE, "geometry")),
     _kind("Polygon", Polygon, _built(BuilderItem.POLYGON, "geometry")),
+    _kind(
+        "Diffraction Grating",
+        DiffractionGrating,
+        _built(BuilderItem.DIFFRACTION_GRATING, "geometry"),
+    ),
 )
 SOURCE_SHAPE_OPTIONS = (
     _kind("Point Source", PointSource, _built(BuilderItem.POINT_SOURCE, "shape")),
@@ -914,6 +930,31 @@ FIELDS: dict[type, tuple[Entry, ...]] = {
             ),
             coordinates=(_length("x", "x"), _length("y", "y")),
         ),
+    ),
+    DiffractionGrating: (
+        _length(
+            "spacing",
+            "Spacing d",
+            "From the middle of one bar to the middle of the next one. Together with the\n"
+            "wavelength, it alone decides in which directions the light leaves: the closer the\n"
+            "bars, the larger the angles.",
+        ),
+        _length(
+            "slit_width",
+            "Slit width",
+            "Of every gap between two bars, less than the spacing. The bars take up the rest.\n"
+            "It decides how bright the orders are, but not where they go.",
+        ),
+        NumberField(
+            name="slit_count",
+            label="Number of slits",
+            unit=WHOLE_NUMBER,
+            tooltip=(
+                "There is one bar more than slits, so the grating ends in a bar on both sides.\n"
+                "The more slits the light covers, the sharper the orders."
+            ),
+        ),
+        _length("thickness", "Thickness", "Of the bars, along the element's x axis"),
     ),
     # ---- Materials ----
     LibraryMaterial: (),  # its name is the choice itself

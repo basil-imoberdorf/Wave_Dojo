@@ -181,7 +181,7 @@ Goal: **a white beam, made of red, green and blue, hits a grating and a prism si
 | Package | Status | Content |
 |---|---|---|
 | WP4.1 Study: do grating and prism convince? | done | Go: focused beams, a prism with V = 10, a reflective grating with d = 0.8 µm |
-| WP4.2 The diffraction grating | not started | A Basic Shape with any Material, rays of its orders |
+| WP4.2 The diffraction grating | built, timing open | A Basic Shape with any Material, rays of its orders, V7 |
 | WP4.3 Glass for several wavelengths | not started | Abbe number, ends of the valid range, n corrected for the grid |
 | WP4.4 One run per wavelength | not started | Precompute, Checkpoints, Previews, playback, estimates |
 | WP4.5 The Spectrum | not started | The wavelengths of the Scene, their colours, the choice on the Source |
@@ -274,7 +274,7 @@ Goal: **a white beam, made of red, green and blue, hits a grating and a prism si
   - **What the picture also shows,** for the help: a prism reflects 23% (n = 1.7) to 31% (N-SF11) at its front, so there are two more beams, one upwards and one through the base. The upper one is tinted, because it interferes with light that went round in the prism.
 
 ### WP4.2: The diffraction grating
-- [ ] **Status**: not started
+- [ ] **Status**: built, all criteria pass except the timing, which waits for an idle GPU (see Notes)
 - **Depends on:** WP4.1 (spacing and Material of a new one)
 - **Why now:** it needs neither colour nor dispersion, and is useful with a single wavelength at once.
 - **Deliverables:**
@@ -293,6 +293,17 @@ Goal: **a white beam, made of red, green and blue, hits a grating and a prism si
   - The grid is the same, bit for bit, as that of the same bars built from rectangles. Numba kernel and NumPy reference agree.
   - A glass grating that delays the light by half a wavelength sends clearly less light straight on than one of half the thickness. (The 40% per first order of the textbook holds for thin and coarse gratings only.)
   - Rasterization stays within its target (SPEC §8) with a grating of 100 slits.
+- **Notes (2026-12-23)**
+  - **Built:** `DiffractionGrating` (model, Project file, kernel and reference), `app/diffraction_orders.py` (angles and rays, without Qt), everything else through the tables that the other Basic Shapes use. Behaviour is in SPEC §5 (geometry, bars on the grid), §6 (Presets, rays, warnings, shape handles) and §7 (V7).
+  - **Measured:** the first orders are at most 0.32° off, for the default grating at 10 cells per wavelength, with the light along x, with both tilted by 20°, and with only the grating tilted by 12°. Of that, 0.27° is the grid's wavelength, which is 0.5% too long at 10 cells. Reflective default: 12% of the light in each first order, 30% straight on. Glass bars (n = 1.5): 51% straight on at a quarter wavelength of delay, 9.5% at half a wavelength, with 41% in each first order. With d = 2.2 µm it is 1.9%.
+  - **Light between the orders:** 1% of what passes for the default, 5% for a spacing of 14⅓ cells (numbers in SPEC §5). A spacing of a whole number of cells has none. The program doesn't suggest one, which would be a small addition if it bothers someone.
+  - **Suggestions that were taken:** both shape handles, 4 cells as the limit of the warning, rays also in front of reflective bars. Rays of order 0 are drawn, too.
+  - **Beyond the plan:** at most 2,000 slits, so that a slip of the keyboard can't freeze the program. At most 10 orders on each side are listed and drawn. Bars closer than 8 px are drawn as one rectangle. A click in a slit hits the grating.
+  - **For the user to judge:** the rays hold for light along the grating's own axis (decided in the plan). If only the grating is tilted, they point beside the real beams: the panel and the help say so.
+  - **For WP4.7:** `order_rays` takes the wavelength from the Scene. It needs to take one instead, and `OrderRay.wavelength` is there already. `RAY_COLOUR` in `gui/overlays.py` becomes the colour of the light. `MovingOutline.areas` has 16 boxes per ray (`Viewport.areas_along`), so 3 wavelengths and 6 rays make 288. Measure the Frame rate of a drag then.
+  - **For WP4.8:** the help has a section on Diffraction gratings.
+  - `raster/geometry.py` has `outlines` (several closed lines) instead of `outline_points`, and `covers` for what the user can take hold of, next to `contains` for the grid.
+  - **Not tested yet:** no timing test was run. Open are `tests/test_raster_speed.py` with its new case (100 slits, rotated, over the whole Scene, at 2048² and 4096²), the Frame rate while a grating with its rays is dragged, the full suite, and `-m performance`. Run were all tests of model, raster, app and GUI modules that the package touches, V7 and the glass grating. The performance scenarios with a window were not run.
 
 ### WP4.3: Glass for several wavelengths
 - [ ] **Status**: not started

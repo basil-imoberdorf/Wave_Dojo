@@ -51,6 +51,7 @@ from wave_dojo.model import (
     Circle,
     CurvedMirror,
     CustomIndexMaterial,
+    DiffractionGrating,
     Ellipse,
     Lens,
     OpticalAxis,
@@ -459,6 +460,12 @@ def test_what_looks_the_same_from_both_sides_cannot_be_reversed(project):
         node_at(project, element(0)),  # a biconvex Lens
         CurvedMirror(radius=math.inf, clear_aperture=9e-6, thickness=1e-6),
         BasicShape(geometry=Ellipse(semi_axis_x=1e-6, semi_axis_y=2e-6), material=GLASS),
+        BasicShape(
+            geometry=DiffractionGrating(
+                spacing=1e-6, slit_width=0.4e-6, slit_count=5, thickness=1e-6
+            ),
+            material=GLASS,
+        ),
         block("A", 1e-6),
     ]
     for node in symmetric:

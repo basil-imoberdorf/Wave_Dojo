@@ -40,6 +40,7 @@ from wave_dojo.model import (
     BasicShape,
     CurvedMirror,
     CustomIndexMaterial,
+    DiffractionGrating,
     Lens,
     LibraryMaterial,
     OpticalAxis,
@@ -221,6 +222,19 @@ def test_what_is_switched_off_touches_nothing():
         placement, axis = slide(middle, index, 0.0, -20)
         assert axis.entries[index].gap == 0.0 and "(limit)" in placement.text
         assert placement.contacts == () and "cemented" not in placement.text
+
+
+def test_nothing_is_cemented_to_a_grating():
+    """Its front looks like a rectangle's, but between the bars it is open."""
+    plate = BasicShape(geometry=Rectangle(width=4 * UM, height=10 * UM), material=GLASS)
+    grating = BasicShape(
+        geometry=DiffractionGrating(
+            spacing=1 * UM, slit_width=0.5 * UM, slit_count=9, thickness=1 * UM
+        ),
+        material=GLASS,
+    )
+    project = rail((5, plate), (0, grating), (0, plate))
+    assert [each.kind for each in scene_contacts(project.scene)] == [MISMATCHED, MISMATCHED]
 
 
 def test_shapes_and_mirrors_have_signs_too():

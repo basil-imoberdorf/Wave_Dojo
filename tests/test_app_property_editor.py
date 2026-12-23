@@ -60,6 +60,7 @@ from wave_dojo.model import (
     ContinuousWave,
     CurvedMirror,
     CustomIndexMaterial,
+    DiffractionGrating,
     DisplaySettings,
     EdgeKind,
     Edges,
@@ -228,6 +229,7 @@ def test_the_table_has_an_entry_for_every_attribute_of_the_model():
 
 
 T = period(WAVELENGTH)  # [s]
+GRATING = DiffractionGrating(spacing=0.8e-6, slit_width=0.4e-6, slit_count=9, thickness=0.5e-6)
 SCENE_IN_CODE = project_with().scene
 # (class, attribute): (node, its path, path of the value, what is done, the expected node).
 # What is done: a typed text, a chosen label in [brackets], True or False for a toggle.
@@ -347,6 +349,34 @@ CASES = {
         ("geometry", "vertices", 1, 1),
         "-1.3",
         shape(Polygon(vertices=((0, 0), (4e-6, -1.3e-6), (0, 4e-6)))),
+    ),
+    (DiffractionGrating, "spacing"): (
+        shape(GRATING),
+        ELEMENT,
+        ("geometry", "spacing"),
+        "1.1",
+        shape(replace(GRATING, spacing=1.1e-6)),
+    ),
+    (DiffractionGrating, "slit_width"): (
+        shape(GRATING),
+        ELEMENT,
+        ("geometry", "slit_width"),
+        "300 nm",
+        shape(replace(GRATING, slit_width=0.3e-6)),
+    ),
+    (DiffractionGrating, "slit_count"): (
+        shape(GRATING),
+        ELEMENT,
+        ("geometry", "slit_count"),
+        "17",
+        shape(replace(GRATING, slit_count=17)),
+    ),
+    (DiffractionGrating, "thickness"): (
+        shape(GRATING),
+        ELEMENT,
+        ("geometry", "thickness"),
+        "0.7",
+        shape(replace(GRATING, thickness=0.7e-6)),
     ),
     (CustomIndexMaterial, "refractive_index"): (
         LENS,
@@ -1129,6 +1159,18 @@ def test_another_change_of_the_document_leaves_the_draft_alone():
             "0",
             "Vertex 1 repeats the next vertex.",
         ),
+        (shape(GRATING), ("geometry", "slit_count"), "7.5", "Number of slits: it must be a whole "
+         "number."),
+        (shape(GRATING), ("geometry", "slit_count"), "0", "Number of slits must be a whole number "
+         "from 1 to 2,000, not 0."),
+        (shape(GRATING), ("geometry", "slit_count"), "5000", "Number of slits must be a whole "
+         "number from 1 to 2,000, not 5,000."),
+        (shape(GRATING), ("geometry", "slit_count"), "1e400", "Number of slits: the number is too "
+         "large."),
+        (shape(GRATING), ("geometry", "slit_width"), "0.9", "Slit width must be less than the "
+         "spacing of 0.8 µm, not 0.9 µm."),
+        (shape(GRATING), ("geometry", "spacing"), "0.4", "Slit width must be less than the "
+         "spacing of 0.4 µm, not 0.4 µm."),
     ],
 )  # fmt: skip
 def test_the_models_messages_in_the_words_of_the_panel(node, path, text, message):
@@ -1158,7 +1200,7 @@ def test_messages_of_the_settings():
 def test_no_message_names_an_attribute():
     """Whatever is typed, the user reads neither ``Lens.radius_1`` nor powers of ten of a metre."""
     nodes = [LENS, MIRROR, shape(Rectangle(width=1e-6, height=1e-6)), axis()]
-    nodes += [shape(Polygon(vertices=((0, 0), (4e-6, 0), (0, 4e-6))))]
+    nodes += [shape(Polygon(vertices=((0, 0), (4e-6, 0), (0, 4e-6)))), shape(GRATING)]
     nodes += [source(GaussianBeam(waist=2e-6), ContinuousWave(ramp_time=T))]
     project = project_with(*nodes, Probe(pose=Pose(), length=1e-6))
     texts = ("0", "-3", "1e400", "-1e400", "1e-400", "", "x", "1e200", "-1e200", "1e30")

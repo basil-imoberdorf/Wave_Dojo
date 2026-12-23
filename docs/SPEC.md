@@ -271,7 +271,8 @@ Project
 │   ├── optical_elements  (ordered = tree order; later wins in overlaps; each with an optional name, and enabled (bool))
 │   │     ├── Lens:          pose, R1, R2 [m, ±∞ allowed], K1, K2 [–] (`conic_1`, `conic_2`), centre_thickness [m], clear_aperture [m], material
 │   │     ├── Curved Mirror: pose, R [m], K [–] (`conic`), clear_aperture [m], thickness [m], material (reflective)
-│   │     ├── Basic Shape:   pose, rectangle | circle | ellipse | polygon (local vertices), material
+│   │     ├── Basic Shape:   pose, rectangle | circle | ellipse | polygon (local vertices) |
+│   │     │                  diffraction grating (spacing, slit width, number of slits, thickness), material
 │   │     └── Optical Axis:  pose, [ (gap [m], element), … ]
 │   ├── sources: name, enabled, pose, amplitude, wavelength [m] (null = Design Wavelength),
 │   │            shape (+ parameters, one_sided), time signal (+ parameters), start time
@@ -307,7 +308,8 @@ File encoding:
 - These keys all have defaults, so `format_version` stays 1 and files from M1 still load.
 - **`spectrum`** *(planned, WP4.5)*, in `scene`: a list of wavelengths [m], each with `enabled` and a `colour`, which is `null` if it follows the wavelength. Missing, it is 630, 532 and 467 nm. A Source's `wavelength` can be `"spectrum"`: it then emits all that are on, each with its full amplitude, and with the same ramp time or envelope width in s.
 - **`abbe_number`** *(planned, WP4.3)*, of a Custom n: `null` or missing if n is the same for all wavelengths.
-- **Diffraction grating** *(planned, WP4.2)*, a Basic Shape: N slits of a given width with the spacing d along local y, between N + 1 bars, centred on the local origin. It is as long along local x as its thickness, and N d + (d − slit width) high.
+- **Diffraction grating** (WP4.2), a Basic Shape: N slits of a given width with the spacing d along local y, between N + 1 bars, centred on the local origin. It is as long along local x as its thickness, and N d + (d − slit width) high. The slit width is less than d, and N is a whole number from 1 to 2,000. Only the bars are filled, exactly as if each were a rectangle: the slits keep what is beneath them. Nothing can be cemented to it, and it reflects no focal points.
+  - **Bars on the grid.** Reflective bars are staircases, so with a spacing that isn't a whole number of cells some are a cell wider than others. The mean spacing stays right, and so do the orders. The pattern repeats after a few spacings, which sends a little light in between: 1% of what passes with d = 0.8 µm and 55 nm cells (14.5 cells), next to nothing with 14 or 15 cells, and 5% with 14⅓ cells, where the strongest direction in between has 3% of the brightest order. A tilt of 20° spreads it out (0.2%). Glass bars have smoothed sides.
 
 **A new Project** (File → New, M2):
 
@@ -400,7 +402,7 @@ Dark theme throughout: the window background, panels, menus, dialogs and control
 - **A Probe is sampled only inside the visible Scene**, at two points per cell. Its curve ends at the Edge.
 
 **Right section: the Builder**, with three groups whose items are dragged onto a view:
-1. **Optical Elements:** Lens presets (biconvex, plano-convex, biconcave, plano-concave, meniscus, aspheric), Curved Mirror (concave, convex, parabolic), and Basic Shapes (rectangle, circle, ellipse, polygon), plus an Optical Axis.
+1. **Optical Elements:** Lens presets (biconvex, plano-convex, biconcave, plano-concave, meniscus, aspheric), Curved Mirror (concave, convex, parabolic), and Basic Shapes (rectangle, circle, ellipse, polygon, Diffraction grating), plus an Optical Axis.
 2. **Sources:** Point Source, Line Source, Gaussian Beam.
 3. **Probes:** Probe.
 
@@ -427,7 +429,7 @@ The defaults follow the Scene height H and are rounded to the tidy step (see *Ed
 | Optical Axis | horizontal, from the left Edge. Dropping it sets only the height, a double-click puts it on the centre line |
 | Rectangle, circle, ellipse, polygon | rectangle 0.2 × 0.6 H, circle of radius 0.15 H, ellipse with semi-axes 0.1 and 0.2 H, equilateral triangle (a prism) with side 0.5 H |
 | Line Source, Gaussian Beam | length 0.6 H, or waist 0.1 H and collimated. One-sided (§3.5) |
-| Diffraction grating *(planned, WP4.2)* | spacing 1 µm at 550 nm, slits half as wide, about 0.6 H high, one wavelength thick, reflective |
+| Diffraction grating | spacing 1.45 λ (0.8 µm at 550 nm), slits half as wide, about 0.6 H high, exactly one wavelength thick, reflective. So there is one order on each side, at 43°, also for blue light |
 | Material | N-BK7, or Custom n = 1.5 if the Design Wavelength is outside its valid range. Curved Mirrors are reflective |
 | All Sources | Continuous Wave with the default ramp, amplitude 1, emitting toward +x, starting at t = 0 |
 
@@ -471,7 +473,9 @@ A new item is named after its type with the lowest free number ("Lens 1").
 - **Afocal** (`app/ray_matrices.py`): rounded Gaps never make a telescope exactly afocal. It counts as afocal under two conditions. First, its focus is at least 2a²/λ away, with a the half width of the outgoing beam when the widest parallel beam enters that passes all clear apertures. Up to there, diffraction hides the focus (at most λ/4 of defocus, Rayleigh's limit). Second, angles grow by the same factor by which beams get narrower, within 10%, so that there is one magnification. The telescope of WP3.7 is afocal for Gaps from 324 to 335 µm. The magnification is that of angles, for light from the front, and negative if the image is upside down. A single Lens or cemented group always shows its own values.
 - **Accuracy of the dot**, in % of f: for four Lenses (NA 0.2 to 0.4) and a mirror with Fresnel numbers a²/(λ f) of 8 or more (a: half aperture), the simulated focus is within 0.5% at 24 cells per wavelength, and 1.0% at 12. The Presets in a new Project have Fresnel numbers around 3, and the simulated focus lies 0.3 to 1.6% closer than the dot at 20 cells per wavelength, and 1.5 to 2.7% (about 0.9 µm at most) at the usual 10. Part of that is the grid. The rest is real and left out of the dot: the wave is weaker near the ends of a Line Source and along the rim of the glass. The brightness changes little over such a distance. **The Presets with conic surfaces** (WP3.9), both with an aperture angle far beyond that: for the Aspheric Lens (NA 0.5) the simulated focus lies 2.6% closer than the dot at 10 cells per wavelength, 1.5% at 12 and 0.9% at 24. For the Parabolic Mirror (60° at the rim) it is 0.35%, 0.24% and 0.05%. A Lens as strong as that with circles is 3.6% off at 10 and still 2.7% at 32, so there the dot itself is wrong by that much.
 - **For several wavelengths** *(planned, WP4.7)*: a Lens, cemented group or axis that is selected also shows a small crosshair at the Focal point of every wavelength in use, in the colour of the light. The panel gives the *Chromatic shift* between the outermost two. All other marks, "afocal", the magnification and what attracts belong to the Design Wavelength.
-- **The orders of a Diffraction grating** *(planned, WP4.2, and per wavelength WP4.7)*: rays from its middle at the angles sin θ = m λ/d while it is selected. They hold for light that arrives along its own axis, and in vacuum. The panel lists the angles and says so.
+- **The orders of a Diffraction grating** (WP4.2, `app/diffraction_orders.py`; per wavelength *planned, WP4.7*): while it is selected, thin cyan rays go from its middle to the border of the Scene at the angles sin θ = m λ/d, for the Design Wavelength. They go on behind it, and with reflective bars also back in front of it. They hold for light that arrives along its own axis, and in vacuum, and ignore everything else in the Scene, also the direction of the Sources. The Properties panel lists the total height and the angles, and says so. A tooltip names the order. More than 10 orders on each side are neither listed nor drawn, and orders with |m| λ ≥ d don't exist.
+  - The panel warns if d ≤ λ, because then there is only order 0, and if slits or bars are less than 4 cells wide.
+  - Its outline has a line around every bar. Where a spacing is less than 8 px on the screen, it is one rectangle.
 - The mouse goes through the marks. While a node is dragged, they follow its outline.
 
 **Raw values.** A switch in the View menu and in both headers shows the values as the solver holds them, without interpolation: each cell has one colour. It acts on both views, is off whenever the program starts, and isn't saved in the Project.
@@ -496,7 +500,7 @@ A new item is named after its type with the lowest free number ("Lens 1").
 - The switch is off whenever the program starts: it isn't remembered, like that of the overlays. While it is off, no Frame asks for cells. It doesn't depend on the switch of the overlays: without the outlines, a rim can be seen better.
 
 **Mouse and keyboard**, the same in both views:
-- A click selects the topmost node: Sources, then Probes, then Optical Axes, each within 6 px of what is drawn, then the last Optical Element in tree order that contains the point. If there is none, an Optical Element whose outline is within 6 px, so that thin ones can be hit too. Edges are not hit.
+- A click selects the topmost node: Sources, then Probes, then Optical Axes, each within 6 px of what is drawn, then the last Optical Element in tree order that contains the point (a Diffraction grating also with its slits). If there is none, an Optical Element whose outline is within 6 px, so that thin ones can be hit too. Edges are not hit.
   - What is switched off is hit only where nothing that is on can be, not even an outline nearby. Of two elements in the same place, the one that is off is selected in the tree. After that it can be dragged like any other.
 - A press that moves by 5 px or more is a drag, however long it takes, and selects nothing. While the overlays are hidden, clicks don't change the selection.
 - A click into a view first applies a value that is still being typed. In a text field, Esc works on the field (see *Properties panel*) and keeps the selection.
@@ -525,6 +529,7 @@ A new item is named after its type with the lowest free number ("Lens 1").
   |---|---|
   | Rectangle, circle, ellipse | width and height, radius, both semi-axes, each in the middle of its side |
   | Polygon | every vertex |
+  | Diffraction grating | thickness, and the height, which adds and removes whole slits. The status bar says how many, and how high the grating is |
   | Lens | clear aperture in the middle of the rim, centre thickness at the rear vertex, R₁ and R₂ on their surfaces |
   | Curved Mirror | clear aperture, thickness and R, as on a Lens |
   | Line Source, Probe, Gaussian Beam | length at the end of the line. Waist at w₀ from the middle, where the amplitude is 1/e, not at the end of the line |
@@ -566,7 +571,7 @@ A new item is named after its type with the lowest free number ("Lens 1").
   - There is no snapping to a grid, because the tidy step does that, nor to rims or equal distances.
 - **Switched off:** a node can be switched off and on again, to see what it does. The waves ignore it, and so do the estimates, the warnings and the overlaps. The grid and the colour scale stay as if it were on, so that both pictures can be compared. It is an Edit like any other. A Draft in the Properties panel stays open.
   - The eye in the Project tree switches its own node. The menus and H switch the selected one. H works while a view or the tree has the keyboard, but not during a drag.
-- **Reverse** turns an Optical Element front to back, as if it were rotated by 180°, but its Pose stays. A Lens gets R₁ = −R₂ and R₂ = −R₁ and exchanges its conic constants, a Curved Mirror gets −R and keeps its own, and a Polygon (−x, −y) for every vertex. Elements on an Optical Axis can't be rotated, so this is the way to turn them. The entry is greyed out for what would look the same afterwards: a symmetric Lens, a rectangle, a circle, an ellipse.
+- **Reverse** turns an Optical Element front to back, as if it were rotated by 180°, but its Pose stays. A Lens gets R₁ = −R₂ and R₂ = −R₁ and exchanges its conic constants, a Curved Mirror gets −R and keeps its own, and a Polygon (−x, −y) for every vertex. Elements on an Optical Axis can't be rotated, so this is the way to turn them. The entry is greyed out for what would look the same afterwards: a symmetric Lens, a rectangle, a circle, an ellipse, a Diffraction grating.
 - **Cementing**: a drag docks two Lenses, but never changes a surface. Where two attached Lenses touch (Gap 0, or one that counts as none, §3.2), a button beside the radius copies the neighbour's surface with its conic constant. Afterwards the two are independent. The button is grey where both have the same surface already. If the Lens is too thin or too high for the copied surface, the values wait in the Draft with the reason, like typed ones.
 - **Duplicate** puts the copy right after the original in the tree, shifted by 0.05 H along +x (rounded to the tidy step) so that it doesn't hide behind it, at the same height. It gets the lowest free number in its name ("Lens 1" → "Lens 2", "Collimator" → "Collimator 2").
 - Elements on an Optical Axis are moved by changing their Gap, not their Pose. Deleting or detaching one adds its Gap and thickness to the next Gap, and moving one up or down swaps two elements but not the Gaps, so in both cases the elements behind stay where they are. A duplicate takes the same Gap as its original and pushes the elements behind it back.
@@ -584,7 +589,7 @@ These automated tests must pass before M1 is complete. Scenes are built in code,
 | V4 | Sponge Layer | Reflected amplitude of a Pulse < 2% at normal incidence and < 5% at 45° |
 | V5 | Energy | Closed reflective box with reflective elements, some one cell thick, no damping: the scheme's discrete energy (with L as the kernel applies it, §3.3) drifts < 10⁻³ (relative) over 10,000 steps |
 | V6 | Determinism | Two runs from the same Checkpoint are bit-for-bit identical after 1,000 steps |
-| V7 | Grating *(planned, WP4.2)* | The first orders leave within 0.5° of sin θ = m λ/d, at normal incidence and with the grating rotated |
+| V7 | Grating | The first orders leave within 0.5° of sin θ = m λ/d, at normal incidence and with the grating rotated, where sin θ_in is added (WP4.2). Measured: 0.32° at most at 10 cells per wavelength. A wave on the grid is 0.5% too long there, which makes 0.27° at 43° |
 | V8 | Prism *(planned, WP4.4)* | Each of 630, 532 and 467 nm is deviated within 0.5° of what Snell's law gives for its true n |
 
 **Against the float64 reference** (WP3.1, `tests/test_solver_reference.py`). A whole Scene with every kind of Material, Edge, Source shape and time signal runs for 500 steps on a solver and with a plain NumPy version of the same scheme in float64. Field and Intensity stay within 5·10⁻⁵ of their largest value. Measured: at most 8·10⁻⁶ on all six grid shapes. V1–V6 check the physics, this one the arithmetic: every solver has to pass both.

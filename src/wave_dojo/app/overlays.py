@@ -5,7 +5,9 @@ is a ``Line`` in Scene coordinates [m], also what has a fixed size on the screen
 of a Source. That is why every function takes the ``pixel_size``, the zoom in m per logical pixel.
 Curves become lines with as many points as this zoom needs (``CURVE_TOLERANCE``), so they show no
 corners. The outlines of Optical Elements come from ``raster/geometry.py``, whose shapes the
-rasterizer uses too: they are the true, smooth shapes, not the staircase of the cells.
+rasterizer uses too: they are the true, smooth shapes, not the staircase of the cells. A Diffraction
+grating has one line for every bar, or a single one around all of them where the bars would run into
+each other on the screen (``FINEST_SPACING``).
 
 ``node_outlines`` works for any node, in the Scene or not. For the outline of a node somewhere else,
 give it the node with another Pose.
@@ -17,15 +19,15 @@ click.
 
 **Hit testing.** ``node_at_point`` goes through the same order from above. Sources, Probes and
 Optical Axes are thin, so they are hit within ``HIT_DISTANCE`` of what is drawn. An Optical Element
-is hit anywhere inside. Only where there is none, one whose outline is within that distance counts,
-so that a thin one can be hit too.
+is hit anywhere inside, a Diffraction grating also in its slits. Only where there is none, one whose
+outline is within that distance counts, so that a thin one can be hit too.
 
 Only NumPy, no caching: ``gui/overlays.py`` keeps the outlines until the Scene or the zoom changes.
 """
 
 import math
 from collections.abc import Iterable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum, auto
 
 import numpy as np
@@ -36,6 +38,7 @@ from wave_dojo.model import (
     BasicShape,
     Circle,
     CustomIndexMaterial,
+    DiffractionGrating,
     EdgeKind,
     MaterialKind,
     OpticalAxis,
@@ -43,12 +46,14 @@ from wave_dojo.model import (
     Pose,
     Probe,
     Project,
+    Rectangle,
     Scene,
     Source,
 )
-from wave_dojo.raster.geometry import PlacedElement, contains, outline_points
+from wave_dojo.raster.geometry import PlacedElement, covers, outlines
 
 CURVE_TOLERANCE = 0.05  # [px] a drawn curve is nowhere further from the true one
+FINEST_SPACING = 8.0  # [px] a finer Diffraction grating is drawn as one rectangle
 HIT_DISTANCE = 6.0  # [px] a line is hit from this far away
 POINT_SOURCE_RADIUS = 5.0  # [px] of its dot
 ARROW_LENGTH = 34.0  # [px] from a Source's line to the tip
@@ -138,8 +143,14 @@ def edge_outlines(scene: Scene) -> tuple[Outline, ...]:
 
 
 def _element_lines(element: PlacedElement, pixel_size: float) -> tuple[Line, ...]:
-    local_x, local_y = outline_points(element, CURVE_TOLERANCE * pixel_size)  # [m]
-    return (_line(element.pose, local_x, local_y, closed=True),)
+    geometry = getattr(element, "geometry", None)
+    if isinstance(geometry, DiffractionGrating) and geometry.spacing < FINEST_SPACING * pixel_size:
+        whole = Rectangle(width=geometry.thickness, height=geometry.height)
+        element = replace(element, geometry=whole)
+    return tuple(
+        _line(element.pose, local_x, local_y, closed=True)
+        for local_x, local_y in outlines(element, CURVE_TOLERANCE * pixel_size)  # [m]
+    )
 
 
 def _source_lines(source: Source, pixel_size: float) -> tuple[Line, ...]:
@@ -148,7 +159,7 @@ def _source_lines(source: Source, pixel_size: float) -> tuple[Line, ...]:
     if isinstance(shape, PointSource):
         dot = Circle(radius=POINT_SOURCE_RADIUS * pixel_size)
         element = BasicShape(geometry=dot, material=CustomIndexMaterial(refractive_index=1.0))
-        local_x, local_y = outline_points(element, CURVE_TOLERANCE * pixel_size)  # [m]
+        ((local_x, local_y),) = outlines(element, CURVE_TOLERANCE * pixel_size)  # [m]
         return (_line(pose, local_x, local_y, closed=True, filled=True),)
     half_length = shape.length / 2  # [m]
     lines = [_line(pose, [0.0, 0.0], [-half_length, half_length])]
@@ -299,8 +310,7 @@ def _topmost_at(
         if (path := _nearest(same_kind, x, y, reach)) is not None:
             return path
     for path, element in reversed(placed):
-        local_x, local_y = element.pose.to_local(x, y)  # [m]
-        if contains(element, np.float64(local_x), np.float64(local_y)):
+        if covers(element, *element.pose.to_local(x, y)):
             return path
     elements = [outline for outline in outlines if outline.style not in _THIN_STYLES]
     return _nearest(elements, x, y, reach)
@@ -328,9 +338,12 @@ def pieces_within(line: Line, rectangle: tuple[float, float, float, float]) -> I
     """
     low, high = np.array(rectangle[:2]), np.array(rectangle[2:])  # [m]
     points = line.points
-    if np.all(points >= low) and np.all(points <= high):
+    lowest, highest = points.min(axis=0), points.max(axis=0)  # [m]
+    if np.all(lowest >= low) and np.all(highest <= high):
         yield Piece(points, line.closed, 0.0)
         return
+    if np.any(highest < low) or np.any(lowest > high):
+        return  # most bars of a large Diffraction grating, after zooming in
     if line.closed:
         points = np.concatenate([points, points[:1]])
     starts, along = points[:-1], np.diff(points, axis=0)  # [m]

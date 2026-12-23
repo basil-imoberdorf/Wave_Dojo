@@ -13,6 +13,8 @@
 - **An Optical Axis:** the same of all its Lenses together, or that they are afocal, with the
   magnification, or why there is no such value.
 - **A focused Gaussian Beam:** how far from the Source it should be brightest.
+- **A Diffraction grating:** its height, and the angle of every order, for light along its own axis
+  and in vacuum. Warnings if there is none, or if the cells can't show its slits or bars.
 - **Where wavelengths differ:** a note, for the Scene, for a Source with another wavelength than the
   Design Wavelength, and for a transparent Optical Element, that glass treats all of them alike. For
   the Scene also which wavelength sets the cell size, and how long the Intensity view averages.
@@ -27,6 +29,7 @@ from dataclasses import dataclass, replace
 
 from wave_dojo.app.contacts import LensGroup, cemented_group
 from wave_dojo.app.conversions import cells_per_vacuum_wavelength
+from wave_dojo.app.diffraction_orders import MOST_ORDERS, angle_text, highest_order, order_angle
 from wave_dojo.app.edits import NodeGroup, NodePath, node_at
 from wave_dojo.app.estimates import (
     MINIMUM_CELLS_PER_WAVELENGTH,
@@ -55,6 +58,7 @@ from wave_dojo.app.project_tree import placed_element_paths, tree_names
 from wave_dojo.app.ray_matrices import LensSystem, lens_system, other_elements
 from wave_dojo.model import (
     CurvedMirror,
+    DiffractionGrating,
     GaussianBeam,
     Lens,
     MaterialKind,
@@ -66,6 +70,8 @@ from wave_dojo.model import (
 )
 from wave_dojo.raster import Overlap, OverlapPlace, grid_layout
 from wave_dojo.solver.scheme import intensity_time_constant
+
+FEWEST_CELLS_PER_BAR = 4  # [-] for the slits and the bars of a Diffraction grating
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -287,6 +293,10 @@ def _of_an_element(
         focus_values, focus_notes = _focus_of_a_group(project, path, axis, group)
     elif isinstance(element, Lens | CurvedMirror):
         focus_values, focus_notes = _focus(element, scene.design_wavelength)
+    elif isinstance(element.geometry, DiffractionGrating):
+        focus_values, focus_notes, warnings = _of_a_grating(scene, element.geometry)
+        if element.enabled:
+            texts = (*warnings, *texts)
     if material.kind is not MaterialKind.TRANSPARENT:
         notes = (*focus_notes, *_reflection_notes(scene, path))
         return DerivedValues(values=focus_values, notes=notes, warnings=texts)
@@ -311,6 +321,56 @@ def _of_an_element(
     )
     notes = (*focus_notes, *_reflection_notes(scene, path), *_dispersion_notes(scene))
     return DerivedValues(values=values, notes=notes, warnings=texts)
+
+
+def _of_a_grating(
+    scene: Scene, grating: DiffractionGrating
+) -> tuple[tuple[DerivedValue, ...], tuple[str, ...], tuple[str, ...]]:
+    """The values, notes and warnings of a Diffraction grating."""
+    wavelength = scene.design_wavelength  # [m]
+    highest = highest_order(grating.spacing, wavelength)
+    values = [
+        DerivedValue(
+            label="Total height",
+            text=_length_text(grating.height),
+            tooltip="Number of slits × spacing + the width of one bar",
+        )
+    ]
+    for order in range(1, min(highest, MOST_ORDERS) + 1):
+        angle = order_angle(order, grating.spacing, wavelength)  # [rad]
+        values.append(
+            DerivedValue(
+                label=f"Order ±{order}",
+                text=f"±{angle_text(angle)}",
+                tooltip="Where this order leaves, measured from the grating's own axis:\n"
+                "sin θ = order × wavelength / spacing. Order 0 goes straight on.",
+            )
+        )
+    if highest > MOST_ORDERS:
+        values.append(
+            DerivedValue(label="Higher orders", text=f"up to ±{highest}, neither listed nor drawn")
+        )
+    warnings = []
+    if highest == 0:
+        warnings.append(
+            f"The spacing isn't larger than the wavelength ({_length_text(wavelength)}), so light "
+            "that arrives along the grating's axis isn't split. It only goes straight on and back."
+        )
+    widths = {"slits": grating.slit_width, "bars": grating.bar_width}  # [m]
+    cells = {name: width / scene.cell_size for name, width in widths.items()}  # [-]
+    narrow = [name for name in cells if cells[name] < FEWEST_CELLS_PER_BAR * (1 - 1e-9)]
+    if narrow:
+        fewest = min(cells[name] for name in narrow)
+        warnings.append(
+            f"The {' and '.join(narrow)} are only {short_text(fewest)} cells wide. With fewer than "
+            f"{FEWEST_CELLS_PER_BAR}, the grid can't show them well. Make them wider, or use more "
+            "cells per wavelength."
+        )
+    note = (
+        "The angles, and the rays in the views, hold for light of the Design Wavelength "
+        f"({_length_text(wavelength)}) that arrives along the grating's own axis, and in vacuum."
+    )
+    return tuple(values), (note,) if highest else (), tuple(warnings)
 
 
 def _reflection_notes(scene: Scene, path: NodePath) -> tuple[str, ...]:

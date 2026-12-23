@@ -2,7 +2,8 @@
 
 They show what an item does to light that comes from the left, where a new Source sends it: rays
 through a Lens meet or spread, and so do those that a mirror sends back. The two items with a conic
-surface have more rays, which all meet in one point, as they really do. The outlines come from the
+surface have more rays, which all meet in one point, as they really do. A Diffraction grating splits
+one ray into three. The outlines come from the
 model and ``raster/geometry.py``, like those in the views, but far more curved than the real items,
 whose surfaces look almost flat at this size. A Probe is shown with the curve that it gives, and an
 Optical Axis with two Lenses on it. The colours are those of the Scene overlays.
@@ -23,13 +24,15 @@ from wave_dojo.model import (
     Circle,
     CurvedMirror,
     CustomIndexMaterial,
+    DiffractionGrating,
     Ellipse,
     Lens,
     Polygon,
     Rectangle,
+    ReflectiveMaterial,
     surface_sag,
 )
-from wave_dojo.raster.geometry import PlacedElement, outline_points
+from wave_dojo.raster.geometry import PlacedElement, outlines
 
 ICON_SIZE = QSize(76, 46)  # [px] logical
 HEIGHT = 2.0  # [units]
@@ -53,6 +56,9 @@ _START, _END = -1.6, 1.6  # [units] where the rays begin and end
 _FOCUS = 1.45  # [units] behind a Lens, where the rays meet
 _MIRROR_X = 0.55  # [units] so that there is room for the light in front of it
 _REFLECTED = {-1.0: 1.25, 1.0: 0.72}  # [units] along x, of a ray from a concave or convex mirror
+_GRATING_X = -0.35  # [units] so that there is room for the light behind it
+_ORDER_ANGLE = math.radians(38)  # [rad] about that of a new Diffraction grating
+_ORDER_LENGTH = 1.45  # [units]
 _BEAM_HALF_WIDTHS = {BuilderItem.LINE_SOURCE: 0.85, BuilderItem.GAUSSIAN_BEAM: 0.5}  # [units]
 
 
@@ -87,6 +93,10 @@ _ELEMENTS: dict[BuilderItem, PlacedElement] = {  # all in units
     BuilderItem.POLYGON: BasicShape(
         geometry=Polygon(vertices=((-0.9, -0.7), (0.9, -0.7), (0.0, 0.86))), material=_GLASS
     ),
+    BuilderItem.DIFFRACTION_GRATING: BasicShape(
+        geometry=DiffractionGrating(spacing=0.4, slit_width=0.2, slit_count=4, thickness=0.14),
+        material=ReflectiveMaterial(),
+    ),
 }
 _CONVERGING = (
     BuilderItem.BICONVEX_LENS,
@@ -117,6 +127,8 @@ def builder_icon(item: BuilderItem, pixel_ratio: float) -> QIcon:
             _draw_lens(painter, lens, item in _CONVERGING)
         case CurvedMirror() as mirror:
             _draw_mirror(painter, mirror)
+        case BasicShape(geometry=DiffractionGrating()) as grating:
+            _draw_grating(painter, grating)
         case BasicShape() as shape:
             _draw_outline(painter, shape, GLASS_LINE, GLASS_FILL)
         case None if item is BuilderItem.PROBE:
@@ -159,11 +171,11 @@ def _draw_outline(
     painter: QPainter, element: PlacedElement, line: QColor, fill: QColor, shift: float = 0.0
 ) -> None:
     """An element, shifted along x."""
-    x, y = outline_points(element, CURVE_TOLERANCE)
     painter.setPen(_pen(line, LINE_WIDTH))
     painter.setBrush(fill)
-    points = np.column_stack([x + shift, y]).tolist()
-    painter.drawPolygon(QPolygonF([QPointF(*point) for point in points]))
+    for x, y in outlines(element, CURVE_TOLERANCE):
+        points = np.column_stack([x + shift, y]).tolist()
+        painter.drawPolygon(QPolygonF([QPointF(*point) for point in points]))
     painter.setBrush(Qt.BrushStyle.NoBrush)
 
 
@@ -216,6 +228,17 @@ def _draw_mirror(painter: QPainter, mirror: CurvedMirror) -> None:
         sag = surface_sag(radius, height, mirror.conic)  # [units]
         rear = _MIRROR_X + mirror.thickness / 2 + sag  # [units]
         _draw_line(painter, (rear + 0.05, height), (rear + 0.25, height - 0.16))
+
+
+def _draw_grating(painter: QPainter, grating: BasicShape) -> None:
+    """A ray from the left goes on in three directions."""
+    painter.setPen(_pen(RAY, RAY_WIDTH))
+    _draw_line(painter, (_START, 0.0), (_GRATING_X, 0.0))
+    for angle in (-_ORDER_ANGLE, 0.0, _ORDER_ANGLE):
+        end = (_GRATING_X + _ORDER_LENGTH * math.cos(angle), _ORDER_LENGTH * math.sin(angle))
+        _draw_line(painter, (_GRATING_X, 0.0), end)
+        _draw_arrow_head(painter, end, angle)
+    _draw_outline(painter, grating, MIRROR, MIRROR, shift=_GRATING_X)
 
 
 def _draw_source(painter: QPainter, item: BuilderItem) -> None:

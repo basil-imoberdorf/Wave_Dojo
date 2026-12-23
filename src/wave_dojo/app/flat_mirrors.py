@@ -141,7 +141,8 @@ def light_path(
 
 def _corners(element: BasicShape | CurvedMirror) -> tuple[Point, ...]:
     """The corners of an element with flat reflective sides [m], in its local frame and
-    counter-clockwise. Empty for every other one."""
+    counter-clockwise. Empty for every other one, also for a Diffraction grating, which sends only a
+    part of the light where a mirror would."""
     if element.material.kind is not MaterialKind.REFLECTIVE:
         return ()
     if isinstance(element, CurvedMirror):

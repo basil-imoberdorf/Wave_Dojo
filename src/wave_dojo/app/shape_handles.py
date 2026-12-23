@@ -3,7 +3,8 @@ which size follows from dragging one.
 
 **One handle per size** (``ShapeHandle``): the radius of a Circle, width and height, both semi-axes,
 every vertex of a Polygon, the clear aperture, thickness and radii of a Lens or Curved Mirror, the
-length of a Line Source or Probe, the waist of a Gaussian Beam. The Pose never changes, so what is
+length of a Line Source or Probe, the waist of a Gaussian Beam, the thickness of a Diffraction
+grating. Its height adds or removes whole slits. The Pose never changes, so what is
 centred on it grows evenly to both sides, twice as fast as the cursor moves.
 
 **A radius is changed by bending its surface.** The handle sits on the surface at a height h off the
@@ -54,6 +55,7 @@ from wave_dojo.model import (
     BasicShape,
     Circle,
     CurvedMirror,
+    DiffractionGrating,
     Ellipse,
     GaussianBeam,
     Lens,
@@ -64,6 +66,7 @@ from wave_dojo.model import (
     Rectangle,
     Source,
 )
+from wave_dojo.model.elements import MAXIMUM_SLIT_COUNT
 from wave_dojo.raster.geometry import local_bounds, surface_sag_array
 
 SHAPE_HANDLE_REACH = 8.0  # [px] a shape handle is hit from this far away
@@ -91,7 +94,8 @@ class ShapeHandle:
     x: float  # [m]
     y: float  # [m]
     direction: Point | None  # [-] unit vector of the drag in the Scene. None: any direction
-    rate: float  # [-] how much a size grows per distance along the direction
+    # [-] how much a size grows per distance along the direction. [1/m] for a number of slits
+    rate: float
     bends: bool = False  # it changes a radius, by bending its surface
     gap: float = 0.0  # [m] between the node and a handle that floats beside it
 
@@ -195,6 +199,11 @@ def _places(
             ]
         case Polygon(vertices=vertices):
             return [[(at("vertices", i, 1.0, x, y, None),)] for i, (x, y) in enumerate(vertices)]
+        case DiffractionGrating(thickness=thickness, spacing=spacing, height=height):
+            return [
+                along_x("thickness", thickness / 2, 2.0),
+                along_y("slit_count", height / 2, 2.0 / spacing),
+            ]
         case LineSource(length=length) | Probe(length=length):
             return [along_y("length", length / 2, 2.0)]
         case GaussianBeam(waist=waist):  # where the amplitude is 1/e, not at the end of the line
@@ -385,7 +394,11 @@ def reshaped(
         text = f"Vertex {handle.place + 1}: x = {x}, y = {y}"
     else:
         distance = shift[0] * handle.direction[0] + shift[1] * handle.direction[1]  # [m]
-        if handle.bends:
+        if handle.quantity == "slit_count":
+            wanted = getattr(_part(node), handle.quantity) + handle.rate * distance  # [-]
+            value = min(max(round(wanted), 1), MAXIMUM_SLIT_COUNT)
+            stopped = value != round(wanted)
+        elif handle.bends:
             value, stopped = _bent_radius(build, node, handle, distance, pixel_size, step, exact)
         else:
             present = getattr(_part(node), handle.quantity)  # [m]
@@ -395,7 +408,12 @@ def reshaped(
             stopped = value != wanted
             if not exact:
                 value = _rounded(build, value, step)
-        text = f"{label} = ∞ (flat)" if math.isinf(value) else f"{label} = {_length_text(value)}"
+        if handle.quantity == "slit_count":
+            text = f"{label} = {value}, {_length_text(_part(build(value)).height)} high"
+        elif math.isinf(value):
+            text = f"{label} = ∞ (flat)"
+        else:
+            text = f"{label} = {_length_text(value)}"
     changed = build(value)
     return Reshaped(
         node=changed, handle=handle_on(changed, handle), text=text + " (limit)" * stopped

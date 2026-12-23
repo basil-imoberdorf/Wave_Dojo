@@ -60,6 +60,7 @@ from wave_dojo.app import (  # noqa: E402
     replace_node,
     rotation_handle,
     scene_focal_marks,
+    selected_order_rays,
 )
 from wave_dojo.gui import node_dragging  # noqa: E402
 from wave_dojo.gui.dialogs import SaveChoice  # noqa: E402
@@ -907,6 +908,65 @@ def test_a_drag_shows_whether_it_docks_and_leaves_no_trace(window, tilt, bent):
     np.testing.assert_array_equal(pixels(view), painted)
     assert near(painted, REFUSED_COLOUR) == near(painted, GUIDE_COLOUR) == 0
     assert len(window.views.overlays.contacts()) == 1
+
+
+@pytest.mark.parametrize("angle", [0.0, 0.7])
+def test_the_rays_of_a_grating_follow_a_drag_and_leave_no_trace(window, angle):
+    """What is painted lies in the areas that are painted again. At rest, a tooltip names a ray."""
+    view = window.views.field_view
+    project = window.document.project
+    node = builder_node(BuilderItem.DIFFRACTION_GRATING, project.scene, 0.0, 0.0)
+    middle = 0.5 * project.scene.width, 0.45 * project.scene.height  # [m]
+    added = add_node(project, replace(node, pose=Pose(*middle, angle)))
+    window.document.apply(added)
+    settle()
+    overlays = window.views.overlays
+    rays = overlays.order_rays()
+    assert len(rays) == 6
+    ray = rays[2]
+    point = tuple(0.3 * start + 0.7 * end for start, end in zip(ray.start, ray.end, strict=True))
+    assert any(text.startswith("Order +1 of") for text in overlays.texts_at(*point, 1e-7))
+    assert overlays.texts_at(*ray.start, 1e-7) == ()  # where all rays meet
+
+    window.views.overlays.set_visible(False)
+    settle()
+    without = pixels(view)
+    window.views.overlays.set_visible(True)
+    settle()
+    on_the_ray = position(view, *point)
+    row, column = int(on_the_ray.y()), int(on_the_ray.x())
+    around = np.s_[row - 2 : row + 3, column - 2 : column + 3]
+    assert np.any(pixels(view)[around] != without[around])
+
+    start = position(view, *middle)
+    press(view, start)
+    move(view, start + QPointF(15, 4))
+    move(view, start + QPointF(33, 9))
+    settle()
+    outline = window.views.dragging.outline
+    assert overlays.order_rays() == () and len(outline._order_rays) == 6
+    assert outline._order_rays[0].start != rays[0].start
+    during = pixels(view)
+    _, shown = view.plot_widget._viewport()
+    covered = np.zeros(during.shape[:2], dtype=bool)
+    for area in view.plot_widget._moving_areas:
+        area = area.translated(shown.topLeft())
+        covered[area.top() : area.bottom() + 1, area.left() : area.right() + 1] = True
+    assert covered.mean() < 0.5  # a small part of the view, though the rays cross it
+    dragging = window.views.dragging
+    dragging.outline = type(outline)()
+    changed = np.any(pixels(view) != during, axis=2)
+    dragging.outline = outline
+    assert np.count_nonzero(changed) > 1000 and not np.any(changed & ~covered)
+    release(view, start + QPointF(33, 9))
+    settle()
+    assert [each.start for each in overlays.order_rays()] == [
+        each.start for each in selected_order_rays(window.document.project.scene, added.selection)
+    ]
+    painted = pixels(view)
+    view.plot_widget.viewport().repaint()  # all of it anew
+    settle()
+    np.testing.assert_array_equal(pixels(view), painted)
 
 
 def test_the_marks_move_with_a_flat_mirror_and_none_stays_behind(window):

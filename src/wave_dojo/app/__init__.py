@@ -108,6 +108,7 @@ from wave_dojo.app.defaults import (
     new_project,
 )
 from wave_dojo.app.derived_values import DerivedValues, derived_values, overlap_texts
+from wave_dojo.app.diffraction_orders import OrderRay, order_rays, selected_order_rays
 from wave_dojo.app.display_scale import (
     colormap_of,
     fixed_value_range,
@@ -322,6 +323,7 @@ __all__ = [
     "NodeGroup",
     "NodePath",
     "NotEnoughGpuMemoryError",
+    "OrderRay",
     "Outline",
     "OverlayStyle",
     "Placement",
@@ -400,6 +402,7 @@ __all__ = [
     "node_at",
     "node_at_point",
     "node_outlines",
+    "order_rays",
     "overlap_texts",
     "pieces_within",
     "place_node",
@@ -423,6 +426,7 @@ __all__ = [
     "scene_focal_marks",
     "scene_outlines",
     "selected_focal_marks",
+    "selected_order_rays",
     "shaded_image",
     "shift_node",
     "simulation_inputs",

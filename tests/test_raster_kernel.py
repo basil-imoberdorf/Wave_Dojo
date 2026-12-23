@@ -20,6 +20,7 @@ from wave_dojo.model import (
     Circle,
     CurvedMirror,
     CustomIndexMaterial,
+    DiffractionGrating,
     EdgeKind,
     Edges,
     Ellipse,
@@ -112,7 +113,7 @@ def random_conic(rng: np.random.Generator, radius: float, aperture: float) -> fl
 
 def random_element(rng: np.random.Generator, width: float, height: float):
     pose = random_pose(rng, width, height)
-    kind = rng.integers(7)
+    kind = rng.integers(8)
     if kind == 0:
         aperture = random_length(rng, 1.0, 50.0)  # [m]
         radius_1 = random_radius(rng, aperture)  # [m]
@@ -153,6 +154,16 @@ def random_element(rng: np.random.Generator, width: float, height: float):
     elif kind == 4:
         geometry = Ellipse(
             semi_axis_x=random_length(rng, 0.05, 30.0), semi_axis_y=random_length(rng, 0.05, 30.0)
+        )
+    elif kind == 5:
+        spacing = random_length(rng, 0.2, 20.0)  # [m]
+        whole_samples = max(1, round(spacing / SAMPLE_SPACING / 2)) * SAMPLE_SPACING  # [m]
+        slit_width = whole_samples if rng.random() < 0.25 else float(rng.uniform(0, 1)) * spacing
+        geometry = DiffractionGrating(  # some slits are wider than the spacing: no grating
+            spacing=spacing,
+            slit_width=slit_width,
+            slit_count=int(rng.integers(1, 40)),
+            thickness=random_length(rng, 0.05, 20.0),
         )
     else:  # a star-shaped polygon (simple), from a triangle to a needle-sharp one
         vertex_count = int(rng.integers(3, 9))
@@ -222,6 +233,7 @@ def test_random_scenes_match_the_reference_exactly():
 def test_random_scenes_cover_overlaps_and_all_material_kinds():
     """The random Scenes do exercise what they claim to."""
     overlapping = 0
+    gratings = 0
     conics = []  # [-]
     reflective = 0
     absorbing = 0
@@ -232,9 +244,13 @@ def test_random_scenes_cover_overlaps_and_all_material_kinds():
         fields = rasterize(scene)
         visible = fields.layout.visible_slices
         overlapping += bool(fields.overlaps)
+        gratings += any(
+            isinstance(getattr(element, "geometry", None), DiffractionGrating)
+            for element in scene.optical_elements
+        )
         reflective += bool(fields.reflective_mask[visible][1:-1, 1:-1].any())
         absorbing += bool(fields.damping[visible].any())
-    assert min(overlapping, reflective, absorbing) > RANDOM_SCENES // 3
+    assert min(overlapping, reflective, absorbing, gratings) > RANDOM_SCENES // 3
     conics = np.array(conics)
     for kind in (conics < -1, conics == -1, (conics > -1) & (conics < 0), conics > 0):
         assert np.count_nonzero(kind) > 20
@@ -307,6 +323,22 @@ HARD_CASES = {
                    geometry=Rectangle(width=10.25 * CELL_SIZE, height=6.5 * CELL_SIZE),
                    material=AbsorbingMaterial(damping=1e14))
     ),
+    "grating with its sides on samples": scene_of(
+        BasicShape(pose=Pose(x=30 * CELL_SIZE, y=20 * CELL_SIZE), material=GLASS,
+                   geometry=DiffractionGrating(spacing=2.5 * CELL_SIZE, slit_width=1.25 * CELL_SIZE,
+                                               slit_count=9, thickness=5.25 * CELL_SIZE))
+    ),
+    "grating finer than the samples": scene_of(
+        BasicShape(pose=CENTRE, material=ReflectiveMaterial(),
+                   geometry=DiffractionGrating(spacing=0.13 * CELL_SIZE, slit_count=200,
+                                               slit_width=0.05 * CELL_SIZE,
+                                               thickness=5 * CELL_SIZE))
+    ),
+    "grating with one slit, larger than the Scene": scene_of(
+        BasicShape(pose=CENTRE, material=AbsorbingMaterial(damping=1e14),
+                   geometry=DiffractionGrating(spacing=90 * CELL_SIZE, slit_width=3 * CELL_SIZE,
+                                               slit_count=1, thickness=2 * CELL_SIZE))
+    ),
     "block larger than the Scene": scene_of(
         BasicShape(pose=Pose(x=30 * CELL_SIZE, y=20 * CELL_SIZE, angle=0.3),
                    geometry=Rectangle(width=200 * CELL_SIZE, height=200 * CELL_SIZE),
@@ -342,6 +374,55 @@ HARD_CASES = {
 def test_hard_cases_match_the_reference_exactly(name):
     scene = HARD_CASES[name]
     assert_identical(rasterize(scene), rasterize_reference(scene))
+
+
+# ============================================
+# A grating is the same as its bars
+# ============================================
+
+
+def as_rectangles(grating: BasicShape) -> list[BasicShape]:
+    """The bars of a Diffraction grating, each as a rectangle with its own Pose."""
+    geometry = grating.geometry
+    bar = Rectangle(width=geometry.thickness, height=geometry.bar_width)
+    poses = [
+        Pose(*grating.pose.to_scene(0.0, position), grating.pose.angle)
+        for position in geometry.bar_positions()
+    ]
+    return [BasicShape(pose=pose, geometry=bar, material=grating.material) for pose in poses]
+
+
+@pytest.mark.parametrize(
+    "material",
+    [GLASS, ReflectiveMaterial(), AbsorbingMaterial(damping=1e14)],
+    ids=["glass", "reflective", "absorbing"],
+)
+@pytest.mark.parametrize("angle", [0.0, math.pi / 2, 0.3, -2.1])
+def test_a_grating_gives_the_grid_of_its_bars_as_rectangles(material, angle):
+    """Bit for bit, at 10 random places and sizes. None has a side exactly on a sample, where
+    rounding decides."""
+    rng = np.random.default_rng(round(1000 * angle) % 1000)
+    for _ in range(10):
+        spacing = float(rng.uniform(1.0, 9.0)) * CELL_SIZE  # [m]
+        grating = BasicShape(
+            pose=Pose(
+                x=float(rng.uniform(25, 39)) * CELL_SIZE,
+                y=float(rng.uniform(17, 31)) * CELL_SIZE,
+                angle=angle,
+            ),
+            geometry=DiffractionGrating(
+                spacing=spacing,
+                slit_width=float(rng.uniform(0.2, 0.8)) * spacing,
+                slit_count=int(rng.integers(1, 12)),
+                thickness=float(rng.uniform(0.5, 12.0)) * CELL_SIZE,
+            ),
+            material=material,
+        )
+        edges = Edges.uniform(EdgeKind.ABSORBING)
+        whole = rasterize(scene_of(grating, edges=edges))
+        bars = rasterize(scene_of(*as_rectangles(grating), edges=edges))
+        assert_identical(whole, bars)
+        assert (whole.coefficient != 1.0).any() or whole.damping.any()
 
 
 # ============================================
@@ -401,9 +482,12 @@ def test_every_mixed_cell_is_in_the_boundary_band(seed):
                    material=GLASS),
         BasicShape(pose=CENTRE, geometry=Polygon(vertices=[(0.0, 0.0), (5e-6, 0.0), (0.0, 7e-6)]),
                    material=GLASS),
+        BasicShape(pose=CENTRE, material=GLASS,
+                   geometry=DiffractionGrating(spacing=1.7e-6, slit_width=0.5e-6, slit_count=3,
+                                               thickness=2.3e-6)),
     ],
     ids=["hemispherical lens", "hemispherical mirror", "two half ellipses", "deep parabola",
-         "hyperbola like a wedge", "flat ellipse", "triangle"],
+         "hyperbola like a wedge", "flat ellipse", "triangle", "grating"],
 )  # fmt: skip
 def test_boundary_points_are_at_most_the_spacing_apart(element):
     """Consecutive points are no further apart than asked, except where one piece of the
@@ -413,9 +497,14 @@ def test_boundary_points_are_at_most_the_spacing_apart(element):
     local_x, local_y = boundary_points(element, spacing)
     steps = np.hypot(np.diff(local_x), np.diff(local_y))  # [m]
     within = steps <= spacing * (1 + 1e-9)
-    # pieces: a Lens or mirror has 4, a polygon one per edge, an ellipse 1
-    pieces = {Lens: 4, CurvedMirror: 4}.get(type(element))
-    if pieces is None:
-        geometry = element.geometry
-        pieces = len(geometry.vertices) if isinstance(geometry, Polygon) else 1
+    # pieces: a Lens or mirror has 4, a polygon one per edge, an ellipse 1, a grating 4 per bar
+    match element:
+        case Lens() | CurvedMirror():
+            pieces = 4
+        case BasicShape(geometry=Polygon(vertices=vertices)):
+            pieces = len(vertices)
+        case BasicShape(geometry=DiffractionGrating(slit_count=slit_count)):
+            pieces = 4 * (slit_count + 1)
+        case _:
+            pieces = 1
     assert np.count_nonzero(~within) <= pieces - 1

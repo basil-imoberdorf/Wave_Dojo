@@ -50,6 +50,7 @@ from wave_dojo.model import (
     Circle,
     CurvedMirror,
     CustomIndexMaterial,
+    DiffractionGrating,
     EdgeKind,
     Edges,
     Ellipse,
@@ -374,6 +375,7 @@ def _kernel_elements(located) -> dict[str, np.ndarray]:
         Circle: kernel.KIND_CIRCLE,
         Ellipse: kernel.KIND_ELLIPSE,
         Polygon: kernel.KIND_POLYGON,
+        DiffractionGrating: kernel.KIND_GRATING,
     }
     count = len(located)
     kinds = np.empty(count, dtype=np.int64)
@@ -428,6 +430,13 @@ def _kernel_elements(located) -> dict[str, np.ndarray]:
                         parameters[index, :2] = (geometry.semi_axis_x, geometry.semi_axis_y)
                     case Polygon():
                         polygon_vertices.extend(geometry.vertices)
+                    case DiffractionGrating():
+                        parameters[index, :4] = (
+                            geometry.thickness / 2,
+                            geometry.bar_width / 2,
+                            geometry.spacing,
+                            geometry.slit_count,
+                        )
             case _:
                 raise TypeError(f"Cannot rasterize a {type(element).__name__}")
         polygon_offsets[index + 1] = len(polygon_vertices)

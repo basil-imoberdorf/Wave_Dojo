@@ -9,8 +9,8 @@ Geometry conventions (all in the element's local frame, before its Pose is appli
   0 is a circle, -1 a parabola (``surface_sag``).
 - Curved Mirror: the front surface is the reflecting one. The rear surface is the same surface
   shifted by the thickness along x, so the mirror has the same axial thickness everywhere.
-- Basic Shape: rectangle, circle and ellipse are centred on the local origin. A polygon's
-  vertices are given in the local frame.
+- Basic Shape: rectangle, circle, ellipse and Diffraction grating are centred on the local origin.
+  A polygon's vertices are given in the local frame.
 
 An element placed directly in the Scene has a Pose. An element attached to an Optical Axis has
 none (pose is None): its Pose is derived from the axis and the Gaps (``placed_elements``).
@@ -42,6 +42,7 @@ from wave_dojo.model.common import (
     radius_of_curvature,
     text,
     tuple_of,
+    whole_number,
 )
 from wave_dojo.model.materials import (
     MATERIAL_TYPES,
@@ -375,13 +376,65 @@ class Polygon:
         return (min(x_values), max(x_values))
 
 
-type Geometry = Rectangle | Circle | Ellipse | Polygon
-GEOMETRY_TYPES = (Rectangle, Circle, Ellipse, Polygon)
+MAXIMUM_SLIT_COUNT = 2000  # [-] more would need a Scene of over 16,000 cells to be of any use
+
+
+@dataclass(frozen=True, kw_only=True)
+class DiffractionGrating:
+    """A row of equal bars along local y with slits between them, centred on the local origin.
+
+    N slits lie between N + 1 bars, so the row ends in a bar on both sides. Only the bars are made
+    of the Material. The slits don't belong to the element."""
+
+    spacing: float  # [m] d, from the middle of one bar to that of the next
+    slit_width: float  # [m] along local y, less than the spacing
+    slit_count: int  # [-] N
+    thickness: float  # [m] along local x
+
+    def __post_init__(self) -> None:
+        check_fields(
+            self,
+            {
+                "spacing": positive,
+                "slit_width": positive,
+                "slit_count": whole_number(1, MAXIMUM_SLIT_COUNT),
+                "thickness": positive,
+            },
+        )
+        if not self.slit_width < self.spacing:
+            raise ProjectError(
+                f"DiffractionGrating.slit_width must be less than the spacing of {self.spacing!r} "
+                f"m, got {self.slit_width!r}"
+            )
+
+    @property
+    def bar_width(self) -> float:
+        """Of one bar along local y [m]."""
+        return self.spacing - self.slit_width
+
+    @property
+    def height(self) -> float:
+        """From the outer side of the first bar to that of the last one [m]."""
+        return self.slit_count * self.spacing + self.bar_width
+
+    def bar_positions(self) -> tuple[float, ...]:
+        """Local y of the middle of every bar [m], from below to above."""
+        return tuple(
+            (index - self.slit_count / 2) * self.spacing for index in range(self.slit_count + 1)
+        )
+
+    def x_extent(self) -> tuple[float, float]:
+        return (-self.thickness / 2, self.thickness / 2)
+
+
+type Geometry = Rectangle | Circle | Ellipse | Polygon | DiffractionGrating
+GEOMETRY_TYPES = (Rectangle, Circle, Ellipse, Polygon, DiffractionGrating)
 
 
 @dataclass(frozen=True, kw_only=True)
 class BasicShape:
-    """A Basic Shape: simple geometry with any Material, used for prisms, stops and blockers."""
+    """A Basic Shape: simple geometry with any Material, used for prisms, stops, blockers and
+    gratings."""
 
     name: str = ""  # label in the Project tree, may be empty
     enabled: bool = True  # False: Switched off (SPEC §5)
@@ -396,7 +449,9 @@ class BasicShape:
                 "name": text,
                 "enabled": boolean,
                 "pose": _optional_pose,
-                "geometry": instance_of(GEOMETRY_TYPES, "a Rectangle, Circle, Ellipse or Polygon"),
+                "geometry": instance_of(
+                    GEOMETRY_TYPES, "a Rectangle, Circle, Ellipse, Polygon or DiffractionGrating"
+                ),
                 "material": _material,
             },
         )
@@ -408,7 +463,7 @@ class BasicShape:
 
     def end_surfaces(self) -> tuple[EndSurface, EndSurface] | None:
         """The front and the rear surface of a rectangle, which are flat. None for every other
-        shape: nothing can be cemented to it."""
+        shape, a grating too: nothing can be cemented to it."""
         if not isinstance(self.geometry, Rectangle):
             return None
         surface = EndSurface(radius=math.inf, conic=0.0, half_aperture=self.geometry.height / 2)

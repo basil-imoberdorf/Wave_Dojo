@@ -39,6 +39,7 @@ While the new waves are being computed, the old ones are shown in grey with stri
 - **Before and after.** Switch any Lens, mirror or Source off and on again with the eye in the Project tree or with H.
 - **Probes.** Drag a *Probe* across a focus or let it snap into it, and a small window, the *Scope*, plots the wave along it while it moves.
 - **Surfaces that aren't circles:** a parabolic mirror and an aspheric Lens are in the Builder.
+- **Diffraction gratings** of mirrors, glass or absorbers. While one is selected, rays show where its orders go.
 - **The grid itself:** two buttons above each view show the cells that the waves are computed on, and the raw value of each cell instead of a smooth picture.
 - **Colormaps:** five for the field and five for the intensity. In all of those for the field, crests and troughs differ in colour, and zero is black or white.
 

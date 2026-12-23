@@ -25,6 +25,7 @@ from wave_dojo.model.elements import (
     BasicShape,
     Circle,
     CurvedMirror,
+    DiffractionGrating,
     Ellipse,
     Lens,
     OpticalAxis,
@@ -101,6 +102,14 @@ def _geometry_to_dict(geometry) -> dict:
             }
         case Polygon():
             return {"type": "polygon", "vertices": [list(vertex) for vertex in geometry.vertices]}
+        case DiffractionGrating():
+            return {
+                "type": "diffraction_grating",
+                "spacing": geometry.spacing,
+                "slit_width": geometry.slit_width,
+                "slit_count": geometry.slit_count,
+                "thickness": geometry.thickness,
+            }
     raise TypeError(f"not a Basic Shape geometry: {geometry!r}")
 
 
@@ -517,6 +526,14 @@ _GEOMETRY_READERS = {
         semi_axis_y=reader.number("semi_axis_y"),
     ),
     "polygon": lambda reader: _build(reader.path, Polygon, vertices=_read_vertices(reader)),
+    "diffraction_grating": lambda reader: _build(
+        reader.path,
+        DiffractionGrating,
+        spacing=reader.number("spacing"),
+        slit_width=reader.number("slit_width"),
+        slit_count=reader.integer("slit_count"),
+        thickness=reader.number("thickness"),
+    ),
 }
 
 

@@ -137,7 +137,7 @@ from wave_dojo.model import (
     Source,
 )
 from wave_dojo.model.elements import ATTACHABLE_ELEMENT_TYPES
-from wave_dojo.raster.geometry import PlacedElement, contains
+from wave_dojo.raster.geometry import PlacedElement, covers
 
 CENTRE_LINE_REACH = 6.0  # [px] the centre line attracts a dragged node from this far away
 AXIS_REACH = 6.0  # [px] so does an Optical Axis
@@ -186,8 +186,7 @@ def _elements_of(node: ListedNode) -> tuple[PlacedElement, ...]:
 def _covers(node: ListedNode, x: float, y: float) -> bool:
     """Whether a point [m] is inside a node that has an inside."""
     for element in _elements_of(node):
-        local_x, local_y = element.pose.to_local(x, y)  # [m]
-        if contains(element, np.float64(local_x), np.float64(local_y)):
+        if covers(element, *element.pose.to_local(x, y)):
             return True
     return False
 

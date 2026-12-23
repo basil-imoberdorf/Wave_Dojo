@@ -214,6 +214,7 @@ def test_every_size_of_every_item_has_a_handle():
     expected[BuilderItem.BICONVEX_LENS] |= {"radius_1", "radius_2"}
     expected[BuilderItem.CONCAVE_MIRROR] |= {"radius"}
     expected[BuilderItem.POLYGON] = {"vertices"}
+    expected[BuilderItem.DIFFRACTION_GRATING] = {"slit_count", "thickness"}
     expected[BuilderItem.POINT_SOURCE] = expected[BuilderItem.OPTICAL_AXIS] = set()
     for kind in BuilderItem:
         like = kind
@@ -225,6 +226,40 @@ def test_every_size_of_every_item_has_a_handle():
             found = shown_handles(item(kind), pixel_size)
             assert {handle.quantity for handle in found} == expected[like], kind
             assert len(found) == (3 if kind is BuilderItem.POLYGON else len(expected[like]))
+
+
+# ============================================
+# THE SLITS OF A DIFFRACTION GRATING
+# ============================================
+
+
+@pytest.mark.parametrize("angle", ANGLES)
+def test_the_height_of_a_grating_changes_by_whole_slits(angle):
+    """Its middle stays, so a slit more at the top handle is half a spacing. Alt changes nothing."""
+    node = item(BuilderItem.DIFFRACTION_GRATING, angle)
+    assert node.geometry.spacing == 0.8e-6 and node.geometry.slit_count == 24
+    for distance, slits in ((0.0, 24), (0.19, 24), (0.21, 25), (0.79, 26), (-0.41, 23), (4, 34)):
+        for exact in (False, True):
+            placed = pull(node, "slit_count", (0.3, distance), exact=exact)
+            expected = replace(node.geometry, slit_count=slits)
+            assert placed.node == replace(node, geometry=expected)
+            height = slits * 0.8 + 0.4  # [µm]
+            assert placed.text == f"Number of slits = {slits}, {height:.10g} µm high"
+            assert placed.shape_handle.quantity == "slit_count"
+
+
+def test_a_grating_has_between_one_and_2000_slits():
+    node = item(BuilderItem.DIFFRACTION_GRATING)
+    few, many = (pull(node, "slit_count", (0, distance)) for distance in (-50, 5000))
+    assert few.node.geometry.slit_count == 1 and few.text.endswith("1.2 µm high (limit)")
+    assert many.node.geometry.slit_count == 2000 and many.text.endswith("(limit)")
+
+
+def test_the_thickness_of_a_grating_keeps_its_slits():
+    node = item(BuilderItem.DIFFRACTION_GRATING)
+    placed = pull(node, "thickness", (0.52, 0))
+    assert placed.node.geometry == replace(node.geometry, thickness=1.6e-6)  # 0.55 + 2 × 0.52
+    assert placed.text == "Thickness = 1.6 µm"
 
 
 # ============================================

@@ -41,6 +41,7 @@ from wave_dojo.model import (
     AxisEntry,
     BasicShape,
     CurvedMirror,
+    DiffractionGrating,
     OpticalAxis,
     Polygon,
     Pose,
@@ -244,6 +245,9 @@ def test_the_surface_counts_and_only_from_outside():
         assert path.sides == () and path.point == (40e-6, 10e-6)
     bent = CurvedMirror(pose=Pose(30e-6, 10e-6), radius=-1.0, clear_aperture=10e-6, thickness=4e-6)
     assert flat_sides(bent, FIRST) == ()
+    bars = DiffractionGrating(spacing=1e-6, slit_width=0.5e-6, slit_count=9, thickness=1e-6)
+    grating = BasicShape(pose=Pose(30e-6, 10e-6), geometry=bars, material=ReflectiveMaterial())
+    assert flat_sides(grating, FIRST) == ()  # it splits the light instead
     assert len(flat_sides(replace(bent, radius=math.inf), FIRST)) == 4
 
 

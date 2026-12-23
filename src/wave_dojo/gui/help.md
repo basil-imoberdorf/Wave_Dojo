@@ -66,6 +66,14 @@ An Optical Axis is a line on which Lenses, mirrors and shapes stay lined up.
 
 **Select the axis** to see all focal points on it. The pink ones belong to all Lenses together. The others have the colour of their Lens, and its name beside them. Cemented Lenses count as one. If parallel light leaves as parallel light, as in a telescope, the Properties panel says *afocal* and gives the magnification. Then the pink marks are missing, because the light meets nowhere. With a single Lens selected, only its own marks show, or those of the whole group if it is cemented.
 
+## Diffraction gratings
+
+A Diffraction grating is a row of bars with slits between them. It splits a beam into several, the *orders*. While it is selected, thin rays show where they go, and the Properties panel lists the angles. Both are for light that arrives along the grating's own axis, so they are off if you tilt the grating alone. Tilt the Source with it, or keep in mind that everything turns.
+
+- **The spacing decides where the light goes:** the closer the slits, the larger the angles. If the spacing is smaller than the wavelength, the light only goes straight on and back.
+- **Slit width and thickness decide how bright each order is.** Mirrors send half of the light back. Glass lets nearly all of it through. Bars that delay it by half a wavelength (0.55 µm thick for n = 1.5 and green light) leave little to go straight on, so most of it goes into the orders beside.
+- **The more slits the beam covers,** the sharper the orders.
+
 ## Snapping
 
 What you drag jumps to places nearby. A green line or ring shows it, and the status bar says what was found:

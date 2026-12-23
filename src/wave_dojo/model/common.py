@@ -121,6 +121,18 @@ def within(minimum: float, maximum: float) -> Rule:
     return rule
 
 
+def whole_number(minimum: int, maximum: int) -> Rule:
+    def rule(label: str, value: object) -> int:
+        result = number(label, value)
+        if not (minimum <= result <= maximum and result == math.floor(result)):
+            raise ProjectError(
+                f"{label} must be a whole number from {minimum} to {maximum:,}, got {result!r}"
+            )
+        return int(result)
+
+    return rule
+
+
 # ============================================
 # Other rules
 # ============================================

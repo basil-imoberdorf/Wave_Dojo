@@ -13,6 +13,7 @@ from wave_dojo.model import (
     ContinuousWave,
     CurvedMirror,
     CustomIndexMaterial,
+    DiffractionGrating,
     DisplaySettings,
     EdgeKind,
     Edges,
@@ -111,6 +112,14 @@ def full_project() -> Project:
             BasicShape(
                 pose=Pose(10e-6, 2e-6),
                 geometry=Circle(radius=0.7e-6),
+                material=ReflectiveMaterial(),
+            ),
+            BasicShape(
+                name="Diffraction Grating 1",
+                pose=Pose(15e-6, 12e-6, 0.1),
+                geometry=DiffractionGrating(
+                    spacing=0.8e-6, slit_width=0.3e-6, slit_count=12, thickness=0.55e-6
+                ),
                 material=ReflectiveMaterial(),
             ),
         ],
@@ -289,7 +298,7 @@ def test_a_node_is_on_unless_the_file_says_otherwise(full_project):
     axis = scene["optical_elements"][1]
     attached = [entry["element"] for entry in axis["entries"]]
     nodes = [*scene["optical_elements"], *attached, *scene["sources"], *scene["probes"]]
-    assert len(nodes) == 12
+    assert len(nodes) == 13
     for node in nodes:
         assert node.pop("enabled") is True
     assert project_from_dict(data) == full_project

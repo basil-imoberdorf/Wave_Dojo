@@ -1,8 +1,9 @@
 """Rasterization speed (WP1.11 acceptance): warm time in the worst case, the first call in a
 fresh process, and the GIL left free for other threads.
 
-Worst cases: a glass block over the whole visible Scene (WP1.4's worst case) and a rotated Lens
-whose bounding box covers it (the most expensive inside test). Padded grids of 2048² and 4096²,
+Worst cases: a glass block over the whole visible Scene (WP1.4's worst case), and a rotated Lens and
+a rotated Diffraction grating of 100 slits whose bounding boxes cover it (the most expensive inside
+test, and the longest boundary). Padded grids of 2048² and 4096²,
 all Edges absorbing. ``benchmarks/bench_raster.py`` reports the same Scenes in more detail.
 """
 
@@ -18,6 +19,7 @@ import pytest
 
 from wave_dojo.model import (
     BasicShape,
+    DiffractionGrating,
     EdgeKind,
     Edges,
     Lens,
@@ -45,6 +47,14 @@ def worst_case_scene(name: str, padded_cells: int) -> Scene:
         element = BasicShape(
             pose=Pose(x=centre, y=centre),
             geometry=Rectangle(width=size, height=size),
+            material=glass,
+        )
+    elif name == "grating":
+        element = BasicShape(
+            pose=Pose(x=centre, y=centre, angle=math.radians(30)),
+            geometry=DiffractionGrating(
+                spacing=0.016 * size, slit_width=0.008 * size, slit_count=100, thickness=1.2 * size
+            ),
             material=glass,
         )
     else:
@@ -80,7 +90,7 @@ def warm_time(scene: Scene, repeats: int = 3) -> float:
 
 
 @pytest.mark.parametrize("padded_cells", WARM_LIMITS)
-@pytest.mark.parametrize("name", ["block", "lens"])
+@pytest.mark.parametrize("name", ["block", "lens", "grating"])
 def test_worst_case_warm_time(name, padded_cells):
     assert warm_time(worst_case_scene(name, padded_cells)) < WARM_LIMITS[padded_cells]
 

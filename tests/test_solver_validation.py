@@ -1,5 +1,6 @@
 """Validation tests V1 (plane-wave speed), V2 (Snell's law), V3 (Lens focus), V4 (Sponge Layer),
-V5 (energy) and V6 (determinism), SPEC §7 (WP1.5, V2 in WP1.6, V3 in WP1.9, V4 in WP1.7)."""
+V5 (energy), V6 (determinism) and V7 (Diffraction grating), SPEC §7 (WP1.5, V2 in WP1.6, V3 in
+WP1.9, V4 in WP1.7, V7 in WP4.2)."""
 
 import math
 
@@ -14,6 +15,7 @@ from wave_dojo.model import (
     ContinuousWave,
     CurvedMirror,
     CustomIndexMaterial,
+    DiffractionGrating,
     EdgeKind,
     Edges,
     GaussianBeam,
@@ -28,6 +30,7 @@ from wave_dojo.model import (
 )
 from wave_dojo.raster import rasterize
 from wave_dojo.solver import (
+    COURANT_NUMBER,
     COURANT_SQUARED,
     Medium,
     Solver,
@@ -35,6 +38,7 @@ from wave_dojo.solver import (
     discrete_angular_frequency,
     discrete_energy,
 )
+from wave_dojo.solver.scheme import stencil_symbol
 
 CELL_SIZE = 100e-9  # [m]
 DESIGN_WAVELENGTH = 1e-6  # [m] 10 cells per vacuum wavelength
@@ -653,3 +657,137 @@ def test_v6_split_runs_and_a_fresh_solver_give_the_same_bits(solver_class, dampe
     assert straight.is_identical_to(split)
     assert straight.is_identical_to(resumed)
     assert straight.is_identical_to(fresh)
+
+
+# ============================================
+# V7: Diffraction grating
+# ============================================
+
+GREEN = 0.55e-6  # [m]
+
+
+def waves_behind_a_grating(
+    solver_class, grating: BasicShape | None, beam_angle: float = 0.0
+) -> tuple[np.ndarray, np.ndarray]:
+    """The plane waves that a collimated beam of 550 nm becomes behind an element in its way.
+
+    Args:
+        grating: at (12 µm, 30 µm) in a Scene of 36 × 60 µm with the default 10 cells per
+            wavelength. None: the beam alone.
+        beam_angle: the direction of the beam [rad], which hits the middle of the element.
+
+    Returns:
+        Their directions [rad] from the x axis, and the power that each one carries through an
+        upright line 14 µm behind the element [arbitrary unit].
+
+    On the line, u is the real part of U exp(−iωt), with U from a least-squares fit over two
+    Periods. The Fourier transform of U gives the k_y of the plane waves, and the scheme's
+    dispersion relation, g(s_x) + g(s_y) = (sin(ωΔt/2) / Courant number)², their k_x.
+    """
+    cell_size = GREEN / 10  # [m]
+    beam = Source(
+        pose=Pose(
+            12e-6 - 6e-6 * math.cos(beam_angle), 30e-6 - 6e-6 * math.sin(beam_angle), beam_angle
+        ),
+        amplitude=1.0,
+        shape=GaussianBeam(waist=5e-6),
+        time_signal=ContinuousWave.with_default_ramp(GREEN),
+    )
+    scene = Scene(
+        width=36e-6,
+        height=60e-6,
+        cell_size=cell_size,
+        design_wavelength=GREEN,
+        edges=Edges.uniform(EdgeKind.ABSORBING),
+        optical_elements=[] if grating is None else [grating],
+        sources=[beam],
+    )
+    count = round(scene.height / cell_size)  # [-]
+    line_x = (math.floor(26e-6 / cell_size) + 0.5) * cell_size  # [m]
+    line = [(line_x, 0.5 * cell_size), (line_x, (count - 0.5) * cell_size)]  # [m]
+    medium = Medium.from_rasterized(rasterize(scene), GREEN)
+    with solver_class(medium) as solver:
+        solver.load_sources(scene.sources, GREEN)
+        phase_per_step = solver.sources[0].phase_per_step  # [rad]
+        # light needs 73 µm for the steepest way to the line at most. Then the wave settles
+        solver.step(round(200e-6 / SPEED_OF_LIGHT / solver.time_step))
+        phases = np.arange(round(4 * math.pi / phase_per_step)) * phase_per_step  # [rad]
+        samples = []
+        for _ in phases:
+            samples.append(solver.sample_line(*line, count))
+            solver.step(1)
+    basis = np.column_stack([np.cos(phases), np.sin(phases), np.ones(phases.size)])
+    cosine, sine, _ = np.linalg.lstsq(basis, np.array(samples), rcond=None)[0]
+    spectrum = np.fft.fft(cosine + 1j * sine, 8 * count)  # 8 times finer steps of k_y
+    along_y = np.fft.fftfreq(8 * count, cell_size) * 2 * math.pi  # [rad/m] k_y
+    of_the_wave = (math.sin(phase_per_step / 2) / COURANT_NUMBER) ** 2  # [-]
+    remaining = of_the_wave - stencil_symbol(np.sin(along_y * cell_size / 2) ** 2)  # [-] g(s_x)
+    travelling = remaining > 0  # the others fade away behind the element
+    sine_squared = 1.5 * (np.sqrt(1 + 4 / 3 * remaining[travelling]) - 1)  # [-] s_x
+    along_x = 2 / cell_size * np.arcsin(np.sqrt(sine_squared))  # [rad/m] k_x
+    directions = np.arctan2(along_y[travelling], along_x)  # [rad]
+    return directions, np.abs(spectrum[travelling]) ** 2 * np.cos(directions)
+
+
+@pytest.mark.parametrize(
+    ("grating_degrees", "beam_degrees"),
+    [(0, 0), (20, 20), (12, 0)],
+    ids=["along x", "both rotated", "grating rotated"],
+)
+def test_v7_the_orders_of_a_grating_leave_where_its_equation_says(
+    solver_class, grating_degrees, beam_degrees
+):
+    """The first orders of the grating from the Builder (d = 0.8 µm at 550 nm, reflective) are
+    within 0.5° of sin θ = sin θ_in + m λ/d, with both angles from the grating's own axis (SPEC §7
+    V7). That is sin θ = m λ/d where the light arrives along it.
+
+    Measured: 0.32° at most. A wave on the grid is 0.5% longer at 10 cells per wavelength, which
+    alone makes 0.27° at 43°."""
+    turn, beam_angle = math.radians(grating_degrees), math.radians(beam_degrees)
+    grating = BasicShape(
+        pose=Pose(12e-6, 30e-6, turn),
+        geometry=DiffractionGrating(
+            spacing=0.8e-6, slit_width=0.4e-6, slit_count=24, thickness=GREEN
+        ),
+        material=ReflectiveMaterial(),
+    )
+    directions, power = waves_behind_a_grating(solver_class, grating, beam_angle)
+    found = 0.0  # [arbitrary unit]
+    for order in (-1, 0, 1):
+        sine = math.sin(beam_angle - turn) + order * GREEN / 0.8e-6  # [-]
+        expected = math.degrees(math.asin(sine) + turn)  # [°]
+        near = np.abs(np.degrees(directions) - expected) < 6
+        strong = near & (power > 0.1 * power[near].max())
+        measured = math.degrees(np.average(directions[strong], weights=power[strong]))  # [°]
+        share = power[near].sum() / power.sum()  # [-]
+        print(f"V7: order {order:+d} at {measured:.2f}° ({expected:.2f}°), {share:.1%}")
+        assert measured == pytest.approx(expected, abs=0.5)
+        assert share > 0.05
+        found += share
+    # bars that differ by a cell send a little light in between
+    assert found > 0.98
+
+
+def test_a_glass_grating_that_delays_half_a_wavelength_sends_little_light_straight_on(solver_class):
+    """The light through the bars then meets that through the slits upside down. With d = 0.8 µm,
+    order 0 keeps 9.5% of the light, and 51% at half the thickness. (Thin and coarse gratings: 0 and
+    50%, with 41% in either first order.)"""
+    half_wave = GREEN / (2 * (1.5 - 1))  # [m] t = λ / (2 (n − 1))
+    everything = waves_behind_a_grating(solver_class, None)[1].sum()
+    straight_on, aside = [], []  # [-] shares of the light that arrives
+    for thickness in (half_wave / 2, half_wave):
+        grating = BasicShape(
+            pose=Pose(12e-6, 30e-6),
+            geometry=DiffractionGrating(
+                spacing=0.8e-6, slit_width=0.4e-6, slit_count=24, thickness=thickness
+            ),
+            material=GLASS,
+        )
+        directions, power = waves_behind_a_grating(solver_class, grating)
+        of_order_0 = np.abs(directions) < math.radians(10)
+        straight_on.append(power[of_order_0].sum() / everything)
+        aside.append(power[~of_order_0].sum() / everything)
+    print(f"glass grating: straight on {straight_on}, aside {aside}")
+    assert straight_on[0] == pytest.approx(0.5, abs=0.05)
+    assert straight_on[1] < 0.15
+    assert aside[1] > 0.75 and 0.9 < straight_on[1] + aside[1] < 1.01
