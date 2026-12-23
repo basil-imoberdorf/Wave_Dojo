@@ -8,6 +8,7 @@ import math
 
 import numpy as np
 import pytest
+from raster_checks import assert_identical
 from raster_checks import rasterize_checked as rasterize
 
 from wave_dojo.model import (
@@ -371,3 +372,37 @@ def test_the_points_on_a_boundary_separate_inside_from_outside(radius, conic, ha
     front = np.abs(x - surface_sag_array(radius, y, conic) + 1e-6) < 1e-6  # and not the rear
     step = np.where(front, 1e-9, -1e-9)  # [m]
     assert contains(mirror, x + step, y).all() and not contains(mirror, x - step, y).any()
+
+
+# ============================================
+# The refractive indices are the caller's (WP4.3)
+# ============================================
+
+
+def test_the_rasterizer_uses_the_indices_that_it_is_given():
+    """One per element in tree order, also of those that aren't transparent, whose number doesn't
+    count. The scene is the same as with Materials of these indices."""
+
+    def scene(first: float, second: float) -> Scene:
+        discs = [
+            BasicShape(
+                pose=Pose(x=x * SCENE_SIZE, y=0.41 * SCENE_SIZE),
+                geometry=Circle(radius=20.3 * CELL_SIZE),
+                material=material,
+            )
+            for x, material in (
+                (0.2, CustomIndexMaterial(refractive_index=first)),
+                (0.4, ReflectiveMaterial()),
+                (0.6, AbsorbingMaterial(damping=1e14)),
+                (0.7, CustomIndexMaterial(refractive_index=second)),
+            )
+        ]
+        return periodic_scene(*discs)
+
+    given = rasterize(scene(1.5, 1.8), refractive_indices=(1.49, 7.0, 7.0, 1.77))
+    assert_identical(given, rasterize(scene(1.49, 1.77)))
+    assert given.coefficient.min() == 0.0 and np.float32(1 / 1.77**2) in given.coefficient
+    true = rasterize(scene(1.5, 1.8), refractive_indices=(1.5, 1.0, 1.0, 1.8))
+    assert_identical(true, rasterize(scene(1.5, 1.8)))
+    with pytest.raises(ValueError, match="3 refractive indices for 4 Optical Elements"):
+        rasterize(scene(1.5, 1.8), refractive_indices=(1.5, 1.0, 1.8))

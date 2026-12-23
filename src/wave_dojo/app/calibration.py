@@ -278,12 +278,14 @@ class _GridTimes:
 def _measure_grid(solver, scene) -> _GridTimes:
     """Set up a Scene on the solver, step it with every cell active, and save and load
     Checkpoints."""
+    from wave_dojo.app.glass_on_grid import indices_on_grid
     from wave_dojo.raster import rasterize
     from wave_dojo.solver import Medium
 
     def set_up() -> None:
+        rasterized = rasterize(scene, refractive_indices=indices_on_grid(scene))
         solver.load_medium(
-            Medium.from_rasterized(rasterize(scene), scene.design_wavelength, scene.sources)
+            Medium.from_rasterized(rasterized, scene.design_wavelength, scene.sources)
         )
         solver.load_sources(scene.sources, scene.design_wavelength)
 

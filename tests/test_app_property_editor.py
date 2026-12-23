@@ -385,6 +385,13 @@ CASES = {
         "1.77",
         replace(LENS, material=CustomIndexMaterial(refractive_index=1.77)),
     ),
+    (CustomIndexMaterial, "abbe_number"): (
+        LENS,
+        ELEMENT,
+        ("material", "abbe_number"),
+        "12.5",
+        replace(LENS, material=CustomIndexMaterial(refractive_index=1.5, abbe_number=12.5)),
+    ),
     (AbsorbingMaterial, "damping"): (
         shape(Circle(radius=5e-6), AbsorbingMaterial(damping=1e15)),
         ELEMENT,
@@ -1140,6 +1147,7 @@ def test_another_change_of_the_document_leaves_the_draft_alone():
          "number in µm or nm or mm."),
         (LENS, ("material", "refractive_index"), "1.5x", "Refractive index n: “1.5x” is not a "
          "number."),
+        (LENS, ("material", "abbe_number"), "0.5", "Abbe number V must be at least 1, not 0.5."),
         (
             shape(Circle(radius=5e-6), AbsorbingMaterial(damping=1e15)),
             ("material", "damping"),
@@ -1216,6 +1224,35 @@ def test_no_message_names_an_attribute():
     for message in messages:
         assert "_" not in message and "e-0" not in message and " m " not in message, message
         assert not any(f"{model_class.__name__}." in message for model_class in FIELDS), message
+
+
+def test_an_abbe_number_that_takes_n_below_one_is_a_draft_with_its_message():
+    """The wavelength of the Source decides: at 0.55 µm the same number is fine."""
+    red = replace(source(PointSource()), wavelength=0.85e-6)
+    desk = Desk(project_with(LENS, red), ELEMENT)
+    before = desk.document.project
+    desk.type(("material", "abbe_number"), "1")
+    assert desk.document.project is before and desk.editor.has_draft
+    assert desk.editor.message == (
+        "The Abbe number of the Material is too small (Lens 1): n would be 0.9968 at 0.85 µm, and "
+        "must be at least 1 at every wavelength in use."
+    )
+    desk.type(("material", "abbe_number"), "1.1")
+    assert not desk.editor.has_draft and desk.node.material.abbe_number == 1.1
+
+
+def test_a_custom_index_is_constant_until_it_gets_an_abbe_number():
+    desk = Desk(project_with(LENS), ELEMENT)
+    path = ("material", "abbe_number")
+    placed = desk.field(*path)
+    assert desk.editor.is_special(placed) and desk.editor.text(placed) == "∞"
+    desk.editor.set_special(placed, False)
+    assert desk.node.material == CustomIndexMaterial(refractive_index=1.5, abbe_number=10.0)
+    desk.type(path, "∞")
+    assert desk.node.material == LENS.material
+    desk.type(path, "64")
+    desk.editor.set_special(placed, True)
+    assert desk.node.material == LENS.material
 
 
 # ============================================

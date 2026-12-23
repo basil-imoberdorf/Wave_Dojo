@@ -6,6 +6,7 @@ Pure Python and NumPy. It defines:
   reflective cells,
 - the automatic time step Δt = 0.95 √(3/8) dx / c₀ and the Courant number c₀Δt/dx,
 - the scheme's discrete dispersion relation, used by validation test V1 and the Sources,
+- the refractive index to give the solver, so that glass has the true one on the grid,
 - the scheme's conserved discrete energy, used by validation test V5,
 - a plain NumPy reference implementation of one time step, used by tests to check the GPU kernel.
 
@@ -34,10 +35,25 @@ energy is still conserved. Every surviving ±2 link joins two cells that are alr
 through the transparent cell between them, so the stencil seals exactly what the 5-point stencil
 would. Each left-out link has weight −1/12, so leaving it out cannot raise L's largest
 eigenvalue above the checkerboard's 32/3, and the Courant limit √(3/8) still holds.
+
+**The corrected refractive index** (``index_on_grid``, WP4.1, WP4.3). The errors of time and space
+have opposite signs. In vacuum that of time is larger, and waves are 0.5% too long at 10 cells per
+wavelength. In glass there are fewer cells per wavelength, and that of space catches up. So the
+ratio of the two wavelengths, which decides how much light is bent, is larger than n. The remedy is
+to give the solver a slightly smaller n′. For a wave in one direction it is exact: k = n k₀ is the
+wavenumber the glass should have, if k₀ is that of the same frequency in vacuum on the same grid,
+and the dispersion relation gives the n′ with which it does:
+
+    n′ = (c₀Δt/dx) √(g(s_x) + g(s_y)) / sin(ωΔt/2),   s_i = sin²(n k₀ᵢ dx/2)
+
+A cell has one n′ for all directions, so it gets the mean. Along the axes of the grid the ratio is
+then still a little too large, and along the diagonals too small by as much. n′ depends on the
+wavelength and on dx, is 1 for n = 1, and tends to n on a fine grid.
 """
 
 import math
 from collections.abc import Iterable
+from functools import lru_cache
 from itertools import pairwise
 
 import numpy as np
@@ -55,6 +71,9 @@ INTENSITY_TIME_CONSTANT_IN_PERIODS = 2.0  # [-] τ_I in Periods (SPEC §3.6)
 INTENSITY_TIME_CONSTANT_IN_BEATS = 4.0  # [-] τ_I in beat periods, where wavelengths differ
 LONGEST_INTENSITY_TIME_CONSTANT_IN_PERIODS = 10.0  # [-] upper limit of that
 INTENSITY_UPDATE_INTERVAL = 2  # [-] steps between Intensity updates (SPEC §3.6)
+# [-] over which the corrected index is averaged, from 0° to 45°. The other directions are mirror
+# images of them. 16 give the mean to better than 1e-12, as for any smooth periodic function
+INDEX_DIRECTIONS = 16
 
 
 def stencil_symbol(half_angle_sine_squared):
@@ -127,6 +146,63 @@ def discrete_angular_frequency(
         math.sin(wavevector_y * cell_size / 2) ** 2
     )  # [-]
     return 2.0 / time_step * math.asin(math.sqrt(courant_squared * symbol_sum))
+
+
+@lru_cache(maxsize=64)
+def _vacuum_wave(cells_per_wavelength: float) -> tuple[np.ndarray, float] | None:
+    """The waves of one frequency in vacuum on the grid, or None if it is too coarse to carry them
+    in every direction, which is so below 2.48 cells per wavelength.
+
+    Args:
+        cells_per_wavelength: λ / dx [-], with λ the wavelength in vacuum without a grid.
+
+    Returns:
+        k₀ᵢ dx/2 [rad] along x and y (first axis) for each of ``INDEX_DIRECTIONS`` directions, and
+        the g(s_x) + g(s_y) [-] that all of them have, (sin(ωΔt/2) / (c₀Δt/dx))².
+    """
+    half_step_phase = math.pi * COURANT_NUMBER / cells_per_wavelength  # [rad] ωΔt/2
+    symbol_sum = (math.sin(half_step_phase) / COURANT_NUMBER) ** 2  # [-]
+    if half_step_phase >= math.pi / 2 or symbol_sum >= stencil_symbol(1.0):
+        return None
+    direction = (np.arange(INDEX_DIRECTIONS) + 0.5) / INDEX_DIRECTIONS * math.pi / 4  # [rad]
+    components = np.stack([np.cos(direction), np.sin(direction)])  # [-]
+    lower = np.zeros(INDEX_DIRECTIONS)  # [rad] k₀ dx/2
+    upper = math.pi / 2 / components[0]  # [rad] g rises until the x component gets there
+    for _ in range(60):  # bisection to the float64 resolution
+        middle = 0.5 * (lower + upper)
+        too_small = stencil_symbol(np.sin(middle * components) ** 2).sum(axis=0) < symbol_sum
+        lower = np.where(too_small, middle, lower)
+        upper = np.where(too_small, upper, middle)
+    half_phases = 0.5 * (lower + upper) * components  # [rad]
+    half_phases.setflags(write=False)  # it is shared by all calls
+    return half_phases, symbol_sum
+
+
+def index_on_grid(refractive_index: float, wavelength: float, cell_size: float) -> float:
+    """n′ [-]: the index to give the solver, so that waves in glass are shorter than in vacuum by
+    the true factor n on this grid, on average over all directions (module docstring). 1 ≤ n′ ≤ n,
+    and exactly 1 for n = 1.
+
+    **On a grid that is too coarse**, below 2 cells per wavelength in the glass, no wave is as short
+    as it should be. It then gets the shortest that the grid has, two cells along x or y. So n′ goes
+    on rising with n without a jump, but ever less. With fewer than 2.48 cells per wavelength there
+    isn't a wave in vacuum either, and n stays as it is. The interface warns long before, below 6
+    cells per wavelength in the glass.
+
+    Args:
+        refractive_index: the true n [-] ≥ 1 at this wavelength.
+        wavelength: λ [m] in vacuum.
+        cell_size: dx [m].
+    """
+    if refractive_index == 1.0:
+        return 1.0
+    vacuum_wave = _vacuum_wave(wavelength / cell_size)
+    if vacuum_wave is None:
+        return refractive_index
+    half_phases, vacuum_symbol_sum = vacuum_wave  # [rad], [-]
+    in_glass = np.minimum(refractive_index * half_phases, math.pi / 2)  # [rad] n k₀ᵢ dx/2
+    symbol_sum = stencil_symbol(np.sin(in_glass) ** 2).sum(axis=0)  # [-]
+    return max(1.0, float(np.sqrt(symbol_sum / vacuum_symbol_sum).mean()))
 
 
 def reference_laplacian(field: np.ndarray, reflective: np.ndarray) -> np.ndarray:

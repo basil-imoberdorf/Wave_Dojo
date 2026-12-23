@@ -24,6 +24,9 @@ from dataclasses import dataclass
 from wave_dojo.model.common import ProjectError, positive
 
 HELIUM_D_LINE_WAVELENGTH = 587.5618e-9  # [m] in air, the wavelength n_d refers to
+# [m] in air, the blue and the red line between which an Abbe number compares n
+HYDROGEN_F_LINE_WAVELENGTH = 486.1327e-9
+HYDROGEN_C_LINE_WAVELENGTH = 656.2725e-9
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -39,10 +42,14 @@ class SellmeierEntry:
     source: str  # citation of the primary source of the coefficients and n_d
     conditions: str  # temperature and reference medium of the source data
 
+    def covers(self, wavelength: float) -> bool:
+        """Whether ``wavelength`` [m] lies in this entry's valid range."""
+        return self.minimum_wavelength <= wavelength <= self.maximum_wavelength
+
     def check_wavelength(self, label: str, wavelength: float) -> float:
         """Raise ProjectError unless ``wavelength`` [m] lies in this entry's valid range."""
         wavelength = positive(label, wavelength)
-        if not self.minimum_wavelength <= wavelength <= self.maximum_wavelength:
+        if not self.covers(wavelength):
             raise ProjectError(
                 f"{label} {wavelength * 1e6:g} µm is outside the range of the Material "
                 f"{self.name!r}, whose dispersion formula is valid from "
@@ -62,6 +69,28 @@ class SellmeierEntry:
                 b_coefficient * wavelength_squared / (wavelength_squared - c_coefficient)
             )
         return math.sqrt(index_squared)
+
+    def nearest_refractive_index(self, wavelength: float) -> float:
+        """Refractive index [-] at ``wavelength`` [m], or at the nearest end of the valid range if
+        it lies outside."""
+        wavelength = positive("wavelength", wavelength)
+        return self.refractive_index(
+            min(max(wavelength, self.minimum_wavelength), self.maximum_wavelength)
+        )
+
+    @property
+    def abbe_number(self) -> float:
+        """V_d = (n_d − 1) / (n_F − n_C) [-], from the formula: the smaller, the stronger the
+        dispersion."""
+        index_d, index_f, index_c = (
+            self.refractive_index(line)
+            for line in (
+                HELIUM_D_LINE_WAVELENGTH,
+                HYDROGEN_F_LINE_WAVELENGTH,
+                HYDROGEN_C_LINE_WAVELENGTH,
+            )
+        )
+        return (index_d - 1.0) / (index_f - index_c)
 
 
 _SCHOTT_SOURCE = (

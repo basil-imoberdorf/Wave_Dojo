@@ -106,7 +106,7 @@ The picture shows the right physics, but numbers read off it are only roughly ri
 - **Lens errors hardly show.** They shrink with the setup, but the wavelength doesn't. At F/7 a single Lens focuses as well as the corrected objective of a telescope. Only wide apertures and steep angles show what a correction is for.
 - **Two dimensions.** Every shape is the cross-section of an endless cylinder, so a round Lens acts like a cylindrical one. The waves of a Point Source fade more slowly than in space and leave a trail behind them. There is no astigmatism either.
 - **One polarization.** The electric field points out of the screen.
-- **Glass has one refractive index**, that of the Design Wavelength, for all colours. So a prism doesn't split them yet.
+- **Glass has one refractive index**, that of the Design Wavelength, for all colours. So a prism doesn't split them yet, whatever its Abbe number.
 - **Glass has no anti-reflection coating.** Every surface reflects 4 to 6% of the light. In setups of several Lenses that gives ghost images and fringes.
 - **Absorbing Edges reflect light that grazes them:** 5% of the amplitude at 70° from the perpendicular, and 33% at 80°. At a high Gain it is visible.
 - **A Wave Packet changes its shape** on its way, also in empty space. It is so short that it holds many wavelengths, and on the grid they travel at slightly different speeds.
@@ -142,7 +142,7 @@ A short pulse is focused by a mirror and spreads out again afterwards.
 Three Lenses that make a sharp and flat image, and in the same place, switched off, a single Lens of the same focal length. Switch *Cooke triplet* off and *Single Lens instead* on to compare them. The Probe stands where the image should be, for instance on the film of a camera.
 
 - **What to see:** two beams arrive, one straight and one at 20°. The triplet brings both to a focus on the Probe.
-- **The triplet's gain is a flat image, not sharper foci.** The single Lens has a sharp focus at 20° too, even a brighter one. But it is 23 µm in front of the Probe, because the image of a single Lens is curved. On the Probe, the triplet's focus is half as wide.
+- **The triplet's gain is a flat image, not sharper foci.** The single Lens has a sharp focus at 20° too, even a brighter one. But it is 23 µm in front of the Probe, because the image of a single Lens is curved. On the Probe, the triplet's focus is about half as wide.
 - **On the axis both are equally sharp**, and the single Lens is brighter, because the six surfaces of the triplet reflect a third of the light.
 - **To read the width of the tilted beam's focus** in the Scope, push the Probe up by 10 µm, so that the straight beam isn't on it any more.
 

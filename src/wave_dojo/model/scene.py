@@ -1,5 +1,6 @@
 """The Scene: extent, grid, Design Wavelength, Edges, and everything placed in it (SPEC §5)."""
 
+import math
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Self
@@ -23,7 +24,7 @@ from wave_dojo.model.elements import (
     OpticalElement,
 )
 from wave_dojo.model.material_library import MATERIAL_LIBRARY
-from wave_dojo.model.materials import LibraryMaterial
+from wave_dojo.model.materials import CustomIndexMaterial, LibraryMaterial
 from wave_dojo.model.sources import Source
 
 
@@ -159,6 +160,7 @@ class Scene:
                     "Only elements on an Optical Axis are positioned without one."
                 )
         self._check_design_wavelength_against_materials()
+        self._check_indices_at_every_wavelength()
 
     @property
     def enabled_sources(self) -> tuple[Source, ...]:
@@ -194,6 +196,24 @@ class Scene:
                     f"a {type(element).__name__})",
                     self.design_wavelength,
                 )
+
+    def _check_indices_at_every_wavelength(self) -> None:
+        """A Custom n with an Abbe number must be at least 1 at every wavelength in use, as n at the
+        Design Wavelength must (SPEC §3.2). What is Switched off counts too, as above. The glasses
+        of the Material Library are above 1 in their whole range."""
+        wavelengths = sorted({self.design_wavelength, *self.source_wavelengths})  # [m]
+        for index, element in enumerate(self.placed_optical_elements()):
+            material = element.material
+            if not isinstance(material, CustomIndexMaterial) or material.abbe_number is None:
+                continue
+            for wavelength in wavelengths:
+                there = material.refractive_index_at(self.design_wavelength, wavelength)  # [-]
+                if not 1.0 <= there < math.inf:  # also refuses NaN
+                    raise ProjectError(
+                        "The Abbe number of the Material is too small (placed Optical Element "
+                        f"{index}, a {type(element).__name__}): n would be {there:.4g} at "
+                        f"{wavelength!r} m, and must be at least 1 at every wavelength in use"
+                    )
 
     def placed_optical_elements(self) -> tuple[AttachableElement, ...]:
         """Every Optical Element in tree order, with each Optical Axis replaced by its attached

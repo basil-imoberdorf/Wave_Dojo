@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from wave_dojo.model import (
+    MATERIAL_LIBRARY,
     SPEED_OF_LIGHT,
     BasicShape,
     CustomIndexMaterial,
@@ -23,6 +24,7 @@ from wave_dojo.solver import (
     SolverState,
     discrete_angular_frequency,
     discrete_energy,
+    index_on_grid,
     intensity_time_constant,
     reference_laplacian,
     reference_step,
@@ -30,6 +32,7 @@ from wave_dojo.solver import (
     stencil_symbol,
     stencil_symbol_slope,
 )
+from wave_dojo.solver.sources import grid_wavenumber
 
 CELL_SIZE = 100e-9  # [m]
 DESIGN_WAVELENGTH = 1e-6  # [m]
@@ -398,3 +401,69 @@ def test_reference_step_loses_energy_with_damping():
         )
         energies.append(discrete_energy(field, previous_field, step_coefficient))
     assert np.all(np.diff(energies) < 0)
+
+
+# ============================================
+# The refractive index corrected for the grid (WP4.3)
+# ============================================
+
+
+def test_the_corrected_index_has_the_values_of_the_study():
+    """N-SF11 for 630, 532 and 467 nm at 12 cells per 467 nm, as calculated in WP4.1."""
+    cell_size = 467e-9 / 12  # [m]
+    glass = MATERIAL_LIBRARY["N-SF11"]
+    for wavelength, true, corrected in (
+        (630e-9, 1.7789, 1.7777),
+        (532e-9, 1.7948, 1.7924),
+        (467e-9, 1.8127, 1.8085),
+    ):
+        index = glass.refractive_index(wavelength)  # [-]
+        assert round(index, 4) == true
+        assert round(index_on_grid(index, wavelength, cell_size), 4) == corrected
+
+
+@pytest.mark.parametrize("cells", [0.5, 2.0, 2.6, 6.0, 10.0, 40.0])
+def test_vacuum_needs_no_correction_on_any_grid(cells):
+    assert index_on_grid(1.0, cells * CELL_SIZE, CELL_SIZE) == 1.0
+
+
+@pytest.mark.parametrize(("refractive_index", "cells"), [(1.5, 9), (1.5, 10), (1.8, 12), (2.4, 16)])
+def test_wavelengths_in_vacuum_and_glass_have_the_true_ratio_on_average(refractive_index, cells):
+    """The wavenumbers come from the bisection that the Sources use, which knows nothing of the
+    correction. Without it, the ratio is too large in every direction."""
+    wavelength = cells * CELL_SIZE  # [m]
+    omega = 2 * math.pi * SPEED_OF_LIGHT / wavelength  # [rad/s]
+    directions = (np.arange(45) + 0.5) / 45 * math.pi / 4  # [rad]
+
+    def errors(solver_index: float) -> np.ndarray:
+        """Of the ratio of the wavelengths, for each direction [-]."""
+        in_vacuum, in_glass = (
+            np.array([grid_wavenumber(omega, angle, CELL_SIZE, index) for angle in directions])
+            for index in (1.0, solver_index)
+        )  # [rad/m]
+        return in_glass / in_vacuum / refractive_index - 1
+
+    uncorrected = errors(refractive_index)
+    corrected = errors(index_on_grid(refractive_index, wavelength, CELL_SIZE))
+    assert uncorrected.min() > 0
+    assert abs(corrected.mean()) < 0.01 * uncorrected.mean()
+    assert corrected[0] > 0 > corrected[-1]  # along an axis of the grid, and along a diagonal
+    assert np.abs(corrected).max() < 0.6 * uncorrected.max()
+
+
+def test_the_corrected_index_tends_to_the_true_one_with_the_fourth_power_of_the_cell_size():
+    errors = [1.5 - index_on_grid(1.5, 1e-6, 1e-6 / cells) for cells in (20, 40, 80)]  # [-]
+    assert errors[0] / errors[1] == pytest.approx(16, rel=0.05)
+    assert errors[1] / errors[2] == pytest.approx(16, rel=0.05)
+
+
+def test_the_corrected_index_stays_usable_on_a_grid_that_is_too_coarse():
+    """Between 1 and n, and never falling with n, or a denser glass would bend light less. Below
+    2.48 cells per wavelength there is no wave in vacuum either, and n stays as it is."""
+    indices = np.concatenate([[1.0, 1.0 + 1e-15], np.linspace(1.001, 5.0, 400)])  # [-]
+    for cells in (2.5, 3.0, 4.0, 6.0, 10.0):
+        corrected = [index_on_grid(n, cells * CELL_SIZE, CELL_SIZE) for n in indices]
+        assert np.all(np.diff(corrected) >= 0)
+        assert np.all(np.array(corrected) >= 1.0) and np.all(corrected <= indices + 1e-14)
+    for cells in (0.6, 1.0, 2.0, 2.4):
+        assert index_on_grid(1.5, cells * CELL_SIZE, CELL_SIZE) == 1.5

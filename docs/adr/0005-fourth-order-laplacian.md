@@ -11,6 +11,8 @@ The new default is **10 cells per vacuum wavelength**: about half today's V3 err
 
 This partly reverses [ADR 0003](0003-qualitative-fidelity-target.md), which listed higher-order stencils as a deliberate omission. The qualitative fidelity target stands: the fourth-order stencil gives the same picture for much less work, and it is more honest, because its error is nearly isotropic (anisotropy 0.04·10⁻³ against 2.1·10⁻³ at 20 cells/λ), so it no longer imitates aberration.
 
+**Added in WP4.3: the solver gets a corrected n.** What is left of the grid's error still makes glass look slightly denser, because the time error is larger than the spatial error in vacuum and the spatial one catches up in glass. For a single wavelength that shortened foci a little. For the splitting of colours, which depends on small differences of n, it was 18% too much (N-SF11 at 12 cells per 467 nm). A finer grid costs N³, so instead every glass gets an n′ slightly below n, with which its waves have the right length compared with those in vacuum, averaged over all directions (SPEC §3.2). It costs nothing in the kernel. V3 is now 2.1%, 1.0% and 0.6% of f off at 8, 10 and 12 cells/λ instead of 3.4%, 1.6% and 0.9%, and unchanged on fine grids (0.2%). What n′ can't remove is the anisotropy: waves along the axes of the grid are still a little too short in glass, and those along the diagonals too long.
+
 ## Considered Options
 
 - **Keep the 5-point stencil, raise the resolution where needed:** simplest, but accuracy costs N³: 1% of f on V3 needs about 38 cells/λ, 7× the work of today's 20.

@@ -36,9 +36,11 @@ from wave_dojo.app import (
     checkpoint_memory,
     estimate_precompute,
     gpu_memory_estimate,
+    indices_on_grid,
     measure_machine,
 )
 from wave_dojo.model import (
+    AbsorbingMaterial,
     BasicShape,
     Circle,
     ContinuousWave,
@@ -61,7 +63,7 @@ from wave_dojo.model import (
 )
 from wave_dojo.model.project_json import load_project
 from wave_dojo.raster import grid_layout, rasterize
-from wave_dojo.solver import Medium, Solver, stable_time_step
+from wave_dojo.solver import Medium, Solver, index_on_grid, stable_time_step
 
 WAVELENGTH = 1e-6  # [m]
 PERIOD = WAVELENGTH / 299_792_458.0  # [s]
@@ -140,7 +142,8 @@ def straight_run_states(solver_class: type[Solver], project: Project, steps: lis
     """States at the given steps from a fresh solver run straight from rest."""
     scene = project.scene
     states = {}
-    medium = Medium.from_rasterized(rasterize(scene), WAVELENGTH, scene.sources)
+    rasterized = rasterize(scene, refractive_indices=indices_on_grid(scene))
+    medium = Medium.from_rasterized(rasterized, WAVELENGTH, scene.sources)
     with solver_class(medium) as solver:
         solver.load_sources(scene.sources, WAVELENGTH)
         for step_number in sorted(set(steps)):
@@ -172,6 +175,28 @@ def test_seeking_gives_the_same_bits_as_running_straight(solver_class, small_sim
         small_simulation.seek(step_number)
         state = small_simulation.solver.get_state()
         assert state.is_identical_to(reference[step_number]), f"seek to {step_number}"
+
+
+def test_a_precompute_corrects_the_glass_for_the_grid_and_nothing_else(small_simulation):
+    """The solver gets n′ = 1.497 instead of 1.5 (WP4.3). Without glass the grid is the same, bit
+    for bit, as with the true n, so the waves are, too."""
+    scene = small_project().scene
+    glass, mirror = scene.optical_elements
+    assert indices_on_grid(scene) == (index_on_grid(1.5, WAVELENGTH, scene.cell_size), 1.0)
+    small_simulation.precompute(small_project(12))
+    lowest = small_simulation.solver.medium.coefficient[
+        ~small_simulation.solver.medium.reflective_mask
+    ]
+    assert lowest.min() == np.float32(1 / indices_on_grid(scene)[0] ** 2) > np.float32(1 / 1.5**2)
+
+    air = replace(glass, material=CustomIndexMaterial(refractive_index=1.0))
+    absorber = replace(glass, material=AbsorbingMaterial(damping=1e14))
+    for elements in ([mirror], [air, mirror], [absorber, mirror]):
+        without = replace(scene, optical_elements=elements)
+        small_simulation.precompute(replace(small_project(12), scene=without))
+        medium, true = small_simulation.solver.medium, rasterize(without)
+        assert np.array_equal(medium.coefficient, true.coefficient)
+        assert np.array_equal(medium.damping, true.damping)
 
 
 def test_sources_with_wavelengths_of_their_own_are_precomputed_and_sought(

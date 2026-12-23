@@ -4,7 +4,8 @@ File layout: a top-level object with ``format_version``, ``scene``, ``simulation
 ``display``. Every value is in SI units. Choices between kinds (element, geometry, Material,
 Source shape, time signal) are objects with a ``"type"`` key. An infinite radius or focus
 distance is stored as ``null``, so the file is strict JSON (no ``Infinity``). So is the wavelength
-of a Source that follows the Design Wavelength. Elements on an Optical Axis have no ``pose`` key.
+of a Source that follows the Design Wavelength, and the Abbe number of a Custom n that is the same
+for all wavelengths. Elements on an Optical Axis have no ``pose`` key.
 
 Reading is strict: missing required keys, unknown keys (usually typos), wrong types and invalid
 values are all rejected with a ProjectError that names the place in the file, for example
@@ -80,7 +81,11 @@ def _material_to_dict(material) -> dict:
         case LibraryMaterial():
             return {"type": "library", "name": material.name}
         case CustomIndexMaterial():
-            return {"type": "custom_index", "refractive_index": material.refractive_index}
+            return {
+                "type": "custom_index",
+                "refractive_index": material.refractive_index,
+                "abbe_number": material.abbe_number,
+            }
         case ReflectiveMaterial():
             return {"type": "reflective"}
         case AbsorbingMaterial():
@@ -489,7 +494,10 @@ def _read_optional_pose(reader: _ObjectReader) -> Pose | None:
 _MATERIAL_READERS = {
     "library": lambda reader: _build(reader.path, LibraryMaterial, name=reader.string("name")),
     "custom_index": lambda reader: _build(
-        reader.path, CustomIndexMaterial, refractive_index=reader.number("refractive_index")
+        reader.path,
+        CustomIndexMaterial,
+        refractive_index=reader.number("refractive_index"),
+        abbe_number=reader.number_or_null("abbe_number", None),
     ),
     "reflective": lambda reader: ReflectiveMaterial(),
     "absorbing": lambda reader: _build(

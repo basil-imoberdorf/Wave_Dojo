@@ -7,8 +7,10 @@ point is the maximum on the axis of the steady-state |U|², twice the time-avera
 
 **The tolerance comes from V3, not from these results.** At 12 cells per wavelength, the known error
 of the grid is 0.87% of f for the V3 Lens and 0.75% for a concave mirror (WP1.14 notes). Twice
-that is allowed, because these elements have other shapes. The textbook focal point is further
-away than that from the simulated brightest point in every case here, so it would fail the test.
+that is allowed, because these elements have other shapes. Since n is corrected for the grid (WP4.3)
+it is 0.59% for the V3 Lens. The tolerance stayed, because the Aspheric Lens is still 0.83% off on
+a fine grid, which the correction can't change. The textbook focal point is further away than the
+tolerance from the simulated brightest point in every case here, so it would fail the test.
 
 **What the calculation leaves out** is small here, as the Fresnel numbers a²/(λ f) are 8 or more and
 the rims thin. For less, the simulated focus lies closer to the Lens by up to 3% of f, on any grid
@@ -25,7 +27,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from wave_dojo.app import BuilderItem, NewNodeDrag
+from wave_dojo.app import BuilderItem, NewNodeDrag, indices_on_grid
 from wave_dojo.app.focal_points import focal_points
 from wave_dojo.model import (
     ContinuousWave,
@@ -48,7 +50,7 @@ from wave_dojo.solver import Medium, Solver
 
 WAVELENGTH = 1e-6  # [m]
 CELLS_PER_WAVELENGTH = 12  # [-]
-LENS_GRID_ERROR = 0.0087  # [-] of f, V3 at 12 cells per wavelength
+LENS_GRID_ERROR = 0.0087  # [-] of f, V3 at 12 cells per wavelength with the true n
 MIRROR_GRID_ERROR = 0.0075  # [-] of f, a concave mirror at 12 cells per wavelength
 ALLOWED = 2  # [-] times the known error
 GLASS = CustomIndexMaterial(refractive_index=1.5)
@@ -107,7 +109,8 @@ def axial_wave(
             )
         ],
     )
-    medium = Medium.from_rasterized(rasterize(scene), WAVELENGTH)
+    rasterized = rasterize(scene, refractive_indices=indices_on_grid(scene))
+    medium = Medium.from_rasterized(rasterized, WAVELENGTH)
     with solver_class(medium) as solver:
         solver.load_sources(scene.sources, WAVELENGTH)
         row = math.floor((size[1] / 2 - medium.origin[1]) / cell_size)
@@ -240,7 +243,7 @@ def test_an_aspheric_lens_is_much_brighter_than_the_same_lens_with_a_circle(solv
     R₂ = −(n − 1) f and K₂ = −n². At least 1.5 times as bright (SPEC §6), at the Expected focus.
 
     With a circle, the Lens is half a disc, and its outer third reflects all light. Its dot isn't
-    compared: it is 3.3% of f too far away, and still 2.7% on a grid of 32 cells per wavelength
+    compared: it is 3.2% of f too far away, and still 2.7% on a grid of 32 cells per wavelength
     (WP3.9 notes). So the calculation is less accurate there, as it was before WP3.9."""
     index, focal_length, half_aperture = GLASS.refractive_index, 36.0, 18.0
     radius_2 = -(index - 1) * focal_length  # [wavelengths]
@@ -322,7 +325,8 @@ def wave_across(
             )
         ],
     )
-    medium = Medium.from_rasterized(rasterize(scene), WAVELENGTH)
+    rasterized = rasterize(scene, refractive_indices=indices_on_grid(scene))
+    medium = Medium.from_rasterized(rasterized, WAVELENGTH)
     y = np.arange(-size[1] / 2 + WAVELENGTH, size[1] / 2 - WAVELENGTH, cell_size)  # [m]
     ends = ((x, size[1] / 2 + y[0]), (x, size[1] / 2 + y[-1]))  # [m]
     with solver_class(medium) as solver:

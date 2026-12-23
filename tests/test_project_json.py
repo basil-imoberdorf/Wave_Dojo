@@ -77,7 +77,7 @@ def full_project() -> Project:
                 gap=1e-6,
                 element=BasicShape(
                     geometry=Rectangle(width=1e-6, height=6e-6),
-                    material=CustomIndexMaterial(refractive_index=1.7),
+                    material=CustomIndexMaterial(refractive_index=1.7, abbe_number=10.0),
                 ),
             ),
         ],
@@ -503,3 +503,24 @@ def test_a_source_follows_the_design_wavelength_unless_the_file_says_otherwise()
     for wrong in (0, -4.5e-7, "blue", True):
         with pytest.raises(ProjectError, match="wavelength"):
             read(wavelength=wrong)
+
+
+def test_a_custom_index_has_no_dispersion_unless_the_file_says_otherwise(full_project):
+    """Files from before WP4.3 don't have the key."""
+    data = project_to_dict(full_project)
+    material = data["scene"]["optical_elements"][1]["entries"][1]["element"]["material"]
+    assert material == {"type": "custom_index", "refractive_index": 1.7, "abbe_number": 10.0}
+
+    def read():
+        entries = project_from_dict(data).scene.optical_elements[1].entries
+        return entries[1].element.material
+
+    material["abbe_number"] = None
+    constant = read()
+    assert constant == CustomIndexMaterial(refractive_index=1.7)
+    del material["abbe_number"]
+    assert read() == constant
+    for wrong, message in (("low", "expected a number or null"), (0.5, "must be >= 1")):
+        material["abbe_number"] = wrong
+        with pytest.raises(ProjectError, match=rf"entries\[1\].*abbe_number.*{message}"):
+            read()

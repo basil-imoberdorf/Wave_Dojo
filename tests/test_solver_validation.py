@@ -7,6 +7,7 @@ import math
 import numpy as np
 import pytest
 
+from wave_dojo.app import indices_on_grid
 from wave_dojo.model import (
     SPEED_OF_LIGHT,
     AbsorbingMaterial,
@@ -43,6 +44,12 @@ from wave_dojo.solver.scheme import stencil_symbol
 CELL_SIZE = 100e-9  # [m]
 DESIGN_WAVELENGTH = 1e-6  # [m] 10 cells per vacuum wavelength
 GLASS = CustomIndexMaterial(refractive_index=1.5)
+
+
+def precompute_medium(scene: Scene) -> Medium:
+    """What a Precompute loads into the solver, with n corrected for the grid (SPEC §3.2)."""
+    rasterized = rasterize(scene, refractive_indices=indices_on_grid(scene))
+    return Medium.from_rasterized(rasterized, scene.design_wavelength)
 
 
 def lens_scene(cells_x: int, cells_y: int, edges: Edges, extra_elements=()) -> Scene:
@@ -214,11 +221,11 @@ def test_v2_gaussian_beam_refracts_at_snells_angle(solver_class):
     in glass). U is the complex steady-state amplitude, fitted over two Periods.
 
     The grid is slightly anisotropic, so its energy does not flow exactly along the wavevector.
-    Both directions are checked:
+    Both directions are checked (measured in WP4.3, with n corrected for the grid):
     - wavevector, the quantity Snell's law constrains (k_y is conserved across the interface):
-      19.29° (incident 29.74°, set by the Source);
-    - energy, the beam a user sees: 20.1°. The grid's group velocity at the measured
-      wavevector predicts 20.13° (30.32° for the incident beam in vacuum, measured 30.3°).
+      19.52° (incident 30.26°). It is read from a spectrum with steps of about 0.3°, so it can't
+      show the correction, which is 0.01° at this resolution;
+    - energy, the beam a user sees: 19.43° (19.42° without the correction).
     """
     wavelength = 1e-6  # [m]
     cell_size = wavelength / 16  # [m]
@@ -252,7 +259,7 @@ def test_v2_gaussian_beam_refracts_at_snells_angle(solver_class):
         optical_elements=[glass],
         sources=[beam],
     )
-    medium = Medium.from_rasterized(rasterize(scene), wavelength)
+    medium = precompute_medium(scene)
     centres_x = medium.origin[0] + (np.arange(medium.shape[0]) + 0.5) * cell_size  # [m]
     centres_y = medium.origin[1] + (np.arange(medium.shape[1]) + 0.5) * cell_size  # [m]
     with solver_class(medium) as solver:
@@ -334,10 +341,9 @@ def test_v3_plano_convex_lens_focuses_within_10_percent_of_the_thick_lens_focal_
 
     Measured peak against the paraxial focus, in % of f:
     - exact 2D physics: −3.77 (marginal rays −7.80),
-    - fourth-order scheme at 9 cells per wavelength: −6.00, so 2.23% of f short of the exact
-      peak (WP1.15 notes). The grid makes the glass look slightly denser. WP1.14 converged it to
-      the same −0.2% residual as the 5-point scheme, which needed 18 cells per wavelength for
-      −7.59 (WP1.9 notes).
+    - fourth-order scheme at 9 cells per wavelength: −5.16, so 1.39% of f short of the exact
+      peak. It was −6.00, 2.23% short, before n was corrected for the grid (WP4.3), which made the
+      glass look slightly denser. On fine grids both converge to the same −0.2% residual.
     """
     wavelength = 1e-6  # [m]
     refractive_index = 1.5  # [-]
@@ -380,7 +386,7 @@ def test_v3_plano_convex_lens_focuses_within_10_percent_of_the_thick_lens_focal_
         optical_elements=[lens],
         sources=[plane_wave],
     )
-    medium = Medium.from_rasterized(rasterize(scene), wavelength)
+    medium = precompute_medium(scene)
     with solver_class(medium) as solver:
         solver.load_sources(scene.sources, wavelength)
         # the row of cells along the axis, from 2 λ behind the Lens to 3 λ before the Edge,
@@ -419,9 +425,9 @@ def test_v3_plano_convex_lens_focuses_within_10_percent_of_the_thick_lens_focal_
         f"amplitude {math.sqrt(intensity.max()):.2f} A"
     )
     assert abs(peak_error) < 0.10
-    # regression guard: the grid shortens the focus by its dispersion (2.2% of f here), it
-    # never lengthens it
-    assert -0.03 < peak_error - V3_CONTINUUM_PEAK_ERROR < 0.0
+    # regression guard: the grid shortens the focus by its dispersion (1.4% of f here, 2.2% with
+    # the uncorrected n), it never lengthens it
+    assert -0.018 < peak_error - V3_CONTINUUM_PEAK_ERROR < 0.0
     assert intensity.max() > 25  # it really focuses: about 6.2 A on the axis
 
 
@@ -705,7 +711,7 @@ def waves_behind_a_grating(
     count = round(scene.height / cell_size)  # [-]
     line_x = (math.floor(26e-6 / cell_size) + 0.5) * cell_size  # [m]
     line = [(line_x, 0.5 * cell_size), (line_x, (count - 0.5) * cell_size)]  # [m]
-    medium = Medium.from_rasterized(rasterize(scene), GREEN)
+    medium = precompute_medium(scene)
     with solver_class(medium) as solver:
         solver.load_sources(scene.sources, GREEN)
         phase_per_step = solver.sources[0].phase_per_step  # [rad]
@@ -770,7 +776,7 @@ def test_v7_the_orders_of_a_grating_leave_where_its_equation_says(
 
 def test_a_glass_grating_that_delays_half_a_wavelength_sends_little_light_straight_on(solver_class):
     """The light through the bars then meets that through the slits upside down. With d = 0.8 µm,
-    order 0 keeps 9.5% of the light, and 51% at half the thickness. (Thin and coarse gratings: 0 and
+    order 0 keeps 9.7% of the light, and 52% at half the thickness. (Thin and coarse gratings: 0 and
     50%, with 41% in either first order.)"""
     half_wave = GREEN / (2 * (1.5 - 1))  # [m] t = λ / (2 (n − 1))
     everything = waves_behind_a_grating(solver_class, None)[1].sum()

@@ -14,6 +14,7 @@ from wave_dojo.app import (
     Simulation,
     ViewRequest,
     cells_are_large_enough,
+    indices_on_grid,
     render_frame,
     shaded_image,
 )
@@ -219,7 +220,8 @@ def test_a_frame_brings_the_cells_that_the_solver_has_loaded(simulation):
     project = small_project(60)
     simulation.precompute(project)
     frame = render_frame(simulation, requests(project, with_cells=True))
-    medium, rasterized = simulation.solver.medium, rasterize(project.scene)
+    medium = simulation.solver.medium
+    rasterized = rasterize(project.scene, refractive_indices=indices_on_grid(project.scene))
     left, bottom = (round(-start / medium.cell_size) for start in medium.origin)  # [cells]
     assert left == bottom == 40
     for quantity, rows in ((Quantity.FIELD, (8, 29)), (Quantity.INTENSITY, (13, 24))):

@@ -33,8 +33,10 @@ def assert_identical(fast: RasterizedScene, reference: RasterizedScene) -> None:
     assert fast.sponge_damping_max == reference.sponge_damping_max
 
 
-def rasterize_checked(scene: Scene, sponge_damping_max: float | None = None) -> RasterizedScene:
+def rasterize_checked(
+    scene: Scene, sponge_damping_max: float | None = None, refractive_indices=None
+) -> RasterizedScene:
     """``rasterize``, after checking that it matches ``rasterize_reference`` exactly."""
-    fast = rasterize(scene, sponge_damping_max)
-    assert_identical(fast, rasterize_reference(scene, sponge_damping_max))
+    fast = rasterize(scene, sponge_damping_max, refractive_indices)
+    assert_identical(fast, rasterize_reference(scene, sponge_damping_max, refractive_indices))
     return fast

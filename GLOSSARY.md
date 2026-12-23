@@ -23,7 +23,7 @@ What an Optical Element is made of. It is one of three kinds: transparent (has a
 _Avoid_: Medium, substance
 
 **Material Library**:
-The set of named transparent Materials (for example N-BK7, fused silica, CaF₂), each defined by a dispersion formula, plus a custom fixed-index entry.
+The set of named transparent Materials (for example N-BK7, fused silica, CaF₂), each defined by a dispersion formula, plus the entry *Custom n*, whose refractive index is typed, with an Abbe number if it should depend on the wavelength.
 _Avoid_: Glass catalogue, presets
 
 **Absorption length**:

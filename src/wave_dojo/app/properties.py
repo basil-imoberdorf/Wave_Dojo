@@ -692,6 +692,8 @@ _SCALE_TOOLTIP = (
     "Auto: they span the largest value shown in each Frame."
 )
 
+STARTING_ABBE_NUMBER = 10.0  # [-] splits colours well in a small Scene (WP4.1)
+
 FIELDS: dict[type, tuple[Entry, ...]] = {
     # ---- the Scene ----
     Scene: (
@@ -964,7 +966,26 @@ FIELDS: dict[type, tuple[Entry, ...]] = {
             name="refractive_index",
             label="Refractive index n",
             unit=PLAIN_NUMBER,
-            tooltip="At least 1. The same at every wavelength.",
+            tooltip="At the Design Wavelength. At least 1.",
+        ),
+        NumberField(
+            name="abbe_number",
+            label="Abbe number V",
+            unit=PLAIN_NUMBER,
+            tooltip=(
+                "How little n depends on the wavelength: the smaller the number, the more the\n"
+                "glass spreads the colours. Real glasses have about 20 to 95.\n"
+                "At least 1, and n must stay at least 1 at every wavelength in use.\n"
+                "The waves don't use it yet: all of them get n at the Design Wavelength."
+            ),
+            special=Special(
+                value=None,
+                label="Constant n",
+                shown="∞",
+                tooltip="On: n is the same at every wavelength. "
+                "Type a number to make it depend on the wavelength.",
+                start=lambda read, project: STARTING_ABBE_NUMBER,
+            ),
         ),
     ),
     AbsorbingMaterial: (

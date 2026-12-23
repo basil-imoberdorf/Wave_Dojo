@@ -26,6 +26,7 @@ from wave_dojo.model import (
     AxisEntry,
     CustomIndexMaterial,
     GaussianBeam,
+    LibraryMaterial,
     OpticalAxis,
     Pose,
     Probe,
@@ -249,6 +250,23 @@ def test_differing_wavelengths_are_noted_wherever_glass_or_a_wavelength_is_shown
         assert notes(alike, path) == ()
     (note,) = notes(alike, NodePath(ELEMENTS, 0))
     assert note.startswith("The expected focus")  # which has nothing to do with it
+
+
+def test_the_abbe_number_of_a_glass_is_shown_and_an_exaggerated_one_noted():
+    def lens_of(material):
+        return project_with(element(BuilderItem.BICONVEX_LENS, material=material))
+
+    path = NodePath(ELEMENTS, 0)
+    for name, abbe_number in (("N-BK7", "64.2"), ("N-SF11", "25.7")):
+        project = lens_of(LibraryMaterial(name=name))
+        assert texts(project, path)[0]["Abbe number"] == abbe_number
+        assert not any("real glass" in note for note in notes(project, path))
+    for abbe_number, is_noted in ((None, False), (20.0, False), (19.9, True), (10.0, True)):
+        project = lens_of(CustomIndexMaterial(refractive_index=1.7, abbe_number=abbe_number))
+        assert "Abbe number" not in texts(project, path)[0]  # it has a field
+        found = [note for note in notes(project, path) if "real glass" in note]
+        assert len(found) == is_noted
+        assert not is_noted or f"an Abbe number of {abbe_number:g}." in found[0]
 
 
 def test_the_scene_shows_which_wavelength_sets_the_grid_and_the_longer_average():

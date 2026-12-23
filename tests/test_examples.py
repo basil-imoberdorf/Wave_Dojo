@@ -142,8 +142,9 @@ def probe_numbers(simulation, project, shift=0.0):
 
 
 def test_the_cooke_triplet_has_a_flat_image_and_the_single_lens_has_not(simulation):
-    """The widths in the image plane, as WP3.7 measured them with both beams on: 1.70 and 2.20 µm,
-    and 1.70 and 4.65 µm for the single Lens."""
+    """The widths in the image plane with both beams on: 1.70 and 2.20 µm, and 1.70 and 3.95 µm for
+    the single Lens. WP3.7 measured 4.65 µm for the last one, without the correction of n for the
+    grid. At 20 cells per wavelength it is 3.85 µm with it and 3.87 µm without (WP4.3)."""
     project = GENERATOR.cooke_triplet()
     triplet, single_lens = project.scene.optical_elements
     exchanged = replace(
@@ -164,7 +165,7 @@ def test_the_cooke_triplet_has_a_flat_image_and_the_single_lens_has_not(simulati
         ("triplet", "straight"): 1.70e-6,
         ("triplet", "tilted"): 2.20e-6,
         ("single", "straight"): 1.70e-6,
-        ("single", "tilted"): 4.65e-6,
+        ("single", "tilted"): 3.95e-6,
     }  # [m]
     assert widths == pytest.approx(measured, rel=0.05, abs=0)
 

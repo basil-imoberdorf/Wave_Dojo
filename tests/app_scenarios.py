@@ -162,11 +162,13 @@ def worker() -> None:
 
     # seek on the worker, compared with a straight run on the worker
     def straight_state(simulation, step_number):
+        from wave_dojo.app import indices_on_grid
         from wave_dojo.raster import rasterize
         from wave_dojo.solver import Medium
 
         scene = project.scene
-        medium = Medium.from_rasterized(rasterize(scene), scene.design_wavelength)
+        rasterized = rasterize(scene, refractive_indices=indices_on_grid(scene))
+        medium = Medium.from_rasterized(rasterized, scene.design_wavelength)
         with type(simulation.solver)(medium) as solver:
             solver.load_sources(scene.sources, scene.design_wavelength)
             solver.step(step_number)

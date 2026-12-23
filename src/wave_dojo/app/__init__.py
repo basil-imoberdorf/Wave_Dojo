@@ -9,6 +9,7 @@ they start.
   longest seek, cells per wavelength and warnings (``estimates``).
 - ``Simulation``: Precompute and seek, synchronous, on one thread (``simulation``).
   ``simulation_inputs(project)`` is what a Precompute depends on.
+- ``indices_on_grid``: every n corrected for the grid, as the solver gets it (``glass_on_grid``).
 - ``SimulationWorker``: a dedicated thread that owns the Simulation. Other threads talk
   to it through futures (``worker``).
 - ``MachineCalibration``: this machine's measured speeds, cached once per machine
@@ -185,6 +186,7 @@ from wave_dojo.app.focal_points import (
     selected_focal_marks,
     system_focal_points,
 )
+from wave_dojo.app.glass_on_grid import indices_on_grid
 from wave_dojo.app.gpu_memory import NotEnoughGpuMemoryError, free_gpu_memory, gpu_memory_limit
 from wave_dojo.app.grid_cells import (
     MINIMUM_CELL_WIDTH,
@@ -386,6 +388,7 @@ __all__ = [
     "grip_at",
     "handles",
     "held_range",
+    "indices_on_grid",
     "lens_groups",
     "light_path",
     "lens_system",

@@ -2,8 +2,9 @@
 
 - **Scene and Simulation:** the grid, the cells per wavelength in the densest Material, what a
   Precompute costs (``estimates``), all its warnings, and every overlap.
-- **An Optical Element:** its refractive index at the Design Wavelength, the cells per wavelength
-  inside it with the warning if they are too few, and the overlaps it takes part in.
+- **An Optical Element:** its refractive index at the Design Wavelength, the Abbe number of a glass
+  from the Material Library, the cells per wavelength inside it with the warning if they are too
+  few, and the overlaps it takes part in. A note if a Custom n spreads colours more than any glass.
 - **A Lens or Curved Mirror** also: its focal length, and how far its Focal points and its Expected
   focus are from it, with a note on what the latter assumes.
 - **A Lens cemented to others:** those of the cemented group instead, with the names of its Lenses,
@@ -58,9 +59,12 @@ from wave_dojo.app.project_tree import placed_element_paths, tree_names
 from wave_dojo.app.ray_matrices import LensSystem, lens_system, other_elements
 from wave_dojo.model import (
     CurvedMirror,
+    CustomIndexMaterial,
     DiffractionGrating,
     GaussianBeam,
     Lens,
+    LibraryMaterial,
+    Material,
     MaterialKind,
     OpticalAxis,
     Project,
@@ -72,6 +76,7 @@ from wave_dojo.raster import Overlap, OverlapPlace, grid_layout
 from wave_dojo.solver.scheme import intensity_time_constant
 
 FEWEST_CELLS_PER_BAR = 4  # [-] for the slits and the bars of a Diffraction grating
+SMALLEST_REAL_ABBE_NUMBER = 20.0  # [-] about that of the densest flint glasses
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -312,6 +317,7 @@ def _of_an_element(
             text=f"{index:.4f}",
             tooltip="Refractive index at the Design Wavelength",
         ),
+        *_abbe_values(material),
         DerivedValue(
             label="Cells per wavelength inside",
             text=f"{cells:.1f}",
@@ -319,8 +325,42 @@ def _of_an_element(
         ),
         *focus_values,
     )
-    notes = (*focus_notes, *_reflection_notes(scene, path), *_dispersion_notes(scene))
+    notes = (
+        *focus_notes,
+        *_reflection_notes(scene, path),
+        *_abbe_notes(material),
+        *_dispersion_notes(scene),
+    )
     return DerivedValues(values=values, notes=notes, warnings=texts)
+
+
+def _abbe_values(material: Material) -> tuple[DerivedValue, ...]:
+    """The Abbe number of a glass from the Material Library. That of a Custom n is typed."""
+    if not isinstance(material, LibraryMaterial):
+        return ()
+    return (
+        DerivedValue(
+            label="Abbe number",
+            text=f"{material.abbe_number:.1f}",
+            tooltip="How little n depends on the wavelength: the smaller, the more the glass\n"
+            "spreads the colours. Real glasses have about 20 to 95.",
+        ),
+    )
+
+
+def _abbe_notes(material: Material) -> tuple[str, ...]:
+    """That a Custom n exaggerates, if it does."""
+    if (
+        not isinstance(material, CustomIndexMaterial)
+        or material.abbe_number is None
+        or material.abbe_number >= SMALLEST_REAL_ABBE_NUMBER
+    ):
+        return ()
+    return (
+        f"No real glass spreads the colours as much as an Abbe number of "
+        f"{short_text(material.abbe_number)}. The smallest are about "
+        f"{SMALLEST_REAL_ABBE_NUMBER:.0f}.",
+    )
 
 
 def _of_a_grating(

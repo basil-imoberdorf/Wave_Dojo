@@ -29,6 +29,7 @@ from wave_dojo.model.materials import (
     AbsorbingMaterial,
     CustomIndexMaterial,
     LibraryMaterial,
+    Material,
     MaterialKind,
     ReflectiveMaterial,
 )
@@ -74,6 +75,7 @@ __all__ = [
     "Lens",
     "LibraryMaterial",
     "LineSource",
+    "Material",
     "MaterialKind",
     "OpticalAxis",
     "PointSource",

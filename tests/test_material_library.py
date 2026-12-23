@@ -2,6 +2,7 @@
 WP3.7)."""
 
 import math
+from dataclasses import replace
 
 import pytest
 
@@ -15,11 +16,18 @@ from wave_dojo.model import (
     Lens,
     LibraryMaterial,
     OpticalAxis,
+    PointSource,
     Pose,
     ProjectError,
     Scene,
+    Source,
+    WavePacket,
 )
-from wave_dojo.model.material_library import HELIUM_D_LINE_WAVELENGTH
+from wave_dojo.model.material_library import (
+    HELIUM_D_LINE_WAVELENGTH,
+    HYDROGEN_C_LINE_WAVELENGTH,
+    HYDROGEN_F_LINE_WAVELENGTH,
+)
 
 
 def test_library_has_the_specified_entries_under_their_file_keys():
@@ -124,10 +132,13 @@ def test_library_material_gives_its_entry_index():
     )
 
 
-def test_custom_index_material_ignores_the_wavelength():
+def test_custom_index_material_ignores_the_wavelength_without_an_abbe_number():
     material = CustomIndexMaterial(refractive_index=2.4)
-    assert material.refractive_index_at(400e-9) == 2.4
-    assert material.refractive_index_at(10e-6) == 2.4
+    assert material.abbe_number is None
+    for design_wavelength in (400e-9, 10e-6):
+        assert material.refractive_index_at(design_wavelength) == 2.4
+        assert material.refractive_index_at(design_wavelength, 633e-9) == 2.4
+    assert material.has_data_at(1e-9) and material.has_data_at(1.0)
 
 
 def test_wavelength_must_be_a_positive_number():
@@ -187,3 +198,124 @@ def test_scene_ignores_ranges_of_unused_materials():
     """N-BK7 is valid to 2.5 µm. A Scene at 5 µm with only CaF2 (valid to 9.7 µm) is fine."""
     scene = make_scene(5e-6, [make_lens("CaF2", Pose(x=5e-6, y=5e-6))])
     assert scene.design_wavelength == 5e-6
+
+
+# ============================================
+# n at any wavelength, and the Abbe number (WP4.3)
+# ============================================
+
+
+@pytest.mark.parametrize(
+    ("name", "printed", "tolerance"),
+    [
+        ("N-BK7", 64.17, 0.005),  # data sheets of SCHOTT
+        ("N-SF11", 25.68, 0.005),
+        ("N-ZK7", 61.2, 0.06),  # glass codes, rounded to 0.1: 508612, 620603, 620364, 439950
+        ("N-SK16", 60.3, 0.06),
+        ("F2", 36.4, 0.06),
+        ("S-FPL53", 95.0, 0.06),
+    ],
+)
+def test_the_abbe_numbers_are_the_printed_ones(name, printed, tolerance):
+    assert MATERIAL_LIBRARY[name].abbe_number == pytest.approx(printed, abs=tolerance)
+    assert LibraryMaterial(name=name).abbe_number == MATERIAL_LIBRARY[name].abbe_number
+
+
+def test_a_library_material_has_n_at_the_nearest_end_outside_its_range():
+    entry, material = MATERIAL_LIBRARY["N-SF11"], LibraryMaterial(name="N-SF11")
+    design = 550e-9  # [m]
+    assert material.refractive_index_at(design, 467e-9) == entry.refractive_index(467e-9)
+    assert material.refractive_index_at(design, design) == material.refractive_index_at(design)
+    for wavelength, end in ((150e-9, 0.37e-6), (0.3699e-6, 0.37e-6), (3e-6, 2.5e-6)):
+        assert material.refractive_index_at(design, wavelength) == entry.refractive_index(end)
+        assert not material.has_data_at(wavelength) and material.has_data_at(end)
+    # the Design Wavelength has no such excuse
+    for arguments in ((0.3e-6,), (0.3e-6, 0.5e-6)):
+        with pytest.raises(ProjectError, match="N-SF11"):
+            material.refractive_index_at(*arguments)
+
+
+def test_a_custom_index_with_an_abbe_number_follows_the_formula():
+    """By hand, for n_D = 1.7 at 550 nm and V = 10, with wavelengths in µm:
+    1/λ_F² − 1/λ_C² = 4.231463 − 2.321850 = 1.909613 µm⁻², so B = 0.7 / 19.09613 = 0.0366566 µm².
+    At 467 nm, 1/λ² − 1/λ_D² = 4.585272 − 3.305785 = 1.279487 µm⁻², so n = 1.7 + 0.0469016."""
+    glass = CustomIndexMaterial(refractive_index=1.7, abbe_number=10)
+    design = 550e-9  # [m]
+    assert glass.refractive_index_at(design) == glass.refractive_index_at(design, design) == 1.7
+    assert glass.refractive_index_at(design, 467e-9) == pytest.approx(1.7469016, abs=1e-6)
+    assert glass.refractive_index_at(design, 630e-9) < 1.7 < glass.refractive_index_at(design, 1e-7)
+    assert glass.has_data_at(1e-7)
+    for abbe_number in (5.0, 64.17):
+        glass = CustomIndexMaterial(refractive_index=1.7, abbe_number=abbe_number)
+        blue, red = (
+            glass.refractive_index_at(design, line)
+            for line in (HYDROGEN_F_LINE_WAVELENGTH, HYDROGEN_C_LINE_WAVELENGTH)
+        )
+        assert (1.7 - 1) / (blue - red) == pytest.approx(abbe_number, rel=1e-9)
+
+
+def test_a_custom_glass_with_the_numbers_of_a_real_one_is_close_to_it():
+    """Between 450 and 650 nm within 0.00015, while n of N-BK7 changes by 0.0108 there."""
+    glass = MATERIAL_LIBRARY["N-BK7"]
+    design = 550e-9  # [m]
+    custom = CustomIndexMaterial(
+        refractive_index=glass.refractive_index(design), abbe_number=glass.abbe_number
+    )
+    for wavelength in (450e-9, 500e-9, 600e-9, 650e-9):
+        difference = custom.refractive_index_at(design, wavelength) - glass.refractive_index(
+            wavelength
+        )
+        assert abs(difference) < 1.5e-4
+
+
+@pytest.mark.parametrize("abbe_number", [0.0, -30.0, 0.99, math.nan, math.inf, "10", True])
+def test_an_impossible_abbe_number_is_rejected(abbe_number):
+    with pytest.raises(ProjectError, match="abbe_number must be"):
+        CustomIndexMaterial(refractive_index=1.5, abbe_number=abbe_number)
+
+
+def test_a_scene_rejects_an_abbe_number_that_takes_n_below_one():
+    """At V = 1, n(λ) = 1.5 + 0.2618 µm² (1/λ² − 3.3058 µm⁻²), which is 1 at 0.845 µm."""
+
+    def scene(abbe_number, *wavelengths, enabled=True):
+        disc = BasicShape(
+            pose=Pose(x=5e-6, y=5e-6),
+            geometry=Circle(radius=1e-6),
+            material=CustomIndexMaterial(refractive_index=1.5, abbe_number=abbe_number),
+            enabled=enabled,
+        )
+        sources = [
+            Source(
+                pose=Pose(x=1e-6, y=5e-6),
+                amplitude=1.0,
+                shape=PointSource(),
+                time_signal=WavePacket(),
+                wavelength=wavelength,
+                enabled=enabled,
+            )
+            for wavelength in wavelengths
+        ]
+        return replace(make_scene(550e-9, [disc]), sources=sources)
+
+    assert scene(1.0).optical_elements  # only the Design Wavelength is in use
+    assert scene(1.0, 0.84e-6, 0.4e-6) and scene(None, 5e-6) and scene(30.0, 5e-6)
+    for enabled in (True, False):  # switching it on must always be possible
+        with pytest.raises(ProjectError, match=r"Abbe number .*Optical Element 0.*at 8\.5e-07 m"):
+            scene(1.0, None, 0.85e-6, enabled=enabled)
+
+
+def test_absurd_wavelengths_are_an_error_and_no_crash():
+    disc = BasicShape(
+        pose=Pose(x=5e-6, y=5e-6),
+        geometry=Circle(radius=1e-6),
+        material=CustomIndexMaterial(refractive_index=1.5, abbe_number=1.0),
+    )
+    source = Source(
+        pose=Pose(x=1e-6, y=5e-6),
+        amplitude=1.0,
+        shape=PointSource(),
+        time_signal=WavePacket(),
+        wavelength=1e-300,
+    )
+    with pytest.raises(ProjectError, match="Abbe number"):
+        replace(make_scene(550e-9, [disc]), sources=[source])

@@ -182,7 +182,7 @@ Goal: **a white beam, made of red, green and blue, hits a grating and a prism si
 |---|---|---|
 | WP4.1 Study: do grating and prism convince? | done | Go: focused beams, a prism with V = 10, a reflective grating with d = 0.8 µm |
 | WP4.2 The diffraction grating | done | A Basic Shape with any Material, rays of its orders, V7 |
-| WP4.3 Glass for several wavelengths | not started | Abbe number, ends of the valid range, n corrected for the grid |
+| WP4.3 Glass for several wavelengths | done | Abbe number, ends of the valid range, n corrected for the grid |
 | WP4.4 One run per wavelength | not started | Precompute, Checkpoints, Previews, playback, estimates |
 | WP4.5 The Spectrum | not started | The wavelengths of the Scene, their colours, the choice on the Source |
 | WP4.6 Colours of light | not started | The coloured picture in both views |
@@ -309,7 +309,7 @@ Goal: **a white beam, made of red, green and blue, hits a grating and a prism si
   - **Tests:** all 3,574 tests without `performance` passed (eight parallel groups, 2:15 minutes with `test_gui_*` split into three), and all 53 with `performance` (5:04 minutes). After the changes for the drag, those of the interface and the rasterizer ran again: 20 passed, with two new ones that drag a grating.
 
 ### WP4.3: Glass for several wavelengths
-- [ ] **Status**: not started
+- [x] **Status**: done (2026-12-23)
 - **Depends on:** WP4.1 (the correction has proved itself)
 - **Deliverables:**
   1. **Abbe number** of *Custom n*, optional, `null` in the file and by default: n(λ) = n_D + B (1/λ² − 1/λ_D²) with B = (n_D − 1) / (V (1/λ_F² − 1/λ_C²)), λ_F = 486.1 nm, λ_C = 656.3 nm, and n_D the typed n at the Design Wavelength λ_D. Units: [–]/[m⁻²] = [m²]. Without it, n is the same for every wavelength. If n is below 1 at a wavelength in use, the value is invalid (SPEC §3.2). The panel notes V below 20, and shows the Abbe number of the glasses in the Material Library.
@@ -325,6 +325,30 @@ Goal: **a white beam, made of red, green and blue, hits a grating and a prism si
   - n′ = 1 exactly for n = 1, and the values of WP4.1 are reproduced.
   - V2 and V3 are at least as good as before, and simulated foci lie closer to the dots on average.
   - A Scene without glass gives the same bits as before.
+- **Notes (2026-12-23)**
+  - **Built:** `refractive_index_at(design_wavelength, wavelength)`, `has_data_at(wavelength)` and `abbe_number` of both transparent Materials. `index_on_grid` in `solver/scheme.py` calculates n′, `rasterize(scene, refractive_indices=…)` takes one n per element, and `app/glass_on_grid.py` (`indices_on_grid`) connects the two for the Precompute and the calibration. Without the argument, `rasterize` uses the true n. Behaviour is in SPEC §3.2, the reasons in ADR 0005. No kernel was changed.
+  - **Acceptance:** n′ is exactly 1 for n = 1, and 1.7777 / 1.7924 / 1.8085 as in WP4.1. The states of the double slit and the concave mirror after 1,500 steps have the same hash as before.
+  - **Measured,** difference to the exact peak (V3) or to the dot, in % of f, with the true n → with n′:
+
+    | Cells per wavelength | 8 | 9 | 10 | 12 | 24 |
+    |---|---|---|---|---|---|
+    | V3 | −3.39 → −2.09 | −2.23 → −1.39 | −1.55 → −0.99 | −0.87 → −0.59 | −0.23 → −0.21 |
+    | Four Lenses, mean size | | | 1.39 → 0.85 | 0.67 → 0.50 | 0.27 → 0.26 |
+    | Aspheric Lens, f = 36 λ | | | −2.56 → −1.64 | −1.54 → −1.30 | −0.87 → −0.85 |
+
+  - **V2 hardly shows it:** at its 16 cells per wavelength the correction is 0.01°. Energy 19.42° → 19.43° (Snell: 19.47°), wavevector 19.52° both times, because its spectrum has steps of about 0.3°. V1 tests the scheme for a given n and is unchanged.
+  - **A number that changed a lot:** the tilted, unfocused spot of the single Lens in the Cooke triplet example is 3.95 µm wide instead of 4.65. That is closer to the truth: at 20 cells per wavelength it is 3.85 µm with n′ and 3.87 µm with the true n.
+  - **The spec's numbers for the Presets were older than their present size** (f was 60 λ, now it is 34 λ). They were measured again, and the correction explains only a part of the change.
+  - **Decided here:** V must be at least 1. n ≥ 1 is checked at every wavelength of the Scene, also of nodes that are off, so that switching on always works. On grids with less than 2 cells per wavelength in the glass, it gets the shortest wave that the grid can carry. Below 2.48 cells in vacuum, n stays as it is.
+  - **Until WP4.4 the Abbe number has no effect on the waves.** The field's tooltip and the help say so. Typing one starts a Precompute, which gives the same picture.
+  - **For WP4.4:**
+    - Give `indices_on_grid` the wavelength. `index_on_grid` takes one already, and `has_data_at` tells whether the note about missing data is due.
+    - Take the last line out of the tooltip of the Abbe number (`app/properties.py`), and out of the help and SPEC §3.2 what says that the waves don't use it yet. `_dispersion_notes` goes, too.
+    - The cells per wavelength and the resolution warning still use n at the Design Wavelength. With an Abbe number of 10, n is clearly larger for blue.
+    - A test that compares the solver's Medium with a grid of its own must call `rasterize` with `indices_on_grid(scene)`.
+  - **A race in an old test:** `test_a_drag_shows_whether_it_docks_and_leaves_no_trace` failed twice on a busy computer. It takes two pictures and expects them to be alike, but an Outdated picture turns grey 0.2 s after the Edit. With a pause of 0.25 s in between, the last commit fails in the same way. Not fixed here.
+  - **Dimensional check:** B = [–] / ([–] · [m⁻²]) = [m²], B / λ² = [–]. n k₀ dx/2 = [–] · [rad/m] · [m] = [rad]. n′ = ([m/s] · [s] / [m]) · [–] / [–] = [–].
+  - **Tests:** the suite without `performance` passed, except for that race, which passes alone. **The tests with `performance` were not run**, and no speed was measured.
 
 ### WP4.4: One run per wavelength
 - [ ] **Status**: not started

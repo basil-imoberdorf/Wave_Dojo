@@ -4,10 +4,10 @@
 app, that is the ``SimulationWorker`` thread (``worker.py``). Tests call it directly on the main
 thread.
 
-**Precompute.** Rasterize the Scene, load the Medium and Sources into the solver, and step from
-rest to the end of the simulated duration. A Checkpoint is saved at every step of the
-``CheckpointPlan`` that ``estimate_precompute`` returns. Stepping goes in chunks of about 25 ms,
-each followed by ``synchronize``:
+**Precompute.** Rasterize the Scene, with every n corrected for the grid (``glass_on_grid``), load
+the Medium and Sources into the solver, and step from rest to the end of the simulated duration. A
+Checkpoint is saved at every step of the ``CheckpointPlan`` that ``estimate_precompute`` returns.
+Stepping goes in chunks of about 25 ms, each followed by ``synchronize``:
 
 - cancelling takes effect after the current chunk. Rasterizing can't be interrupted (under 0.2 s
   at 2048²), but a Precompute that was cancelled before it began doesn't rasterize at all, so a
@@ -54,6 +54,7 @@ from dataclasses import dataclass, replace
 from wave_dojo.app.calibration import MachineCalibration
 from wave_dojo.app.checkpoints import CheckpointStore
 from wave_dojo.app.estimates import PrecomputeEstimate, estimate_precompute, solver_gpu_memory
+from wave_dojo.app.glass_on_grid import indices_on_grid
 from wave_dojo.app.gpu_memory import gpu_memory_limit
 from wave_dojo.app.previews import Previews
 from wave_dojo.model import Project, Scene
@@ -240,7 +241,7 @@ class Simulation:
 
         if cancelled():  # before it began
             return finish(False, ())
-        rasterized = rasterize(scene)
+        rasterized = rasterize(scene, refractive_indices=indices_on_grid(scene))
         if cancelled():
             return finish(False, rasterized.overlaps)
         medium = Medium.from_rasterized(rasterized, scene.design_wavelength, scene.enabled_sources)
