@@ -560,7 +560,7 @@ Goal: build a real optical instrument with the mouse, and see what each of its p
 - **The user tries the application by hand** after WP3.10, after WP3.12, and in WP3.14.
 
 ### WP3.7: Do the showcases convince?
-- [ ] **Status**: built 2026-12-23, waits for the user's go
+- [x] **Status**: done (2026-12-23)
 - **Depends on:** the first part
 - **Why first:** the numbers below come from rays and a diffraction integral on the CPU. The solver adds what they leave out: reflections at every surface, the finite Sources, the grid. If the pictures don't convince, the setups change before anything is built for them. No change of the interface is needed: the model has Optical Axes already.
 - **Deliverables:**
@@ -610,7 +610,7 @@ Goal: build a real optical instrument with the mouse, and see what each of its p
   - The estimated Precompute stays under the 10 s limit (expected: about 2 s for the triplet, 5 s for the telescope at 10 cells per wavelength).
   - **The user has seen the pictures and says go.**
 - **Notes:**
-  - **Open: the user's go.** Everything else is done. The pictures are in `docs/images/showcases/`:
+  - **The user has seen the pictures and said go on 2026-12-23**, with the three changes for the telescope that are recommended below. The pictures are in `docs/images/showcases/`:
     - `cooke_triplet_intensity.jpg` first: triplet above, single Lens below, with the image plane and the calculated and simulated brightest points. Then `cooke_triplet_foci.jpg` (the four foci enlarged, and profiles in the image plane) and `cooke_triplet_field.jpg`.
     - `telescope_intensity.jpg` (five variants) and `telescope_behind.jpg` (the light behind the eyepiece, and its directions).
   - **Recommendation:**
@@ -821,7 +821,7 @@ Goal: build a real optical instrument with the mouse, and see what each of its p
   - Attaching and detaching without moving gives the same grid, apart from rounding.
   - Every drag is one undo step, and Esc leaves everything as it was.
   - An axis at 30° behaves like a horizontal one.
-- **Not discussed yet, ask before building:** should the arrow keys move an attached element along its axis? Today they refuse. Suggestion: yes, like a drag without Shift, by one tidy step.
+- **Decided with the user on 2026-12-23:** the arrow keys move an attached element along its axis, like a drag without Shift, by one tidy step. Until now they refuse.
 
 ### WP3.12: The Optical Axis for optical design
 - [ ] **Status**: open
@@ -838,7 +838,7 @@ Goal: build a real optical instrument with the mouse, and see what each of its p
   - For one Lens the values are those of WP2.11. Two Lenses of f = 33 µm, 20 µm apart, focus about 9 µm behind the second.
   - The Cooke triplet has f = 100.0 µm, 84.8 µm behind its last vertex. The telescope is afocal, with a magnification of −4.3.
   - No warning for either showcase. A real overlap of two attached elements still gives one.
-- **Not discussed yet, ask before building:** every Lens shows two crosshairs and up to two dots today, which makes up to 28 marks for the telescope. Suggestion: an element on an axis shows its own marks only while it is selected.
+- **Decided with the user on 2026-12-23:** an element on an axis shows its own marks only while it is selected. Until now every Lens shows two crosshairs and up to two dots, which would make up to 28 marks for the telescope.
 - **Then the user tries it by hand.**
 
 ### WP3.13: Snapping
@@ -853,14 +853,14 @@ Goal: build a real optical instrument with the mouse, and see what each of its p
 - **Acceptance:**
   - A Point Source snapped to the dot of a Lens gives a beam behind it that is parallel, apart from diffraction.
   - Two Lenses from the Builder become an afocal beam expander by dragging alone.
-  - Dragging the telescope's eyepiece with Shift ends at the Gap of 330.0 µm.
+  - Dragging the telescope's eyepiece with Shift ends at the Gap of 329.7 µm (exactly afocal, calculated in WP3.7. The table there has 330.04).
   - Alt switches all of it off. Dragging stays at 60 Frames per second (measured in WP3.14).
 
 ### WP3.14: Showcases and acceptance
 - [ ] **Status**: open
 - **Depends on:** WP3.7 to WP3.13
 - **Deliverables:**
-  1. **Both showcases** as example files, made by `examples/make_examples.py`. The triplet comes with the single Lens, switched off, and a Probe in the image plane.
+  1. **Both showcases** as example files, made by `examples/make_examples.py`. The triplet comes with the single Lens, switched off, and a Probe in the image plane. The telescope is the variant that the user chose after WP3.7: Gaussian Beams with w₀ = 13 µm, one star at a time (the other one switched off), a Scene of 462 × 60 µm and 1400 Periods.
   2. **File → Examples** lists all of them. They open as unsaved Projects without a file. It must work in a fresh clone.
   3. **The help window** (F1): the controls, the limits of SPEC §1, and those under "For the in-app help and M3" above (grazing incidence, broadband Wave Packets, a saturated focus). Keep the text in one place, not once there and once in the README.
   4. **README:** the new features, new pictures, and the time of the first start (it still says 7 seconds, it is 1.5).
