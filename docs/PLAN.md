@@ -1428,7 +1428,7 @@ Goal: build a real optical instrument with the mouse, and see what each of its p
     - The eyepiece has K = −0.6. With a circle the rays on the axis would leave up to 0.3° off, and those of the star at 2° up to 8.9°.
     - A flat mirror doesn't snap to bring a focal point somewhere.
   - **Warnings:**
-    - The rule of WP3.19 is kept, so a flat mirror *in* the focus has two answers: the ring is at the crossing, and the reflected marks lie beside it, as the light turns at the surface. In `projects/newtwon_telescope.json` that is 0.28 µm in x and in y. Both focal points are reflected to the same place there, so the telescope is in focus.
+    - The rule of WP3.19 is kept, so a flat mirror *in* the focus has two answers: the ring is at the crossing, and the reflected marks lie beside it, as the light turns at the surface. In `projects/newtwon_telescope.json` that is 0.28 µm in x and in y. Both focal points are reflected to the same place there, but that doesn't mean that they meet: one is where the light of the main mirror comes together *behind* the flat mirror, the other where that of the eyepiece would *in front of* it. The eyepiece is 0.28 µm off, along its axis and across it, which is far less than the depth of that focus. They meet if the surface of the flat mirror, not its middle, goes through the crossing (corrected by the orchestrating session).
     - `mark()` of a `Focus` has no `origin` any more, and `Placement.all_marks` says that the marks are those of the whole Scene, so that the views hide their own.
   - **Not tested:** real window and mouse, Frames per second on the real screen, a flat mirror that covers only a part of the beam (the axis alone decides).
   - **Dimensional check:** image = p − 2 ((p − q) · n) n: [m] − [–] · [m] · [–] = [m]. Distances along the light add up in [m]. Angular magnification f₁/f₂ = [m]/[m] = [–], and λ/(π w) = [m]/[m] = [rad].
@@ -1442,4 +1442,5 @@ Goal: build a real optical instrument with the mouse, and see what each of its p
 ## M4: Colour and accuracy upgrades (outline)
 
 - Dispersion and colour: one run per wavelength with n(λ) from the Material Library, composited into a colour image (Sources have wavelengths of their own since WP2.5b). The apochromat becomes possible, and the cemented triplet of the telescope (WP3.7) shows what it is for.
+- **Diffraction grating** as an Optical Element (wished by the user on 2026-12-23): spacing d, slit width and number of slits, on an Optical Axis like the others. *Suggestion:* first a transmission grating of opaque bars, later a reflection grating as in a spectrometer. Check: the orders leave at sin θ = m λ/d for each wavelength (d = 2 µm, first order: 13.0° at 450 nm, 19.0° at 650 nm). As an example, prism and grating side by side: the prism bends blue the most because of n(λ), the grating red because of λ itself, so the order of the colours is reversed.
 - Revisit the open questions in SPEC §9 (PML, anti-reflection coatings).
