@@ -198,7 +198,7 @@ def requests(project, with_cells):
         Quantity.FIELD,
         (20.5 * dx, 8.5 * dx, 60.5 * dx, 28.5 * dx),
         (400, 200),
-        FieldColormap.WILDFIRE,
+        FieldColormap.RED_BLACK_BLUE,
         (-1.0, 1.0),
         with_cells=with_cells,
     )

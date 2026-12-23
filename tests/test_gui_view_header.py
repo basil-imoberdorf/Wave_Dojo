@@ -124,7 +124,7 @@ def test_the_colormap_dropdowns(window, application):
         for header in (field, intensity)
     ]
     assert names == [
-        ["Red-Black-Blue", "Red-White-Blue", "Wildfire", "Icefire", "Managua", "Vanimo"],
+        ["Red-Black-Blue", "Red-White-Blue", "Icefire", "Managua", "Vanimo"],
         ["Magma", "Jet", "Viridis", "Inferno", "Plasma"],
     ]
     tooltip = field.colormap_box.toolTip()
@@ -143,7 +143,7 @@ def test_the_colormap_dropdowns(window, application):
     # what each one is good for: in the list, and of the present one on the box
     assert "black" in tooltip and "white" in field.colormap_box.toolTip()
     role = Qt.ItemDataRole.ToolTipRole
-    assert all(field.colormap_box.itemData(index, role) for index in range(6))
+    assert all(field.colormap_box.itemData(index, role) for index in range(len(FieldColormap)))
 
 
 def test_linked_controls_move_together_and_unlinked_ones_do_not(window):
@@ -243,7 +243,7 @@ def test_the_colour_bar_shows_the_range_of_the_frame_on_screen_not_of_the_next(w
     bars = [header.colour_bar for header in headers(window)]
     assert [bar.texts for bar in bars] == [("−1", "1"), ("0", "1")]
     shown = window.player.last_frame
-    window.change_display(gain=4.0, field_colormap=FieldColormap.WILDFIRE)
+    window.change_display(gain=4.0, field_colormap=FieldColormap.ICEFIRE)
     window.player.tick()  # the next Frame is computed, but has not arrived yet
     assert window.player.last_frame is shown
     assert [bar.texts for bar in bars] == [("−1", "1"), ("0", "1")]
@@ -251,7 +251,7 @@ def test_the_colour_bar_shows_the_range_of_the_frame_on_screen_not_of_the_next(w
     settle(application)
     assert window.player.last_frame is not shown
     assert [bar.texts for bar in bars] == [("−0.25", "0.25"), ("0", "0.0625")]
-    assert bars[0].colormap is FieldColormap.WILDFIRE
+    assert bars[0].colormap is FieldColormap.ICEFIRE
 
 
 def test_with_the_auto_scale_the_colour_bar_follows_every_frame(window, application):

@@ -7,8 +7,6 @@ then maps to the centre anchor, which is exactly black or white. Troughs are at 
 the table, crests at the high end.
 
 Sources and licences:
-- wildfire: slanCM (MATLAB File Exchange), anchors sampled from its reference bar, taken over
-  from ``reference/wave_taichi.py``. Its licence is still to be checked (SPEC §9).
 - Red-Black-Blue and Red-White-Blue: defined here, taken from nowhere, so no licence applies. Red
   and blue anchors at the same distance from the centre have the same CIELAB lightness, so a
   crest and a trough of the same height look equally strong.
@@ -39,34 +37,6 @@ import numpy as np
 from wave_dojo.model import FieldColormap, IntensityColormap
 
 TABLE_SIZE = 257  # [-] entries per lookup table; odd, so the centre entry is the exact middle
-
-# Diverging, black at the centre anchor (32): troughs green, u = 0 black, crests yellow.
-WILDFIRE_ANCHORS = np.array(
-    [
-        [0.569, 0.992, 0.149], [0.498, 0.961, 0.247], [0.431, 0.929, 0.306],
-        [0.373, 0.894, 0.353], [0.318, 0.859, 0.392], [0.275, 0.824, 0.424],
-        [0.235, 0.788, 0.451], [0.204, 0.753, 0.471], [0.178, 0.719, 0.486],
-        [0.157, 0.684, 0.498], [0.146, 0.648, 0.505], [0.134, 0.612, 0.509],
-        [0.125, 0.577, 0.510], [0.114, 0.545, 0.510], [0.106, 0.513, 0.506],
-        [0.094, 0.482, 0.502], [0.081, 0.450, 0.501], [0.069, 0.421, 0.497],
-        [0.057, 0.389, 0.490], [0.051, 0.353, 0.486], [0.057, 0.323, 0.482],
-        [0.075, 0.288, 0.478], [0.101, 0.252, 0.467], [0.125, 0.216, 0.443],
-        [0.141, 0.184, 0.396], [0.137, 0.157, 0.337], [0.125, 0.133, 0.274],
-        [0.106, 0.106, 0.215], [0.086, 0.082, 0.160], [0.059, 0.055, 0.110],
-        [0.031, 0.031, 0.059], [0.012, 0.008, 0.016], [0.000, 0.000, 0.000],
-        [0.008, 0.004, 0.008], [0.043, 0.020, 0.035], [0.086, 0.035, 0.075],
-        [0.129, 0.051, 0.110], [0.176, 0.066, 0.149], [0.219, 0.078, 0.184],
-        [0.271, 0.082, 0.216], [0.318, 0.082, 0.247], [0.369, 0.078, 0.275],
-        [0.417, 0.071, 0.294], [0.468, 0.063, 0.302], [0.517, 0.063, 0.302],
-        [0.563, 0.077, 0.296], [0.605, 0.104, 0.284], [0.643, 0.135, 0.272],
-        [0.676, 0.171, 0.256], [0.709, 0.203, 0.240], [0.741, 0.242, 0.224],
-        [0.769, 0.278, 0.208], [0.797, 0.314, 0.196], [0.825, 0.351, 0.180],
-        [0.848, 0.393, 0.164], [0.872, 0.434, 0.144], [0.896, 0.476, 0.128],
-        [0.916, 0.519, 0.108], [0.929, 0.561, 0.090], [0.945, 0.604, 0.075],
-        [0.961, 0.651, 0.063], [0.973, 0.698, 0.059], [0.980, 0.749, 0.067],
-        [0.984, 0.800, 0.086], [0.988, 0.847, 0.094],
-    ]
-)  # fmt: skip
 
 # Diverging, black at the centre: troughs blue, crests red.
 RED_BLACK_BLUE_ANCHORS = np.array(
@@ -291,7 +261,6 @@ type Colormap = FieldColormap | IntensityColormap
 _ANCHORS: dict[Colormap, np.ndarray] = {
     FieldColormap.RED_BLACK_BLUE: RED_BLACK_BLUE_ANCHORS,
     FieldColormap.RED_WHITE_BLUE: RED_WHITE_BLUE_ANCHORS,
-    FieldColormap.WILDFIRE: WILDFIRE_ANCHORS,
     FieldColormap.ICEFIRE: ICEFIRE_ANCHORS,
     FieldColormap.MANAGUA: MANAGUA_ANCHORS,
     FieldColormap.VANIMO: VANIMO_ANCHORS,
@@ -306,7 +275,6 @@ _ANCHORS: dict[Colormap, np.ndarray] = {
 COLORMAP_NAMES: dict[Colormap, str] = {
     FieldColormap.RED_BLACK_BLUE: "Red-Black-Blue",
     FieldColormap.RED_WHITE_BLUE: "Red-White-Blue",
-    FieldColormap.WILDFIRE: "Wildfire",
     FieldColormap.ICEFIRE: "Icefire",
     FieldColormap.MANAGUA: "Managua",
     FieldColormap.VANIMO: "Vanimo",
@@ -321,8 +289,6 @@ COLORMAP_NAMES: dict[Colormap, str] = {
 COLORMAP_DESCRIPTIONS: dict[Colormap, str] = {
     FieldColormap.RED_BLACK_BLUE: "Crests red, troughs blue, and black where nothing moves.",
     FieldColormap.RED_WHITE_BLUE: "Crests red, troughs blue, on white: good for prints and slides.",
-    FieldColormap.WILDFIRE: "Crests red to yellow, troughs blue to green. Many colours show many "
-    "heights, but with red-green colour blindness high crests and troughs look the same.",
     FieldColormap.ICEFIRE: "Crests red to pale orange, troughs blue to pale green. Many heights "
     "can be told apart.",
     FieldColormap.MANAGUA: "Crests orange, troughs light blue: bright, and as clear with "

@@ -417,6 +417,11 @@ class _ObjectReader:
         item_path = _join(self.path, key)
         return [(f"{item_path}[{index}]", item) for index, item in enumerate(value)]
 
+    def replace(self, key: str, old: object, new: object) -> None:
+        """Read an old value that no longer exists as a new one."""
+        if self._data.get(key) == old:
+            self._data = {**self._data, key: new}
+
     def ignore(self, key: str) -> None:
         """Accept a key that files from older versions have, whatever its value, and drop it."""
         self._data = {name: value for name, value in self._data.items() if name != key}
@@ -707,6 +712,8 @@ def _read_simulation(reader: _ObjectReader) -> SimulationSettings:
 
 def _read_display(reader: _ObjectReader) -> DisplaySettings:
     defaults = DisplaySettings()
+    # the default until WP3.16, removed since
+    reader.replace("field_colormap", "wildfire", FieldColormap.RED_BLACK_BLUE.value)
     result = _build(
         reader.path,
         DisplaySettings,

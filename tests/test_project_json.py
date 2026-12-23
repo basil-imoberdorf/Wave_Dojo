@@ -222,6 +222,22 @@ def test_the_checkpoint_budget_of_an_older_file_is_dropped(budget, tmp_path):
     assert saved["simulation"] == {"duration": 1e-13, "auto_precompute": True}
 
 
+def test_a_file_with_the_removed_colormap_opens_with_the_default(tmp_path):
+    """Wildfire was the default until WP3.16, so most older files name it."""
+    data = minimal_project_dict() | {"display": {"field_colormap": "wildfire", "gain": 2.0}}
+    path = tmp_path / "old.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    project = load_project(path)
+    assert project.display == DisplaySettings(gain=2.0)
+    assert data["display"]["field_colormap"] == "wildfire"  # what was read isn't changed
+    save_project(project, path)
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["display"]["field_colormap"] == "red_black_blue"
+    data["display"]["field_colormap"] = "wildfires"
+    with pytest.raises(ProjectError, match="field_colormap: expected one of"):
+        project_from_dict(data)
+
+
 def test_only_that_old_key_is_accepted():
     data = minimal_project_dict()
     data["simulation"] |= {"checkpoint_budget": None, "checkpoint_limit": 1}

@@ -287,6 +287,7 @@ File encoding:
 - Time signal parameters (ramp time, envelope width) and the start time are stored in s like everything else. The defaults of 3 and 2 Periods are converted when a Source is created. **An edit that changes the wavelength a Source emits rescales its ramp time and envelope width,** so that it keeps its number of oscillations: a new wavelength of its own, or a new Design Wavelength if it follows that. Start times and the duration stay as they are.
 - A Source's `wavelength` is `null` if it follows the Design Wavelength, which is also the default of a missing key. The frequency is never stored. The cell size is read as it is written, whatever the wavelengths.
 - `checkpoint_budget`, in `simulation`, was a setting until WP3.3. Older files still open: the key is read and ignored, and saving drops it. `format_version` stays 1.
+- **`wildfire`**, as `field_colormap`, was the default until WP3.16 and is removed. Older files open with Red-Black-Blue, and saving writes that.
 - Loading is strict: unknown keys, missing required keys, wrong types and invalid values are rejected with a message naming the place in the file. Keys with a default may be omitted.
 - **Names** (M2) are optional text, not necessarily unique, and may be empty. They only label an entry in the Project tree. An attached element has its own name.
 - **Linked display settings** (M2): `intensity_gain` and `intensity_scale_mode` are either both `null`, and the Intensity view uses `gain` and `scale_mode`, or both set, and `gain` and `scale_mode` belong to the Field view alone (§6).
@@ -352,18 +353,17 @@ Dark theme throughout: the window background, panels, menus, dialogs and control
 - **Transport:** play/pause, restart from the beginning, a time slider in Periods (fs in brackets), and a speed control. **Clicking anywhere on the time slider jumps straight to that moment**, while playing or paused: playing continues from there, paused stays paused. Dragging scrubs, and holds playback until the release. At the very end there is nothing left to play, so it stays there.
 - **Status bar:** what the Precompute does or waits for, in one sentence. On its right a progress bar and **Cancel** while one runs, the **Precompute** button (orange while everything waits for it), and the **Automatic** toggle (§4.1).
 - **Display controls** for each view: colormap dropdown, Gain (a logarithmic slider from 0.01 to 100), an Auto button for the scale mode, the toggle that links the two views, and buttons for *Grid cells* and *Raw values* (below), which act on both views. The header needs at most 600 px of width. Below about 660 px the colour bar leaves out its unit, which its tooltip still gives. A click on one of its controls leaves the keyboard with the view.
-  - Field view: Red-Black-Blue (default), Red-White-Blue, Wildfire, Icefire, Managua, Vanimo. All are exactly black or white at u = 0 and get steadily lighter, or darker, on both sides of it. A Project file keeps the colormap that it names. The largest difference in lightness between a crest and a trough of the same height, on the scale from 0 (black) to 100 (white):
+  - Field view: Red-Black-Blue (default), Red-White-Blue, Icefire, Managua, Vanimo. All are exactly black or white at u = 0 and get steadily lighter, or darker, on both sides of it. A Project file keeps the colormap that it names. The largest difference in lightness between a crest and a trough of the same height, on the scale from 0 (black) to 100 (white):
 
     | Colormap | Crests, u = 0, troughs | Difference |
     |---|---|---|
     | Red-Black-Blue | red, black, blue | 0.6 |
     | Red-White-Blue | red, white, blue | 2.5 |
-    | Wildfire | red to yellow, black, blue to green | 4.9. With red-green colour blindness, high crests and troughs look the same |
     | Icefire | red to pale orange, black, blue to pale green | 3.5 |
     | Managua | orange, black, light blue | 1.5. The easiest to tell apart with colour blindness |
     | Vanimo | pink, black, green | 5.4 |
 
-    The wildfire anchors come from slanCM and are already sampled in `reference/wave_taichi.py`. The original slanCM data is in `C:\Users\basil\Documents\MATLAB\Colormaps\slanCM`. The last three are published colormaps, moved to exact black at the centre.
+    The last three are published colormaps, moved to exact black at the centre.
   - Intensity view: magma (default), jet, viridis, inferno, plasma. Magma is the default because its brightness rises evenly; jet's uneven brightness bands can create fringes that aren't in the data.
   - The sources and licences of all colormaps are recorded in `app/colormaps.py`, and the licence texts of the last three in `app/colormap_licences.txt`.
 - **Gain** multiplies the amplitude. With A_max the largest Source amplitude, the **fixed scale** (default) spans ±A_max / Gain in the Field view and [0, A_max² / Gain²] in the Intensity view. The square makes a wave equally visible in both views at any Gain, because intensity goes with the amplitude squared.
@@ -581,4 +581,4 @@ Decide these when they become relevant, not before:
 - **Absorbing Optical Elements.** A sharp jump in σ partly reflects waves. Consider an optional internal ramp if this looks wrong.
 - **Lateral offset (decenter) and tilt on an Optical Axis.** Not supported. Every attached element sits exactly on the axis, at its angle. Decided 2026-12-23: not in M3. A folded setup uses a free mirror and a second axis.
 - **Anti-reflection coatings.** Glass reflects 4 to 6% at every surface (§1). A real coating is a quarter wavelength thick, about 2 cells at the default resolution. Decided 2026-12-23: not in M3. In the two showcases (WP3.7) the reflections cost light, a third on the axis of the Cooke triplet and about 30% in the telescope, and change the peaks of the triplet's foci by up to 9%. They don't hide what the showcases are about.
-- **slanCM licence.** Check before publishing the code, and credit the source. slanCM only collects colormaps: its own header lists wildfire under CMasher and scicomap, so the licence to check is that of the original.
+- **Licence of the colormap Wildfire.** The application no longer has it, but the prototype `reference/wave_taichi.py` still contains its data, taken from slanCM. Before publishing the repository, check the licence of the original (slanCM lists it under CMasher and scicomap), or take the data out there too.

@@ -42,7 +42,6 @@ class SimulationSettings:
 class FieldColormap(StrEnum):
     RED_BLACK_BLUE = "red_black_blue"
     RED_WHITE_BLUE = "red_white_blue"
-    WILDFIRE = "wildfire"
     ICEFIRE = "icefire"
     MANAGUA = "managua"
     VANIMO = "vanimo"

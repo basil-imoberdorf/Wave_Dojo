@@ -1246,7 +1246,7 @@ Goal: build a real optical instrument with the mouse, and see what each of its p
     - Whoever implements or fakes `Solver.render` must take `interpolated` (`tests/gui_fakes.py`, `precompute_fakes.py`).
     - The header is full: 589 px of 600 at its narrowest. Another button needs something to go.
     - After a change of `wave_kernels.cu`: `uv run python -m wave_dojo.solver.compile_kernels`.
-    - The licence of Wildfire is still open (SPEC §9). It is no longer the default, so it could simply be left out.
+    - **Wildfire is removed since** (decided by the user on 2026-12-23). Files that name it open with Red-Black-Blue (SPEC §5). Its data is still in the prototype `reference/wave_taichi.py` (SPEC §9).
     - Take new README pictures with `--readme` when the window changes.
   - **For the trial by hand:**
     - Can you tell from the icons which button is the grid and which the raw values? Are "Field" and "Intensity" enough as titles?

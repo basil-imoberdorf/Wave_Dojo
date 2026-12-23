@@ -150,7 +150,7 @@ def frame_request(step: int, gain: float = 1.0) -> FrameRequest:
         quantity=Quantity.FIELD,
         view=(0.0, 0.0, 1e-5, 1e-5),
         output_size=(100, 100),
-        colormap=FieldColormap.WILDFIRE,
+        colormap=FieldColormap.RED_BLACK_BLUE,
         value_range=(-1 / gain, 1 / gain),
     )
     return FrameRequest(step_number=step, views=(view,))

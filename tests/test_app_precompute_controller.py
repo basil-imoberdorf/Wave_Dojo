@@ -79,7 +79,7 @@ class Screen:
     """Shows the Previews of a moment, and notes what each was drawn for."""
 
     VIEW = ViewRequest(
-        Quantity.FIELD, (0.0, 0.0, 1e-6, 1e-6), (2, 2), FieldColormap.WILDFIRE, (-1.0, 1.0)
+        Quantity.FIELD, (0.0, 0.0, 1e-6, 1e-6), (2, 2), FieldColormap.ICEFIRE, (-1.0, 1.0)
     )
 
     def __init__(self, desk) -> None:
