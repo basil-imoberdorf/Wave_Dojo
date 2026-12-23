@@ -1,0 +1,156 @@
+{
+  "format_version": 1,
+  "scene": {
+    "width": 9.900000000000001e-05,
+    "height": 5.53e-05,
+    "cell_size": 1.5e-08,
+    "design_wavelength": 5.5e-07,
+    "edges": {
+      "periodic_x": false,
+      "periodic_y": false,
+      "left": "absorbing",
+      "right": "absorbing",
+      "bottom": "absorbing",
+      "top": "absorbing"
+    },
+    "optical_elements": [
+      {
+        "type": "basic_shape",
+        "name": "Rectangle 1",
+        "enabled": true,
+        "pose": {
+          "x": 2.96e-05,
+          "y": 1.65e-05,
+          "angle": 0.7853981633974483
+        },
+        "geometry": {
+          "type": "rectangle",
+          "width": 4e-07,
+          "height": 6.4e-06
+        },
+        "material": {
+          "type": "reflective"
+        }
+      },
+      {
+        "type": "optical_axis",
+        "name": "Eyepiece",
+        "enabled": true,
+        "pose": {
+          "x": 2.96e-05,
+          "y": 4.45e-05,
+          "angle": -1.5707963267948966
+        },
+        "entries": [
+          {
+            "gap": 5.321573973e-06,
+            "element": {
+              "type": "lens",
+              "name": "Lens 1",
+              "enabled": true,
+              "radius_1": 1.6e-05,
+              "radius_2": -2.8e-05,
+              "conic_1": 0.0,
+              "conic_2": 0.0,
+              "centre_thickness": 4.2e-06,
+              "clear_aperture": 1.36e-05,
+              "material": {
+                "type": "library",
+                "name": "N-BK7"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "type": "optical_axis",
+        "name": "Optical Axis 1",
+        "enabled": true,
+        "pose": {
+          "x": 0.0,
+          "y": 1.65e-05,
+          "angle": 0.0
+        },
+        "entries": [
+          {
+            "gap": 8.96e-05,
+            "element": {
+              "type": "curved_mirror",
+              "name": "Curved Mirror 1",
+              "enabled": true,
+              "radius": -0.00012,
+              "conic": 0.0,
+              "clear_aperture": 2.82e-05,
+              "thickness": 3.7e-06,
+              "material": {
+                "type": "reflective"
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "sources": [
+      {
+        "name": "Gaussian Beam 1",
+        "enabled": true,
+        "pose": {
+          "x": 2.1e-06,
+          "y": 7.8e-06,
+          "angle": 0.0
+        },
+        "amplitude": 1.0,
+        "shape": {
+          "type": "gaussian_beam",
+          "waist": 3e-06,
+          "focus_distance": null,
+          "one_sided": true
+        },
+        "time_signal": {
+          "type": "continuous_wave",
+          "ramp_time": 1.5010384283916841e-15
+        },
+        "start_time": 0.0,
+        "wavelength": 1.5e-07
+      },
+      {
+        "name": "Gaussian Beam 2",
+        "enabled": true,
+        "pose": {
+          "x": 2.1e-06,
+          "y": 2.67e-05,
+          "angle": 0.0
+        },
+        "amplitude": 1.0,
+        "shape": {
+          "type": "gaussian_beam",
+          "waist": 3e-06,
+          "focus_distance": null,
+          "one_sided": true
+        },
+        "time_signal": {
+          "type": "continuous_wave",
+          "ramp_time": 1.5010384283916841e-15
+        },
+        "start_time": 0.0,
+        "wavelength": 1.5e-07
+      }
+    ],
+    "probes": []
+  },
+  "simulation": {
+    "duration": 6.421108832564428e-13,
+    "auto_precompute": true
+  },
+  "display": {
+    "field_colormap": "red_black_blue",
+    "intensity_colormap": "magma",
+    "gain": 1.0,
+    "scale_mode": "fixed",
+    "intensity_gain": null,
+    "intensity_scale_mode": null,
+    "playback_speed": 10.0,
+    "field_view_visible": false,
+    "intensity_view_visible": true
+  }
+}

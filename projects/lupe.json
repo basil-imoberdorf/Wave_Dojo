@@ -1,0 +1,137 @@
+{
+  "format_version": 1,
+  "scene": {
+    "width": 0.0003845,
+    "height": 4.83e-05,
+    "cell_size": 2.75e-08,
+    "design_wavelength": 5.5e-07,
+    "edges": {
+      "periodic_x": false,
+      "periodic_y": false,
+      "left": "absorbing",
+      "right": "absorbing",
+      "bottom": "absorbing",
+      "top": "absorbing"
+    },
+    "optical_elements": [
+      {
+        "type": "optical_axis",
+        "name": "Optical Axis 1",
+        "enabled": true,
+        "pose": {
+          "x": 0.0,
+          "y": 2.42e-05,
+          "angle": 0.0
+        },
+        "entries": [
+          {
+            "gap": 5.4186574823e-05,
+            "element": {
+              "type": "lens",
+              "name": "Lens 1",
+              "enabled": true,
+              "radius_1": null,
+              "radius_2": -2e-05,
+              "conic_1": 0.0,
+              "conic_2": -2.3059,
+              "centre_thickness": 1.7e-06,
+              "clear_aperture": 1.65e-05,
+              "material": {
+                "type": "library",
+                "name": "N-BK7"
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "sources": [
+      {
+        "name": "Point Source 1",
+        "enabled": true,
+        "pose": {
+          "x": 1.66e-05,
+          "y": 2.42e-05,
+          "angle": 0.0
+        },
+        "amplitude": 1.0,
+        "shape": {
+          "type": "point"
+        },
+        "time_signal": {
+          "type": "continuous_wave",
+          "ramp_time": 5.5038075707695096e-15
+        },
+        "start_time": 0.0,
+        "wavelength": null
+      }
+    ],
+    "probes": [
+      {
+        "name": "Probe 1",
+        "enabled": true,
+        "pose": {
+          "x": 9.226202722616118e-05,
+          "y": 2.42e-05,
+          "angle": 0.0
+        },
+        "length": 3.7e-05
+      },
+      {
+        "name": "Probe 2",
+        "enabled": true,
+        "pose": {
+          "x": 0.0001614,
+          "y": 2.42e-05,
+          "angle": 0.0
+        },
+        "length": 3.7e-05
+      },
+      {
+        "name": "Probe 5",
+        "enabled": true,
+        "pose": {
+          "x": 0.0002259,
+          "y": 2.42e-05,
+          "angle": 0.0
+        },
+        "length": 3.7e-05
+      },
+      {
+        "name": "Probe 3",
+        "enabled": true,
+        "pose": {
+          "x": 0.0003096,
+          "y": 2.42e-05,
+          "angle": 0.0
+        },
+        "length": 3.7e-05
+      },
+      {
+        "name": "Probe 4",
+        "enabled": true,
+        "pose": {
+          "x": 0.0003805,
+          "y": 2.45e-05,
+          "angle": 0.0
+        },
+        "length": 3.96e-05
+      }
+    ]
+  },
+  "simulation": {
+    "duration": 1.2842217665128856e-12,
+    "auto_precompute": true
+  },
+  "display": {
+    "field_colormap": "red_black_blue",
+    "intensity_colormap": "magma",
+    "gain": 1.0,
+    "scale_mode": "auto",
+    "intensity_gain": null,
+    "intensity_scale_mode": null,
+    "playback_speed": 10.0,
+    "field_view_visible": false,
+    "intensity_view_visible": true
+  }
+}
