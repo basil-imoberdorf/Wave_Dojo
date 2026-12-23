@@ -47,7 +47,7 @@ The number K that says which curve a surface of a Lens or Curved Mirror follows:
 _Avoid_: Asphericity, eccentricity
 
 **Focal point**:
-The textbook point where a Lens or Curved Mirror, a cemented group, or all Lenses on an Optical Axis together, focus light that arrives along the axis, for rays close to the axis. A crosshair marks it. It is *virtual* where the light only seems to come from it.
+The textbook point where a Lens or Curved Mirror, a cemented group, or all Lenses on an Optical Axis together, focus light that arrives along the axis, for rays close to the axis. A crosshair marks it. If a flat mirror turns the light before it gets there, the Focal point is *reflected*: it is the mirror image, where the light really meets. It is *virtual* where the light only seems to come from it.
 _Avoid_: Focus (without saying which), paraxial focus (in the UI)
 
 **Expected focus**:

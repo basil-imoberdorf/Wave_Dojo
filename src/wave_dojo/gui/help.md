@@ -46,6 +46,8 @@ Every panel and either view can be closed. The View menu brings them back, and s
 
 Two pink marks show where a Lens or curved mirror focuses. The **crosshair** is the textbook focal point. The **dot** is where the light is expected to be brightest, if a plane wave fills the whole aperture. It usually lies a little closer, because of diffraction and because the outer rays are bent more. A shorter or tilted Line Source, or a Point Source, focuses somewhere else. A pale, broken crosshair marks a virtual focal point, from which the light only seems to come. It has no dot, because no light meets there. The exact distances are in the Properties panel.
 
+**A flat mirror in the way** turns the light, and the marks go with it. They stand where the light really meets, and their name says "reflected". Every straight side of a reflective rectangle or polygon counts, but only from outside. Select the flat mirror to see the focal points that it reflects from an Optical Axis. They follow while you drag or turn it.
+
 ## Optical Axes
 
 An Optical Axis is a line on which Lenses, mirrors and shapes stay lined up.
@@ -70,7 +72,8 @@ What you drag jumps to places nearby. A green line or ring shows it, and the sta
 
 - the middle of the Scene's height, and the line of an Optical Axis,
 - focal points: a Point Source or a Probe jumps to a focal point of a Lens or mirror (crosshair or dot), and a Lens to where its focal point meets a Point Source or that of another Lens. On an Optical Axis, the Lenses in front count as one. That is how a telescope is focused: drag the first Lens of the eyepiece with Shift,
-- the place where two Optical Axes cross: a Lens or curved mirror on one of them jumps there with its focal point (crosshair), and a Source or Probe with its middle. That is how a Newtonian telescope is focused: drag the main mirror and the eyepiece until each has its focus on the crossing. The flat mirror goes there with Alt held down, because without Alt it attaches to an axis and turns to its direction,
+- the place where two Optical Axes cross: a Lens or curved mirror on one of them jumps there with its focal point (crosshair), and a Source or Probe with its middle. This helps if a flat mirror stands on the crossing. It goes there with Alt held down, because without Alt it attaches to an axis and turns to its direction,
+- focal points that a flat mirror reflects, also from one Optical Axis to another. That is how a Newtonian telescope is focused: put the flat mirror in front of the focus of the main mirror, drag the axis of the eyepiece sideways until it goes through the reflected focal point, and then the eyepiece along it,
 - the x and the y of other items.
 
 If two of them are too close together to choose, zoom in. Alt switches all of it off.
@@ -143,3 +146,14 @@ Seven Lenses: an objective of three that are cemented together, and an eyepiece 
 - **The beam behind the eyepiece spreads by 3 to 4°.** That is diffraction, because it is only a few wavelengths wide.
 - **Select the axis:** the Properties panel says *afocal* and gives the magnification.
 - **The Field view is closed**, because with the whole telescope in view a wavelength has only about two pixels, which makes false patterns. Zoom in before you open it.
+
+### Newtonian telescope
+
+A parabolic main mirror collects the light, a flat mirror turns it out of the tube before it meets, and one Lens is the eyepiece. The focal point of the main mirror, reflected by the flat one, lies on that of the eyepiece. So parallel light leaves as parallel light, and angles grow 3 times (150 µm / 50 µm).
+
+- **A star is drawn as two beams,** one above the flat mirror and one below. A real star lights up the whole tube, but the middle of it is in the shadow of the flat mirror.
+- **Switch the two beams on the axis off and the two at 2° on.** The light leaves the eyepiece about 6° beside its axis. All four at once would make fringes.
+- **The stripes in the focus are real:** the two beams cross there and interfere.
+- **Focus it yourself:** drag the eyepiece away along its axis, and the beams behind it no longer run side by side. Drag it back until the green ring shows that both focal points meet.
+- **Select the flat mirror** and turn it or move it to see where the focal point goes. Hold Alt while you move it, because without Alt it attaches to an axis.
+- **The Field view is closed** for the same reason as in the telescope above.

@@ -98,7 +98,7 @@ from wave_dojo.app import (
     scene_outlines,
     selected_focal_marks,
 )
-from wave_dojo.app.snapping import Attraction
+from wave_dojo.app.snapping import Attraction, reflected_focal_marks
 from wave_dojo.model import OpticalAxis, Project, Scene
 from wave_dojo.raster import OverlapPlace, overlap_places
 
@@ -199,6 +199,7 @@ class SceneOverlays:
         self._contacts: tuple[Contact, ...] | None = None
         self.selection: NodePath | None = None
         self.dragging = False  # the selected node is drawn elsewhere, by a MovingOutline
+        self.marks_elsewhere = False  # so are all focal marks, because a flat mirror is dragged
         self.visible = True
         self.revision = 0  # [-]
         self.build_count = 0  # [-] for tests: how often the outlines were made
@@ -221,6 +222,11 @@ class SceneOverlays:
             self.dragging = dragging
             self.revision += 1
 
+    def show_marks_elsewhere(self, elsewhere: bool) -> None:
+        if elsewhere != self.marks_elsewhere:
+            self.marks_elsewhere = elsewhere
+            self.revision += 1
+
     def set_visible(self, visible: bool) -> None:
         if visible != self.visible:
             self.visible = visible
@@ -241,12 +247,16 @@ class SceneOverlays:
 
     def marks(self) -> tuple[FocalMark, ...]:
         """The focal marks of all Lenses and Curved Mirrors on no Optical Axis, and those of an
-        Optical Axis or an element on one, if it is selected. Without those of a dragged node, which
-        go with it."""
+        Optical Axis or an element on one, if it is selected. A selected flat mirror has those on
+        axes whose light it turns. Without those of a dragged node, which go with it."""
+        if self.marks_elsewhere:
+            return ()
         if self._marks is None:
             self._marks = scene_focal_marks(self._project.scene)
         if self._selected_marks is None:
-            self._selected_marks = selected_focal_marks(self._project.scene, self.selection)
+            self._selected_marks = selected_focal_marks(
+                self._project.scene, self.selection
+            ) + reflected_focal_marks(self._project, self.selection)
         if self.dragging:
             return tuple(mark for mark in self._marks if mark.path != self.selection)
         return (*self._marks, *self._selected_marks)

@@ -55,6 +55,12 @@ and the ones on both sides that they can meet (``marks``). So a cemented Lens th
 its group shows its own at once. While a size is changed, nothing moves apart, and the marks are
 those that the selected element will have.
 
+**Flat mirrors** turn the light of focal points (``flat_mirrors.py``), so the marks of a drag take
+all of them into account (``_Snapping.with_marks``). If what is dragged is a flat mirror itself, or
+has one along, the marks of all other nodes change too: the ``Placement`` has them (``all_marks``),
+also those on an Optical Axis whose light the mirror turns. An Optical Axis that is dragged shows
+the reflected focal points of the others, because one of them is what its line has to go through.
+
 **A new node.** A ``NewNodeDrag`` brings a Builder item into the Scene, by the same rule and with
 the same methods. The cursor holds it at its Pose's position. ``middle_of_view`` is where an item
 goes that is added without dragging it. Other nodes don't attract it then, because nothing shows
@@ -95,7 +101,8 @@ from wave_dojo.app.edits import (
     replace_node,
     with_element,
 )
-from wave_dojo.app.focal_points import FocalMark, attached_focal_marks
+from wave_dojo.app.flat_mirrors import FlatSide, flat_sides
+from wave_dojo.app.focal_points import FocalMark, attached_focal_marks, focal_marks
 from wave_dojo.app.number_text import MICROMETRE, field_text
 from wave_dojo.app.overlays import HIT_DISTANCE, Outline, node_outlines, pieces_within
 from wave_dojo.app.shape_handles import (
@@ -110,6 +117,7 @@ from wave_dojo.app.snapping import (
     REACH,
     SAME_PLACE,
     SNAP_PRECISION,
+    STEEPEST_SLIDE,
     Focus,
     Point,
     Snap,
@@ -134,7 +142,6 @@ from wave_dojo.raster.geometry import PlacedElement, contains
 CENTRE_LINE_REACH = 6.0  # [px] the centre line attracts a dragged node from this far away
 AXIS_REACH = 6.0  # [px] so does an Optical Axis
 DETACH_DISTANCE = 40.0  # [px] an attached element follows the cursor off its axis from here on
-STEEPEST_SLIDE = 4.0  # [-] with Shift, a node goes at most this many times its distance to an axis
 ANGLE_STEP = 1.0  # [°] of a dragged rotation
 STRAIGHT_ANGLE_STEP = 15.0  # [°] with Shift
 RIGHT_ANGLE_REACH = 3.0  # [°] 0°, ±90° and 180° attract a rotation from this far away
@@ -391,6 +398,7 @@ class Placement:
     snaps: tuple[Snap, ...] = ()  # the other nodes that it has snapped to, to show them
     contacts: tuple[Contact, ...] = ()  # the signs to show on Optical Axes
     marks: tuple[FocalMark, ...] | None = None  # the focal marks to show. None: the node's own
+    all_marks: bool = False  # they are those of the whole Scene, so no others are to be shown
     rotation_handle: Point | None = None  # [m] while it rotates
     shape_handle: ShapeHandle | None = None  # the one that is being dragged
     text: str  # the new values for the user, "x = 12.3 µm, y = 16.5 µm"
@@ -546,7 +554,6 @@ class _Snapping:
             node=replace(node, pose=pose),
             guide_axis=axis,
             snaps=snaps,
-            marks=self._met_marks(snaps),
             text=_with_snaps(f"{_position_text(x, y)}, on {display_name(axis)}", snaps),
         )
 
@@ -569,18 +576,52 @@ class _Snapping:
             path: of the element, for its marks.
         """
         pose = place.element.pose
+        along, _ = staying.pose.to_local(pose.x, pose.y)  # [m]
+        sides = self.sides_with(place, place.element)
         return (
-            *self.around.marks_in_slot(place.axis_path, staying, place.index),
-            *(focus.mark(path, (pose.x, pose.y)) for focus in own),
+            *self.around.marks_in_slot(place.axis_path, staying, place.index, own, along, sides),
+            *(focus.moved((pose.x, pose.y)).reflected(sides).mark(path) for focus in own),
         )
 
-    def _met_marks(self, snaps: tuple[Snap, ...]) -> tuple[FocalMark, ...] | None:
+    def _moving_sides(self, place: AxisPlace | None, node: ListedNode) -> tuple[FlatSide, ...]:
+        """The flat mirrors that a drag may move: the node, or all on the axis where it is now."""
+        if place is not None:
+            return flat_sides(place.axis, place.axis_path)
+        return flat_sides(node, self.shown_path)
+
+    def sides_with(self, place: AxisPlace | None, node: ListedNode) -> tuple[FlatSide, ...]:
+        """All flat mirrors with the dragged node where it is now."""
+        axis_path = None if place is None else place.axis_path
+        return self.around.sides(without=axis_path) + self._moving_sides(place, node)
+
+    def with_marks(self, placement: Placement) -> Placement:
+        """With what it has snapped to, and what flat mirrors change about the focal marks. See the
+        module docstring."""
+        node, place = placement.node, placement.axis_place
+        moving = self._moving_sides(place, node)
+        sides = self.sides_with(place, node)
+        met = self._met_marks(placement.snaps) if place is None else ()
+        if not sides and not met:
+            return placement
+        marks = placement.marks
+        if marks is None:
+            own = focal_marks(node, self.shown_path, self._scene.design_wavelength, sides)
+            marks = own + met
+        if isinstance(node, OpticalAxis):
+            marks += self.around.reflected_marks(sides)
+        if moving:
+            marks += self.around.free_marks(sides) + self.around.reflected_marks(sides, moving)
+        unique = {(mark.kind, mark.x, mark.y, mark.owner): mark for mark in marks}
+        return replace(placement, marks=tuple(unique.values()), all_marks=bool(moving))
+
+    def _met_marks(self, snaps: tuple[Snap, ...]) -> tuple[FocalMark, ...]:
         """The marks of a node that has snapped to these. A focal point on an Optical Axis has none
         in the views while the axis isn't selected, so it shows here."""
         met = [snap.met for snap in snaps if snap.met is not None and snap.met.side is not None]
         if not met:
-            return None
-        path = self.axes[0][0]  # it only must not be that of the node
+            return ()
+        # it only must not be that of the node
+        path = next(path for path, _ in self.axes if path != self.shown_path)
         return tuple(focus.mark(path) for focus in met)
 
     def free_placement(
@@ -610,9 +651,6 @@ class _Snapping:
         if not exact and view is not None:
             on_centre_line = y == centre
             attracted_in_x, attracted_in_y = in_x, in_y and not on_centre_line
-            if isinstance(node, OpticalAxis):  # only across its line
-                attracted_in_x &= abs(math.cos(node.pose.angle)) < 1e-9
-                attracted_in_y &= abs(math.sin(node.pose.angle)) < 1e-9
             snapped_x, snapped_y, snaps = self.around.near_point(
                 self._own_foci(None, node),
                 (point[0], centre if on_centre_line else point[1]),
@@ -620,6 +658,7 @@ class _Snapping:
                 view,
                 attracted_in_x,
                 attracted_in_y,
+                line=node.pose.angle if isinstance(node, OpticalAxis) else None,
             )
             x = x if snapped_x is None else snapped_x
             y = y if snapped_y is None else snapped_y
@@ -627,7 +666,6 @@ class _Snapping:
             node=replace(node, pose=replace(node.pose, x=x, y=y)),
             on_centre_line=not exact and y == centre,
             snaps=snaps,
-            marks=self._met_marks(snaps),
             text=_with_snaps(prefix + _position_text(x, y), snaps),
         )
 
@@ -674,10 +712,12 @@ class NodeDrag:
                 a view none does.
         """
         if isinstance(self.grip, ShapeHandle):
-            return self._reshaped(x, y, pixel_size, straight, exact)
-        if self.grip is Grip.ROTATE:
-            return self._rotated(x, y, pixel_size, straight, exact)
-        return self._moved(x, y, pixel_size, straight, exact, view)
+            placement = self._reshaped(x, y, pixel_size, straight, exact)
+        elif self.grip is Grip.ROTATE:
+            placement = self._rotated(x, y, pixel_size, straight, exact)
+        else:
+            placement = self._moved(x, y, pixel_size, straight, exact, view)
+        return self._snapping.with_marks(placement)
 
     def _own_axis(self) -> tuple[NodePath, OpticalAxis, OpticalAxis]:
         """The path of the axis that the node was on, the axis, and the axis without the node."""
@@ -854,7 +894,8 @@ class NodeDrag:
         place = AxisPlace(axis_path=axis_path, axis=changed, index=index)
         handle = handle_on(place.element, self.grip)
         scene = self.project.scene
-        marks = attached_focal_marks(changed, self.path, scene.design_wavelength)
+        sides = self._snapping.sides_with(place, place.element)
+        marks = attached_focal_marks(changed, self.path, scene.design_wavelength, sides)
         return _placement_on(
             place, without, scene, result.text, was_here=True, shape_handle=handle, marks=marks
         )
@@ -905,11 +946,13 @@ class NewNodeDrag:
         if not exact and (
             snapped := self._snapping.on_an_axis((x, y), pixel_size, view, turn=True)
         ):
-            return snapped
+            return self._snapping.with_marks(snapped)
         is_axis = isinstance(self._node, OpticalAxis)
         if is_axis:
             x = self._node.pose.x
-        return self._snapping.free_placement((x, y), pixel_size, view, exact, in_x=not is_axis)
+        return self._snapping.with_marks(
+            self._snapping.free_placement((x, y), pixel_size, view, exact, in_x=not is_axis)
+        )
 
     def placed_in(self, view: View, pixel_size: float) -> Placement:
         """Where the node goes without being dragged: to the ``middle_of_view``, by the same rules.

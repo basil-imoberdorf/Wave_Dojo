@@ -31,4 +31,5 @@ EXAMPLES = (
     Example("Concave mirror", "concave_mirror.json"),
     Example("Cooke triplet", "cooke_triplet.json"),
     Example("Telescope", "telescope.json"),
+    Example("Newtonian telescope", "newtonian_telescope.json"),
 )

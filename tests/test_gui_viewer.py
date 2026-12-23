@@ -187,7 +187,7 @@ def test_the_application_starts_without_a_file_and_opens_and_plays_every_example
     report = run_scenario("--application")
     assert report["starts_with"] == ["Untitled", 0]  # its name and number of Sources
     names = {path.name for path in (ROOT / "examples").glob("*.json")}
-    assert set(report["examples"]) == names and len(names) == 7
+    assert set(report["examples"]) == names and len(names) == 8
     for name, example in report["examples"].items():
         assert example["steps_played"] > 0, name
         for click in example["clicks"]:
@@ -198,7 +198,7 @@ def test_the_application_starts_without_a_file_and_opens_and_plays_every_example
             else:  # the first new Frame shows the clicked moment, or just after it
                 assert 0 <= click["frame_step"] - click["clock_step"] <= click["steps_since"] + 1
     assert report["exit_code"] == 0
-    assert report["recovery_files"] == [] and len(report["recent_files"]) == 7
+    assert report["recovery_files"] == [] and len(report["recent_files"]) == 8
 
 
 def test_a_new_machine_is_measured_first_and_the_status_bar_says_so():

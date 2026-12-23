@@ -1,0 +1,200 @@
+{
+  "format_version": 1,
+  "scene": {
+    "width": 0.000142,
+    "height": 0.000186,
+    "cell_size": 5.5e-08,
+    "design_wavelength": 5.5e-07,
+    "edges": {
+      "periodic_x": false,
+      "periodic_y": false,
+      "left": "absorbing",
+      "right": "absorbing",
+      "bottom": "absorbing",
+      "top": "absorbing"
+    },
+    "optical_elements": [
+      {
+        "type": "optical_axis",
+        "name": "Main axis",
+        "enabled": true,
+        "pose": {
+          "x": 0.0,
+          "y": 3.5e-05,
+          "angle": 0.0
+        },
+        "entries": [
+          {
+            "gap": 0.000137,
+            "element": {
+              "type": "curved_mirror",
+              "name": "Main mirror",
+              "enabled": true,
+              "radius": -0.0003,
+              "conic": -1.0,
+              "clear_aperture": 5e-05,
+              "thickness": 2e-06,
+              "material": {
+                "type": "reflective"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "type": "basic_shape",
+        "name": "Flat mirror",
+        "enabled": true,
+        "pose": {
+          "x": 2.3646446609406728e-05,
+          "y": 3.4646446609406724e-05,
+          "angle": 0.7853981633974483
+        },
+        "geometry": {
+          "type": "rectangle",
+          "width": 1e-06,
+          "height": 2.7e-05
+        },
+        "material": {
+          "type": "reflective"
+        }
+      },
+      {
+        "type": "optical_axis",
+        "name": "Eyepiece axis",
+        "enabled": true,
+        "pose": {
+          "x": 2.4e-05,
+          "y": 3.5e-05,
+          "angle": 1.5707963267948966
+        },
+        "entries": [
+          {
+            "gap": 8.253273863548279e-05,
+            "element": {
+              "type": "lens",
+              "name": "Eyepiece",
+              "enabled": true,
+              "radius_1": null,
+              "radius_2": -2.6e-05,
+              "conic_1": 0.0,
+              "conic_2": -0.6,
+              "centre_thickness": 7e-06,
+              "clear_aperture": 3.4e-05,
+              "material": {
+                "type": "library",
+                "name": "N-BK7"
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "sources": [
+      {
+        "name": "Star on the axis, upper beam",
+        "enabled": true,
+        "pose": {
+          "x": 4e-06,
+          "y": 5.2499999999999995e-05,
+          "angle": 0.0
+        },
+        "amplitude": 1.0,
+        "shape": {
+          "type": "gaussian_beam",
+          "waist": 7e-06,
+          "focus_distance": null,
+          "one_sided": true
+        },
+        "time_signal": {
+          "type": "continuous_wave",
+          "ramp_time": 5.5038075707695096e-15
+        },
+        "start_time": 0.0,
+        "wavelength": null
+      },
+      {
+        "name": "Star on the axis, lower beam",
+        "enabled": true,
+        "pose": {
+          "x": 4e-06,
+          "y": 1.75e-05,
+          "angle": 0.0
+        },
+        "amplitude": 1.0,
+        "shape": {
+          "type": "gaussian_beam",
+          "waist": 7e-06,
+          "focus_distance": null,
+          "one_sided": true
+        },
+        "time_signal": {
+          "type": "continuous_wave",
+          "ramp_time": 5.5038075707695096e-15
+        },
+        "start_time": 0.0,
+        "wavelength": null
+      },
+      {
+        "name": "Star at 2\u00b0, upper beam",
+        "enabled": false,
+        "pose": {
+          "x": 3.389258807706233e-06,
+          "y": 4.9817900606715466e-05,
+          "angle": 0.03490658503988659
+        },
+        "amplitude": 1.0,
+        "shape": {
+          "type": "gaussian_beam",
+          "waist": 7e-06,
+          "focus_distance": null,
+          "one_sided": true
+        },
+        "time_signal": {
+          "type": "continuous_wave",
+          "ramp_time": 5.5038075707695096e-15
+        },
+        "start_time": 0.0,
+        "wavelength": null
+      },
+      {
+        "name": "Star at 2\u00b0, lower beam",
+        "enabled": false,
+        "pose": {
+          "x": 4.610741192293766e-06,
+          "y": 1.4839221661047124e-05,
+          "angle": 0.03490658503988659
+        },
+        "amplitude": 1.0,
+        "shape": {
+          "type": "gaussian_beam",
+          "waist": 7e-06,
+          "focus_distance": null,
+          "one_sided": true
+        },
+        "time_signal": {
+          "type": "continuous_wave",
+          "ramp_time": 5.5038075707695096e-15
+        },
+        "start_time": 0.0,
+        "wavelength": null
+      }
+    ],
+    "probes": []
+  },
+  "simulation": {
+    "duration": 2.01806277594882e-12,
+    "auto_precompute": true
+  },
+  "display": {
+    "field_colormap": "red_black_blue",
+    "intensity_colormap": "magma",
+    "gain": 0.7,
+    "scale_mode": "fixed",
+    "intensity_gain": null,
+    "intensity_scale_mode": null,
+    "playback_speed": 20.0,
+    "field_view_visible": false,
+    "intensity_view_visible": true
+  }
+}

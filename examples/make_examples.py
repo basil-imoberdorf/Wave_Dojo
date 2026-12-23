@@ -21,6 +21,9 @@ wavelength with the 5-point Laplacian (decided 2026-12-21).
 Sources and sizes are those of ``studies/showcases.py``, which found out what they show (WP3.7), so
 its numbers hold for them.
 
+``newtonian_telescope`` is a third instrument of the same kind (WP3.20). Its numbers are explained
+where it is built.
+
 An example gets its title in ``wave_dojo/app/examples.py`` and its text in
 ``wave_dojo/gui/help.md``.
 """
@@ -31,6 +34,7 @@ import sys
 from pathlib import Path
 
 from wave_dojo.model import (
+    AxisEntry,
     BasicShape,
     ContinuousWave,
     CurvedMirror,
@@ -41,6 +45,7 @@ from wave_dojo.model import (
     Lens,
     LibraryMaterial,
     LineSource,
+    OpticalAxis,
     Polygon,
     Pose,
     Probe,
@@ -339,6 +344,120 @@ def telescope() -> Project:
     )
 
 
+# ============================================
+# NEWTONIAN TELESCOPE
+# A parabolic main mirror, f₁ = 150 µm, and one Lens as the eyepiece, f₂ = R / (n − 1) = 50.1 µm, so
+# it magnifies angles 2.99 times. A flat mirror at 45° stands 37 µm in front of the focus and brings
+# it out of the tube: 12 µm beyond the rim of the main mirror. The focus is exactly in the front
+# focal point of the eyepiece.
+# - The eyepiece has its flat side toward the focus, and the other one is an ellipse, K = −0.6. With
+#   that, the rays of the star on the axis leave parallel within 0.01°, and those of the one at 2°
+#   at 6.0° to 6.7°. With a circle it would be 0.3°, and 6.0° to 8.9°.
+# - The flat mirror shades the middle of the main mirror. So the light of a star is drawn as two
+#   Gaussian Beams, one above it and one below. They are in step and stand on one wave front, so
+#   they are two parts of one plane wave. A beam in the middle would hit the back of that mirror.
+# - The flat mirror reaches 9.5 µm up and down from the axis. The light from the rims of the main
+#   mirror needs 5.3 µm above and 7.4 µm below, and that of the star at 2° arrives 4 µm further up.
+# - Only one star is on, and only the Intensity view is open, as in the telescope of Lenses.
+# ============================================
+
+MAIN_FOCAL_LENGTH = 150e-6  # [m]
+FOLDED_LENGTH = 37e-6  # [m] of the way to the focus, behind the flat mirror
+TUBE_Y = 35e-6  # [m] height of the main axis
+CROSSING_X = 24e-6  # [m] where the light on the main axis meets the flat mirror
+EYEPIECE_RADIUS = 26e-6  # [m]
+EYEPIECE_THICKNESS = 7e-6  # [m]
+STAR_ANGLE = math.radians(2.0)  # [rad] of the second star
+BEAM_DISTANCE = 17.5e-6  # [m] of both beams from the middle of the light
+
+
+def newtonian_telescope() -> Project:
+    main_mirror_x = CROSSING_X + MAIN_FOCAL_LENGTH - FOLDED_LENGTH  # [m] of its vertex, 137 µm
+    main_axis = OpticalAxis(
+        name="Main axis",
+        pose=Pose(x=0.0, y=TUBE_Y),
+        entries=(
+            AxisEntry(
+                gap=main_mirror_x,
+                element=CurvedMirror(
+                    name="Main mirror",
+                    radius=-2 * MAIN_FOCAL_LENGTH,
+                    conic=-1.0,
+                    clear_aperture=50e-6,
+                    thickness=2e-6,
+                ),
+            ),
+        ),
+    )
+    flat_thickness = 1e-6  # [m]
+    behind_the_surface = flat_thickness / 2 * math.sqrt(0.5)  # [m] in x and in y
+    flat_mirror = BasicShape(
+        name="Flat mirror",
+        pose=Pose(
+            x=CROSSING_X - behind_the_surface, y=TUBE_Y - behind_the_surface, angle=math.pi / 4
+        ),
+        geometry=Rectangle(width=flat_thickness, height=27e-6),
+        material=ReflectiveMaterial(),
+    )
+    # the front focal point of a plano-convex Lens is f − t / n in front of its flat side
+    front_focal_distance = (
+        EYEPIECE_RADIUS / (GLASS_INDEX - 1) - EYEPIECE_THICKNESS / GLASS_INDEX
+    )  # [m] 45.5 µm
+    eyepiece_axis = OpticalAxis(
+        name="Eyepiece axis",
+        pose=Pose(x=CROSSING_X, y=TUBE_Y, angle=math.pi / 2),
+        entries=(
+            AxisEntry(
+                gap=FOLDED_LENGTH + front_focal_distance,
+                element=Lens(
+                    name="Eyepiece",
+                    radius_1=math.inf,
+                    radius_2=-EYEPIECE_RADIUS,
+                    conic_2=-0.6,
+                    centre_thickness=EYEPIECE_THICKNESS,
+                    clear_aperture=34e-6,
+                    material=GLASS,
+                ),
+            ),
+        ),
+    )
+    sources = tuple(
+        _part_of_a_star(name, angle, side, (CROSSING_X + main_mirror_x) / 2)
+        for name, angle in (("Star on the axis", 0.0), ("Star at 2°", STAR_ANGLE))
+        for side in (1, -1)
+    )
+    return Project(
+        scene=Scene(
+            width=142e-6,
+            height=186e-6,
+            cell_size=CELL_SIZE,
+            design_wavelength=DESIGN_WAVELENGTH,
+            edges=Edges.uniform(EdgeKind.ABSORBING),
+            optical_elements=(main_axis, flat_mirror, eyepiece_axis),
+            sources=sources,
+        ),
+        simulation=SimulationSettings(duration=1100 * period(DESIGN_WAVELENGTH)),
+        display=DisplaySettings(
+            gain=0.7, playback_speed=SHOWCASE_PLAYBACK_SPEED, field_view_visible=False
+        ),
+    )
+
+
+def _part_of_a_star(name: str, angle: float, side: int, aim_x: float) -> Source:
+    """One of the two beams of a star, whose light arrives at an angle [rad] and crosses the main
+    axis at aim_x [m]. ``side`` is 1 for the upper one, −1 for the lower one [-]."""
+    middle = Pose(x=4e-6, y=TUBE_Y - math.tan(angle) * (aim_x - 4e-6), angle=angle)
+    x, y = middle.to_scene(0.0, side * BEAM_DISTANCE)  # [m] on the same wave front
+    return Source(
+        name=f"{name}, {'upper' if side > 0 else 'lower'} beam",
+        enabled=angle == 0.0,
+        pose=Pose(x=x, y=y, angle=angle),
+        amplitude=1.0,
+        shape=GaussianBeam(waist=7e-6, one_sided=True),
+        time_signal=ContinuousWave.with_default_ramp(DESIGN_WAVELENGTH),
+    )
+
+
 EXAMPLES = {
     "plano_convex_lens": plano_convex_lens,
     "plano_convex_lens_2048": plano_convex_lens_2048,
@@ -347,6 +466,7 @@ EXAMPLES = {
     "concave_mirror": concave_mirror,
     "cooke_triplet": cooke_triplet,
     "telescope": telescope,
+    "newtonian_telescope": newtonian_telescope,
 }
 
 

@@ -46,6 +46,8 @@ they start.
 - ``focal_points``, ``focal_marks`` and ``scene_focal_marks``: the Focal points and the Expected
   focus of a Lens or Curved Mirror, and where they are drawn (``focal_points``). The Expected focus
   is calculated in ``expected_focus``.
+- ``flat_sides`` and ``light_path``: the flat mirrors that turn the light on its way to a focal
+  point (``flat_mirrors``).
 - ``grip_at``, ``handles`` and ``NodeDrag``: moving, rotating and
   reshaping a node with the mouse (the sizes in ``shape_handles.py``),
   ``NewNodeDrag`` and ``middle_of_view``: adding one from the Builder, and
@@ -171,6 +173,7 @@ from wave_dojo.app.estimates import (
     total_steps,
 )
 from wave_dojo.app.examples import EXAMPLES, Example
+from wave_dojo.app.flat_mirrors import FlatSide, LightPath, flat_sides, light_path, scene_flat_sides
 from wave_dojo.app.focal_points import (
     FocalMark,
     FocalPoint,
@@ -298,6 +301,7 @@ __all__ = [
     "Document",
     "Edit",
     "Example",
+    "FlatSide",
     "FocalMark",
     "FocalPoint",
     "Frame",
@@ -308,6 +312,7 @@ __all__ = [
     "Leftover",
     "LensGroup",
     "LensSystem",
+    "LightPath",
     "Line",
     "MachineCalibration",
     "MarkKind",
@@ -369,6 +374,7 @@ __all__ = [
     "edge_outlines",
     "estimate_precompute",
     "fixed_value_range",
+    "flat_sides",
     "focal_marks",
     "focal_points",
     "free_gpu_memory",
@@ -379,6 +385,7 @@ __all__ = [
     "handles",
     "held_range",
     "lens_groups",
+    "light_path",
     "lens_system",
     "load_calibration",
     "maximum_refractive_index",
@@ -412,6 +419,7 @@ __all__ = [
     "scale_mode_of",
     "scale_unit",
     "scene_contacts",
+    "scene_flat_sides",
     "scene_focal_marks",
     "scene_outlines",
     "selected_focal_marks",

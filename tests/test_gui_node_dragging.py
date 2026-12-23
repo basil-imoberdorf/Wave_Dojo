@@ -11,6 +11,7 @@ import os
 import sys
 import time
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pyqtgraph as pg
@@ -63,7 +64,13 @@ from wave_dojo.app import (  # noqa: E402
 from wave_dojo.gui import node_dragging  # noqa: E402
 from wave_dojo.gui.dialogs import SaveChoice  # noqa: E402
 from wave_dojo.gui.editor_window import EditorWindow  # noqa: E402
-from wave_dojo.gui.overlays import GUIDE_COLOUR, MARK_COLOUR, REFUSED_COLOUR, SNAP_RING_RADIUS  # noqa: E402
+from wave_dojo.gui.overlays import (  # noqa: E402
+    GROUP_COLOURS,
+    GUIDE_COLOUR,
+    MARK_COLOUR,
+    REFUSED_COLOUR,
+    SNAP_RING_RADIUS,
+)
 from wave_dojo.model import (  # noqa: E402
     AxisEntry,
     BasicShape,
@@ -73,11 +80,13 @@ from wave_dojo.model import (  # noqa: E402
     Pose,
     Rectangle,
 )
+from wave_dojo.model.project_json import load_project  # noqa: E402
 
 Key, Event = Qt.Key, QEvent.Type
 SHIFT, ALT = Qt.KeyboardModifier.ShiftModifier, Qt.KeyboardModifier.AltModifier
 AXIS_PATH = replace(CIRCLE_PATH, index=2)
 START = Pose(30e-6, 16.5e-6)  # of the Lens
+NEWTONIAN = Path(__file__).parents[1] / "examples/newtonian_telescope.json"
 
 
 @pytest.fixture(scope="module")
@@ -898,6 +907,40 @@ def test_a_drag_shows_whether_it_docks_and_leaves_no_trace(window, tilt, bent):
     np.testing.assert_array_equal(pixels(view), painted)
     assert near(painted, REFUSED_COLOUR) == near(painted, GUIDE_COLOUR) == 0
     assert len(window.views.overlays.contacts()) == 1
+
+
+def test_the_marks_move_with_a_flat_mirror_and_none_stays_behind(window):
+    """The view draws none of its own while a flat mirror is dragged, as it may turn the light of
+    any. A selected one shows the focal points on axes that it reflects."""
+    window.document.open(load_project(NEWTONIAN))
+    window.views.fit_scene()
+    settle()
+    overlays, view = window.views.overlays, window.views.intensity_view
+    flat = replace(LENS_PATH, index=1)
+    window.document.select(flat)
+    settle()
+    at_rest = overlays.marks()
+    assert at_rest and {mark.owner for mark in at_rest} == {"Main mirror"}
+    texts = overlays.texts_at(at_rest[0].x, at_rest[0].y, 1e-7)
+    assert any("reflected by Flat mirror" in text for text in texts)
+    pose = pose_of(window, flat)
+    start = position(view, pose.x, pose.y)
+    press(view, start)
+    move(view, start + QPointF(12, 0))
+    move(view, start + QPointF(25, 0))
+    settle()
+    moving = window.views.dragging.outline._marks
+    assert overlays.marks() == () and {mark.owner for mark in moving} == {"Main mirror"}
+    assert moving[0].x - at_rest[0].x > 10e-7
+    assert near(pixels(view), MARK_COLOUR) + near(pixels(view), GROUP_COLOURS[1]) > 10
+    window.views.dragging.cancel()
+    release(view, start)
+    settle()
+    assert overlays.marks() == at_rest and is_idle(window)
+    # a drop leaves them where the drag has shown them
+    drag(view, start, start + QPointF(12, 0), start + QPointF(25, 0))
+    settle()
+    assert set(overlays.marks()) == set(moving)
 
 
 def test_arrow_keys_along_the_axis_are_one_edit(window):

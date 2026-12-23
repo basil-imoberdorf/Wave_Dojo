@@ -8,6 +8,8 @@
   focus are from it, with a note on what the latter assumes.
 - **A Lens cemented to others:** those of the cemented group instead, with the names of its Lenses,
   as the marks in the views are the group's. Of the Lens alone only the focal length.
+- **Where a flat mirror turns the light** to a Focal point: a note that says which one, as the
+  distances count along the light then.
 - **An Optical Axis:** the same of all its Lenses together, or that they are afocal, with the
   magnification, or why there is no such value.
 - **A focused Gaussian Beam:** how far from the Source it should be brightest.
@@ -34,7 +36,13 @@ from wave_dojo.app.estimates import (
     maximum_refractive_index,
     resolution_warning,
 )
-from wave_dojo.app.focal_points import FocalPoint, focal_points, system_focal_points
+from wave_dojo.app.focal_points import (
+    FocalPoint,
+    focal_points,
+    scene_focal_marks,
+    selected_focal_marks,
+    system_focal_points,
+)
 from wave_dojo.app.gpu_memory import CUDA_CONTEXT_MEMORY
 from wave_dojo.app.number_text import (
     FEMTOSECOND,
@@ -280,7 +288,8 @@ def _of_an_element(
     elif isinstance(element, Lens | CurvedMirror):
         focus_values, focus_notes = _focus(element, scene.design_wavelength)
     if material.kind is not MaterialKind.TRANSPARENT:
-        return DerivedValues(values=focus_values, notes=focus_notes, warnings=texts)
+        notes = (*focus_notes, *_reflection_notes(scene, path))
+        return DerivedValues(values=focus_values, notes=notes, warnings=texts)
     index = material.refractive_index_at(scene.design_wavelength)  # [-]
     cells = cells_per_vacuum_wavelength(scene) / index  # [-]
     warning = resolution_warning(scene)
@@ -300,8 +309,21 @@ def _of_an_element(
         ),
         *focus_values,
     )
-    notes = (*focus_notes, *_dispersion_notes(scene))
+    notes = (*focus_notes, *_reflection_notes(scene, path), *_dispersion_notes(scene))
     return DerivedValues(values=values, notes=notes, warnings=texts)
+
+
+def _reflection_notes(scene: Scene, path: NodePath) -> tuple[str, ...]:
+    """Which flat mirrors turn the light to the Focal points of a node, if any does."""
+    marks = scene_focal_marks(scene) + selected_focal_marks(scene, path)
+    mirrors = dict.fromkeys(
+        mark.reflected_by for mark in marks if mark.path == path and mark.reflected_by
+    )
+    return tuple(
+        f"The light is reflected by {names} on its way to a focal point, so the mark is where the "
+        "light goes from there. The distance above counts along the light."
+        for names in mirrors
+    )
 
 
 def _of_an_axis(project: Project, path: NodePath) -> DerivedValues:
@@ -326,7 +348,8 @@ def _of_an_axis(project: Project, path: NodePath) -> DerivedValues:
         )
     if system.is_afocal:
         return DerivedValues(values=_afocal_values(system), notes=(_AXIS_NOTE,))
-    return DerivedValues(values=_system_values(system, "the axis"), notes=(_AXIS_NOTE,))
+    notes = (_AXIS_NOTE, *_reflection_notes(project.scene, path))
+    return DerivedValues(values=_system_values(system, "the axis"), notes=notes)
 
 
 def _system_values(system: LensSystem, where: str) -> tuple[DerivedValue, ...]:

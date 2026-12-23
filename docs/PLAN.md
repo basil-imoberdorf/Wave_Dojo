@@ -1388,7 +1388,7 @@ Goal: build a real optical instrument with the mouse, and see what each of its p
   - **Dimensional check:** [m] − [–] · [m] = [m] along the axis. No new physical quantity.
 
 ### WP3.20: Focal points are reflected by flat mirrors, and a Newtonian telescope as an example
-- [ ] **Status**: not started
+- [x] **Status**: done (2026-12-23), the trial by hand is open.
 - **Depends on:** WP3.18, WP3.19
 - **Wished by the user on 2026-12-23:** the focus as reflected by the flat mirror, shown and snapped to, and "an example of simple correct newton telescope as acceptance criterion".
 - **Why:** in a real Newtonian the flat mirror stands in front of the focus of the main mirror, so that the focus comes to lie beside the tube. Today the mark stays where the light would go without the flat mirror, and nothing there helps to place the eyepiece. WP3.19 only helps if the flat mirror stands *in* the focus.
@@ -1409,6 +1409,35 @@ Goal: build a real optical instrument with the mouse, and see what each of its p
   - It can be built by dragging: from the example with the eyepiece and its axis moved away, scripted drags bring them back, with the foci within 10⁻¹² m of each other.
   - No drag gets slower than 60 Frames per second: offscreen, a move of the mouse costs no more than 1 ms more on the CPU than before.
 - **Not in this package:** magnification or "afocal" over two axes, reflection at curved mirrors on the way.
+- **Notes:**
+  - **Built:** `app/flat_mirrors.py` follows light from side to side (`light_path`). `focal_points.py` puts every mark through it, `snapping.py` every focal point that attracts. What is dragged can have its own light turned, too: then the other focal point is reflected back onto its straight way, and the result is checked again at the goal. How it behaves is in SPEC §6 (*Focal points*, *Snapping to other nodes*).
+  - **The example:** parabolic main mirror (f₁ = 150 µm, aperture 50 µm), flat mirror 1 × 27 µm at 45°, 37 µm in front of the focus, plano-convex eyepiece of N-BK7 (R₂ = −26 µm, f₂ = 50.1 µm). Angular magnification 2.99. Scene 142 × 186 µm, 10 cells per wavelength, 1100 Periods. Precompute about 4 to 5 s.
+  - **Acceptance:**
+    - Reflected marks against the image by hand: 1e-12 m, for 4 tilts of the Lens, 4 of the mirror, both directions of the light, two mirrors in a row, a common focal point and a Curved Mirror (`tests/test_app_flat_mirrors.py`).
+    - Foci of the example meet within 1e-12 m, also after the eyepiece and its axis were moved away by over 20 µm and dragged back.
+    - Exact rays, traced in `tests/test_examples.py` with Snell's law and nothing of the program, within one w₀ of both beams: on the axis within 0.011°. The star at 2° leaves at 6.02° to 6.67° (paraxial: 5.96°). The spread comes from the eyepiece, which that light passes up to 14 µm beside its axis.
+    - Waves, from the angular spectrum 45 µm behind the eyepiece: star on the axis 0.00° (brightest direction) and 0.12° (mean). Star at 2°: 6.20° and 5.82°, both turned to the right, as the rays. The tolerance there is 0.5°: each beam leaves with a waist of about 2.3 µm, so it spreads by λ/(π w) = 4.3° to each side, and the two make fringes 2.7° apart.
+    - A move of the mouse offscreen, with event and painting, median of 120: +0.1 to +0.7 ms (Newtonian 2.9 → 3.6 ms for the main mirror, 1.0 → 1.7 for the flat one, telescope with Shift 6.2 → 6.3). **The first move of each drag** costs more: +0.5 to +2.5 ms, and +5 to +8 ms (up to 18 ms, one Frame) in the 7-Lens telescope with a flat mirror added, because all focal points are calculated once.
+  - **Is the picture convincing?** Yes for the path of the light: two beams pass the flat mirror, converge, turn upward, cross and leave side by side. Not a full picture of a telescope: the star is two narrow beams and not a filled aperture, because the flat mirror shades 38% of it in 2D and the edges would add diffraction everywhere. The stripes in the focus come from that. A part of the upper beam at 2° hits the back of the flat mirror and is lost, so the two outgoing beams are not equally bright there.
+  - **Deviations:** the front and back of a Curved Mirror with R = ∞ count as flat, too. An axis is attracted by focal points at any angle, not only when it is level or upright.
+  - **Decided here:**
+    - The reflected mark replaces the old one. Beside the crosshair stands "reflected", by what is said in the tooltip, the panel and the status bar.
+    - A selected or dragged flat mirror shows the focal points on axes that it reflects, although an axis otherwise shows them only while it is selected. Otherwise nobody could see where to put the mirror.
+    - Curved mirrors, absorbers, Lenses and Edges in the way are ignored. Virtual focal points aren't reflected. At most 10 reflections.
+    - A dragged axis is attracted by Focal points only, not by the dots.
+    - The eyepiece has K = −0.6. With a circle the rays on the axis would leave up to 0.3° off, and those of the star at 2° up to 8.9°.
+    - A flat mirror doesn't snap to bring a focal point somewhere.
+  - **Warnings:**
+    - The rule of WP3.19 is kept, so a flat mirror *in* the focus has two answers: the ring is at the crossing, and the reflected marks lie beside it, as the light turns at the surface. In `projects/newtwon_telescope.json` that is 0.28 µm in x and in y. Both focal points are reflected to the same place there, so the telescope is in focus.
+    - `mark()` of a `Focus` has no `origin` any more, and `Placement.all_marks` says that the marks are those of the whole Scene, so that the views hide their own.
+  - **Not tested:** real window and mouse, Frames per second on the real screen, a flat mirror that covers only a part of the beam (the axis alone decides).
+  - **Dimensional check:** image = p − 2 ((p − q) · n) n: [m] − [–] · [m] · [–] = [m]. Distances along the light add up in [m]. Angular magnification f₁/f₂ = [m]/[m] = [–], and λ/(π w) = [m]/[m] = [rad].
+  - **For the trial by hand:**
+    - *File → Examples → Newtonian telescope*: switch the two beams on the axis off and those at 2° on.
+    - Select the flat mirror, turn it with its handle, and move it with Alt: the marks follow.
+    - Drag the axis of the eyepiece sideways and back, then the eyepiece along it: a green ring at the common focus.
+    - Put a Probe on the reflected focal point.
+    - Build one from an empty Scene.
 
 ## M4: Colour and accuracy upgrades (outline)
 

@@ -164,6 +164,7 @@ class NodeDragging(QObject):
         if self._shown is not None:
             self._shown = None
             self.outline.clear()
+            self._overlays.show_marks_elsewhere(False)
             self.moved.emit("")
 
     def follow_frame(self) -> None:
@@ -183,6 +184,7 @@ class NodeDragging(QObject):
                 text = ": ".join(filter(None, (text, self.cost_of(edit.project))))
             else:
                 self.outline.show(self._drag.path, self._placement, self._project.scene)
+                self._overlays.show_marks_elsewhere(self._placement.all_marks)
             self.moved.emit(text)
             self._timer.start(REPAINT_INTERVAL_MS)
 
@@ -207,4 +209,5 @@ class NodeDragging(QObject):
         self.outline.clear()
         self._drag = self._cursor = self._placement = self._shown = None
         self._overlays.show_dragging(False)
+        self._overlays.show_marks_elsewhere(False)
         self.moved.emit("")

@@ -46,10 +46,11 @@ While the new waves are being computed, the old ones are shown in grey with stri
 
 ## Examples
 
-*File → Examples* has seven. Two of them are real instruments, about a thousand times smaller:
+*File → Examples* has eight. Three of them are real instruments, about a thousand times smaller:
 
 - **Cooke triplet:** three Lenses that make a flat image, and a single Lens to exchange them with.
 - **Telescope:** a cemented objective and an eyepiece of four Lenses. The light of a star that arrives at 2° leaves at about 8.6°, on the other side of the axis.
+- **Newtonian telescope:** a parabolic main mirror, a flat mirror that turns the light out of the tube, and one Lens as the eyepiece.
 
 ![The Cooke triplet: a straight and a 20° beam meet in the image plane, where a Probe lies. The Scope plots both foci](docs/images/cooke_triplet.png)
 
