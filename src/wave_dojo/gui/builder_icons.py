@@ -4,8 +4,8 @@ They show what an item does to light that comes from the left, where a new Sourc
 through a Lens meet or spread, and so do those that a mirror sends back. The two items with a conic
 surface have more rays, which all meet in one point, as they really do. The outlines come from the
 model and ``raster/geometry.py``, like those in the views, but far more curved than the real items,
-whose surfaces look almost flat at this size. A Probe is shown with the curve that it gives. The
-colours are those of the Scene overlays.
+whose surfaces look almost flat at this size. A Probe is shown with the curve that it gives, and an
+Optical Axis with two Lenses on it. The colours are those of the Scene overlays.
 
 Lengths are in icon units: an icon is ``HEIGHT`` units high, and (0, 0) is its middle, with y up.
 """
@@ -42,6 +42,7 @@ GLASS_FILL = QColor(150, 185, 215, 120)
 MIRROR = LINE_COLOURS[OverlayStyle.REFLECTIVE]
 LIGHT = LINE_COLOURS[OverlayStyle.SOURCE]
 PROBE = LINE_COLOURS[OverlayStyle.PROBE]
+AXIS = LINE_COLOURS[OverlayStyle.OPTICAL_AXIS]
 RAY = QColor(LIGHT.red(), LIGHT.green(), LIGHT.blue(), 190)
 
 _GLASS = CustomIndexMaterial(refractive_index=1.5)
@@ -120,6 +121,8 @@ def builder_icon(item: BuilderItem, pixel_ratio: float) -> QIcon:
             _draw_outline(painter, shape, GLASS_LINE, GLASS_FILL)
         case None if item is BuilderItem.PROBE:
             _draw_probe(painter)
+        case None if item is BuilderItem.OPTICAL_AXIS:
+            _draw_axis(painter)
         case None:
             _draw_source(painter, item)
     painter.end()
@@ -256,6 +259,19 @@ def _draw_probe(painter: QPainter) -> None:
     _draw_line(painter, *(tuple(point) for point in curve))
     painter.setPen(_pen(PROBE, 2 * LINE_WIDTH))
     _draw_line(painter, (line_x, -0.85), (line_x, 0.85))
+
+
+def _draw_axis(painter: QPainter) -> None:
+    """A dashed line that begins at the left, through two Lenses."""
+    for lens, x in ((_lens(1.25, -1.25, 0.85), -0.6), (_lens(1.6, -1.6, 0.6), 0.75)):  # [units]
+        _draw_outline(painter, lens, GLASS_LINE, GLASS_FILL, shift=x)
+    pen = _pen(AXIS, LINE_WIDTH)
+    pen.setCapStyle(Qt.PenCapStyle.FlatCap)
+    pen.setDashPattern([4.0, 2.5])  # in widths of the pen
+    painter.setPen(pen)
+    _draw_line(painter, (_START, 0.0), (_END, 0.0))
+    painter.setPen(_pen(AXIS, LINE_WIDTH))
+    _draw_line(painter, (_START, -0.3), (_START, 0.3))
 
 
 def _faded(strength: float) -> QColor:

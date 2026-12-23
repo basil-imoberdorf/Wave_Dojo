@@ -3,9 +3,8 @@
 ``new_project(plot_width)`` is the empty Project of File → New. ``builder_node(item, scene, x, y)``
 makes the node that dropping a Builder item at (x, y) adds. Its sizes follow the Scene height H and
 are rounded to the tidy step. A Preset only sets starting values, so all six Lens Presets give
-plain Lenses, also the Aspheric Lens, and the Parabolic Mirror is a plain Curved Mirror.
-
-The Builder's Optical Axis comes later in M3 and has no defaults yet.
+plain Lenses, also the Aspheric Lens, and the Parabolic Mirror is a plain Curved Mirror. An Optical
+Axis always begins at the left Edge, so of its position only the height counts.
 """
 
 import math
@@ -31,6 +30,7 @@ from wave_dojo.model import (
     Lens,
     LibraryMaterial,
     LineSource,
+    OpticalAxis,
     PointSource,
     Polygon,
     Pose,
@@ -130,6 +130,7 @@ class BuilderItem(StrEnum):
     CIRCLE = "Circle"
     ELLIPSE = "Ellipse"
     POLYGON = "Polygon"
+    OPTICAL_AXIS = "Optical Axis"
     POINT_SOURCE = "Point Source"
     LINE_SOURCE = "Line Source"
     GAUSSIAN_BEAM = "Gaussian Beam"
@@ -158,7 +159,12 @@ BASIC_SHAPES = (
 SOURCES = (BuilderItem.POINT_SOURCE, BuilderItem.LINE_SOURCE, BuilderItem.GAUSSIAN_BEAM)
 
 BUILDER_GROUPS: dict[str, tuple[BuilderItem, ...]] = {
-    "Optical Elements": (*LENS_PRESETS, *CURVED_MIRRORS, *BASIC_SHAPES),
+    "Optical Elements": (
+        *LENS_PRESETS,
+        *CURVED_MIRRORS,
+        *BASIC_SHAPES,
+        BuilderItem.OPTICAL_AXIS,
+    ),
     "Sources": SOURCES,
     "Probes": (BuilderItem.PROBE,),
 }
@@ -310,7 +316,8 @@ def _source(item: BuilderItem, scene: Scene, pose: Pose, lengths: _TidyLengths) 
 
 
 def builder_node(item: BuilderItem, scene: Scene, x: float, y: float) -> ListedNode:
-    """The node that a Builder item adds to a Scene at a position [m], which is taken as it is.
+    """The node that a Builder item adds to a Scene at a position [m], which is taken as it is,
+    except that an Optical Axis begins at the left Edge.
 
     It is named after its type with the lowest number still free in the Scene ("Lens 1"). Add it
     with ``edits.add_node``."""
@@ -318,6 +325,9 @@ def builder_node(item: BuilderItem, scene: Scene, x: float, y: float) -> ListedN
     pose = Pose(x, y)
     if item in SOURCES:
         node = _source(item, scene, pose, lengths)
+    elif item is BuilderItem.OPTICAL_AXIS:
+        pose = Pose(0.0, y)  # horizontal
+        node = OpticalAxis(pose=pose)
     elif item is BuilderItem.PROBE:
         node = Probe(pose=pose, length=lengths.heights(PROBE_LENGTH))
     elif item in CURVED_MIRRORS:

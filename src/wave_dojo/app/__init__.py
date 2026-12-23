@@ -27,7 +27,8 @@ they start.
 - ``ProjectFiles``: the file the open Project belongs to, the recent files and the recovery copy
   (``project_files``, ``user_settings``, ``recovery``).
 - ``NodePath``, ``Edit`` and the edit operations: functions from a Project to a changed one
-  (``edits``). Among them ``switch_node`` (off and on) and ``reverse_node``.
+  (``edits``). Among them ``switch_node`` (off and on) and ``reverse_node``, and
+  ``attach_node``, ``detach_node`` and ``remove_axis`` for Optical Axes.
 - ``new_project`` and ``builder_node``: an empty Project, and what a Builder item adds
   (``defaults``).
 - ``PropertyEditor``: what the Properties panel shows of the selected node, and what typing in it
@@ -107,15 +108,18 @@ from wave_dojo.app.edits import (
     NodeGroup,
     NodePath,
     add_node,
+    attach_node,
     axis_entry_at,
     can_be_reversed,
     delete_node,
+    detach_node,
     display_name,
     duplicate_node,
     move_node_down,
     move_node_up,
     node_at,
     place_node,
+    remove_axis,
     rename_node,
     replace_node,
     reverse_node,
@@ -161,6 +165,7 @@ from wave_dojo.app.overlays import (
     Line,
     Outline,
     OverlayStyle,
+    axis_line,
     edge_outlines,
     node_at_point,
     node_outlines,
@@ -286,7 +291,9 @@ __all__ = [
     "WaveOrigin",
     "absorption_length_from_damping",
     "add_node",
+    "attach_node",
     "axis_entry_at",
+    "axis_line",
     "builder_node",
     "can_be_reversed",
     "cells_per_vacuum_wavelength",
@@ -301,6 +308,7 @@ __all__ = [
     "default_user_folder",
     "delete_node",
     "derived_values",
+    "detach_node",
     "display_name",
     "duplicate_node",
     "edge_outlines",
@@ -332,6 +340,7 @@ __all__ = [
     "place_node",
     "placed_element_paths",
     "plan_checkpoints",
+    "remove_axis",
     "rename_node",
     "render_frame",
     "replace_node",

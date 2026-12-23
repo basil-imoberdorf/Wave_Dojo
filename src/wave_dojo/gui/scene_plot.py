@@ -78,7 +78,6 @@ _ARROWS = {  # [tidy steps] along x and y
 _CURSORS = {
     Grip.MOVE: Qt.CursorShape.SizeAllCursor,
     Grip.ROTATE: Qt.CursorShape.PointingHandCursor,
-    Grip.LOCKED: Qt.CursorShape.ForbiddenCursor,
 }
 _CURSORS_ALONG = (  # a line at 0°, 45°, 90° and 135°, counter-clockwise from the right
     Qt.CursorShape.SizeHorCursor,
@@ -352,7 +351,7 @@ class ScenePlot(pg.PlotWidget):
         self._press = None
         if press.is_drag:
             self._dragging.drop()
-        elif press.grip in (Grip.MOVE, Grip.LOCKED):  # a click on a handle does nothing
+        elif press.grip is Grip.MOVE:  # a click on a handle does nothing
             self.clicked.emit(*self._scene_point(press.position))
         self._show_cursor(event.position())
 

@@ -76,6 +76,7 @@ from wave_dojo.app import (
     can_be_reversed,
     delete_node,
     derived_values,
+    detach_node,
     duplicate_node,
     estimate_precompute,
     move_node_down,
@@ -83,6 +84,7 @@ from wave_dojo.app import (
     new_project,
     node_at,
     node_at_point,
+    remove_axis,
     rename_node,
     render_frame,
     replace_node,
@@ -107,7 +109,7 @@ from wave_dojo.gui.scope import Scope
 from wave_dojo.gui.transport import TransportBar
 from wave_dojo.gui.view_header import ViewHeader
 from wave_dojo.gui.views import LinkedViews
-from wave_dojo.model import DisplaySettings, Project
+from wave_dojo.model import DisplaySettings, OpticalAxis, Project
 from wave_dojo.solver import Quantity
 
 LEFT_PANEL_WIDTH = 400  # [px] default width of the Project tree and the Properties panel
@@ -231,6 +233,10 @@ class EditorWindow(QMainWindow):
         self.switch_action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.switch_action.setAutoRepeat(False)
         self.reverse_action = action("Re&verse", "", lambda: self._edit(reverse_node))
+        self.detach_action = action("Detach from a&xis", "", lambda: self._edit(detach_node))
+        self.remove_axis_action = action(
+            "Remove axis, &keep elements", "", lambda: self._edit(remove_axis)
+        )
         self.node_actions = (
             self.rename_action,
             self.duplicate_action,
@@ -239,6 +245,8 @@ class EditorWindow(QMainWindow):
             self.move_down_action,
             self.switch_action,
             self.reverse_action,
+            self.detach_action,
+            self.remove_axis_action,
         )
 
     def _build_panels(self) -> None:
@@ -366,7 +374,6 @@ class EditorWindow(QMainWindow):
         dragging.dropped.connect(self.document.apply)
         dragging.added.connect(self._add_node)
         dragging.ended.connect(self.precomputes.release)
-        dragging.refused.connect(self._explain_attached)
         self.builder.pressed.connect(self.finish_typing)
         self.builder.clicked.connect(self._explain_builder)
         self.builder.double_clicked.connect(self._add_in_the_middle)
@@ -455,25 +462,22 @@ class EditorWindow(QMainWindow):
         self.document.select(None)
 
     def _shift_selected(self, steps_x: int, steps_y: int) -> None:
-        """Move the selected node by tidy steps. Moves of the same node in a row are one Edit."""
+        """Move the selected node by tidy steps, an attached element along its Optical Axis. Moves
+        of the same node in a row are one Edit."""
         self.finish_typing()
         path = self.document.selection
         if path is None or path.index is None:
             return
-        if path.is_attached:
-            self._explain_attached(path)
-            return
         edit = shift_node(self.document.project, path, steps_x, steps_y)
+        if edit.project is self.document.project:
+            name = tree_names(self.document.project)[path]
+            self.statusBar().showMessage(
+                f"{name} is on an Optical Axis: it only moves along it, up to its neighbours. Drag "
+                "it further away to detach it.",
+                NOTICE_TIME,
+            )
+            return
         self.document.apply(edit, merge_key=("arrow keys", path))
-
-    def _explain_attached(self, path: NodePath) -> None:
-        """Say why a node on an Optical Axis doesn't move."""
-        name = tree_names(self.document.project)[path]
-        self.statusBar().showMessage(
-            f"{name} is on an Optical Axis: change its Gap in the Properties panel, or move the "
-            "whole axis.",
-            NOTICE_TIME,
-        )
 
     def _add_node(self, edit: Edit) -> None:
         """Add a node from the Builder. It must be seen, so hidden overlays come back."""
@@ -519,6 +523,9 @@ class EditorWindow(QMainWindow):
         if change & (Change.OPENED | Change.SCENE | Change.SIMULATION | Change.DISPLAY):
             # also for the Simulation settings: a drag makes its Edit from the views' Project
             self.views.show_project(self.document.project)
+        if change & (Change.OPENED | Change.SCENE | Change.SELECTION):
+            # at once, as the old path may lead nowhere now, and a progress bar paints immediately
+            self.views.show_selection(self.document.selection)
         if change & (Change.OPENED | Change.DISPLAY):
             self._show_display()
         if change & (Change.OPENED | Change.HISTORY):
@@ -539,7 +546,6 @@ class EditorWindow(QMainWindow):
             self.scope.show_project(self.document.project, opened=bool(change & Change.OPENED))
         if change & (Change.OPENED | Change.SCENE | Change.SELECTION):
             self._show_nodes()
-            self.views.show_selection(self.document.selection)
         self.properties.follow_document(opened=bool(change & Change.OPENED))
 
     def _show_nodes(self) -> None:
@@ -553,6 +559,8 @@ class EditorWindow(QMainWindow):
         self.switch_action.setText(SWITCH_OFF if node is None or node.enabled else SWITCH_ON)
         if listed:
             self.reverse_action.setEnabled(can_be_reversed(node))
+            self.detach_action.setEnabled(path.is_attached)
+            self.remove_axis_action.setEnabled(isinstance(node, OpticalAxis))
             # at the end of its list, a move changes nothing
             for action, move in (
                 (self.move_up_action, move_node_up),

@@ -41,7 +41,7 @@ MINIMUM_ITEM_WIDTH = 90  # [px] a panel dragged narrower cuts off the longest na
 HEADING_SCALE = 1.15  # [-] size of a heading's letters
 INSTRUCTION = "Drag an item onto a view."
 # Lenses, mirrors and shapes each begin a new row
-ROW_STARTS = (BuilderItem.CONCAVE_MIRROR, BuilderItem.RECTANGLE)
+ROW_STARTS = (BuilderItem.CONCAVE_MIRROR, BuilderItem.RECTANGLE, BuilderItem.OPTICAL_AXIS)
 
 _MATERIALS = "Its Material can also be a mirror or an absorber, for example to block light."
 DESCRIPTIONS = {
@@ -77,6 +77,11 @@ DESCRIPTIONS = {
     BuilderItem.POLYGON: (
         "A shape with any corners. It starts as a triangle of glass, a prism, and its corners can "
         f"be changed in the Properties panel. {_MATERIALS}"
+    ),
+    BuilderItem.OPTICAL_AXIS: (
+        "A line that keeps Lenses and mirrors in a row. It runs from the left Edge through "
+        "the whole Scene, and you choose its height. What you drop near it, or drag there, is "
+        "attached. Then it can be moved along the line, and pulling it far away detaches it."
     ),
     BuilderItem.POINT_SOURCE: "Sends out circular waves in all directions.",
     BuilderItem.LINE_SOURCE: (

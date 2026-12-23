@@ -53,7 +53,6 @@ from wave_dojo.app import (
     colormap_of,
     enabled_probes,
     held_range,
-    middle_of_view,
     probe_lines,
     scale_unit,
     value_range_of,
@@ -639,14 +638,13 @@ class LinkedViews(QSplitter):
         return False
 
     def edit_to_add(self, item: BuilderItem) -> Edit:
-        """The Edit that adds a Builder item in the middle of the views, which all show the same
+        """The Edit that adds a Builder item without dragging it. The views all show the same
         centre."""
         view = self.visible_views[0]
         (x_min, x_max), (y_min, y_max) = view.view_box.viewRange()  # [µm]
         shown = tuple(value * MICROMETRE for value in (x_min, y_min, x_max, y_max))  # [m]
         drag = NewNodeDrag(self._project, item)
-        point = middle_of_view(self._project.scene, shown)  # [m]
-        return drag.edit(drag.placed_at(*point, view.plot_widget.pixel_size()))
+        return drag.edit(drag.placed_in(shown, view.plot_widget.pixel_size()))
 
     # --------------------------------------------
     # Zoom

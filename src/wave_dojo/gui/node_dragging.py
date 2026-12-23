@@ -55,7 +55,6 @@ class NodeDragging(QObject):
     dropped = Signal(object)  # the Edit that makes the node what its outline shows
     added = Signal(object)  # instead of ``dropped`` for a new node: the Edit that adds it
     ended = Signal()  # dropped or cancelled
-    refused = Signal(object)  # the NodePath of a node on an Optical Axis that was to be dragged
 
     def __init__(self, project: Project, overlays: SceneOverlays) -> None:
         super().__init__()
@@ -102,9 +101,6 @@ class NodeDragging(QObject):
         path: NodePath | None = self._overlays.selection
         if path is None or path.index is None:
             return  # deselected since the button was pressed
-        if path.is_attached:
-            self.refused.emit(path)
-            return
         self._drag = NodeDrag(self._project, path, grip, x, y)
         self._overlays.show_dragging(True)
         self.began.emit()

@@ -890,7 +890,7 @@ Goal: build a real optical instrument with the mouse, and see what each of its p
   - **Dimensional check:** position along a Probe: [m], shown in µm. Samples: length / (cell size / 2) = [m] / [m] = [–]. Field: [u] / A_max [u] = [–]. Intensity: [u²] / A_max² [u²] = [–]. Width: a difference of two interpolated positions, [m] + [–] · [m] = [m].
 
 ### WP3.11: The Optical Axis by mouse
-- [ ] **Status**: open
+- [x] **Status**: done (2026-12-23). The user's trial by hand is still to come
 - **Depends on:** WP3.8
 - **Deliverables:**
   1. **Builder item:** from the left Edge, horizontal. The cursor sets the height, the centre line attracts it. A double-click puts it on the centre line.
@@ -910,6 +910,60 @@ Goal: build a real optical instrument with the mouse, and see what each of its p
   - Every drag is one undo step, and Esc leaves everything as it was.
   - An axis at 30° behaves like a horizontal one.
 - **Decided with the user on 2026-12-23:** the arrow keys move an attached element along its axis, like a drag without Shift, by one tidy step. Until now they refuse.
+- **Notes:**
+  - **Built:** all six deliverables and the arrow keys. How it behaves is in SPEC §6. The operations are in `app/edits.py`, section "ON AN OPTICAL AXIS" (no Qt), the rules of a drag in the docstring of `app/node_dragging.py`.
+  - **Acceptance:**
+    - **The others stay within 10⁻¹² m, and with Shift those behind keep their Gaps:** `test_app_edits.py` and `test_app_node_dragging.py`, at 0°, 30°, −90° and 170°, with elements and axes that are switched off. Gaps are added up as decimal numbers, so moving there and back gives the same bits, and a Gap where two elements touch is exactly 0.
+    - **Attaching and detaching give the same grid:** 0 cells differ, for each one-sided element, forwards and backwards, at 0° and 30°. The axis of this test lies off the cell borders on purpose. With its origin on a round position, a straight side of the polygon lay exactly between two cells, and rounding decided to which one it belongs.
+    - **One undo step, and Esc leaves everything:** `test_gui_node_dragging.py`, and in the real window.
+    - **30° behaves like 0°:** the same tests run at both angles, offscreen and in the real window.
+  - **Tests:** the affected files only, 1811 passed, without the `performance` tests. The solver's own tests were not run, because nothing in `solver/` changed.
+  - **Existing tests changed on purpose**, because attached elements no longer refuse:
+    - `test_app_node_dragging.py`: `test_an_optical_axis_takes_its_elements_along` (only rotating is refused now), `test_an_axis_is_taken_by_its_line_or_its_elements_and_an_attached_element_by_itself` (was `…_is_locked`), `test_arrow_keys_move_by_the_tidy_step_from_wherever_the_node_is` (the Gap changes).
+    - `test_app_shape_handles.py`: `test_an_axis_and_the_scene_have_no_shape_handles` (was `test_only_a_node_with_a_pose_of_its_own_has_shape_handles`), `test_every_size_of_every_item_has_a_handle` (leaves out the axis).
+    - `test_gui_node_dragging.py`: `test_a_node_on_an_optical_axis_stays_and_the_status_bar_says_why` is replaced by the section "ON AN OPTICAL AXIS". Its second half is now `test_with_the_axis_selected_a_drag_of_an_element_moves_the_whole_axis`.
+    - `test_gui_properties.py`: the context menu has two more entries. `test_app_defaults.py` and `test_gui_builder.py`: the new item has x = 0.
+  - **Tried in the real window** with `tests/gui_scenarios.py --axis [--tilt 30] --pictures FOLDER`, with settings of its own and mouse events sent to the window (the real mouse isn't moved). All checks passed at 0° and 30°, and nothing was on stderr. Looked at the pictures from before each release: a new axis, attaching, moving with and without Shift, "(limit)", a thicker Lens, detaching.
+    - **It found an error that the offscreen tests missed:** the progress bar repaints the window in the middle of an Edit, when the views had the new Project but still the old selection. After an attachment that path may lead nowhere, which gave a `LookupError`. `EditorWindow._on_document_change` now gives the views both together (`test_the_views_know_the_new_path_before_anything_can_repaint_them`).
+  - **Not tested:** the speed while dragging, above all with the guide line across the whole view and many elements that move along (WP3.14). Other screen scalings.
+  - **Decided here:**
+    - **Once an element is off its axis (40 px), it is free for the rest of the drag** and can be attached again anywhere, also on the same axis. Otherwise it could never pass its neighbour. This is the only thing that a drag remembers about its way.
+    - With Shift, an attached element never detaches, so that a group doesn't fall apart.
+    - What is rounded is the Gap in front, as this is the number that the user sees.
+    - Alt leaves out attaching and rounding, but detaches nothing.
+    - **Where an element belongs in the order** is decided by the middles. If it doesn't fit, it touches the one in front, and all behind move back together.
+    - Only the part of the line from the axis origin on attracts. An axis that is switched off attracts too, and the outline is pale then. At the same distance, one that is on wins, then the upper one in the tree. At exactly 90° the element goes forwards.
+    - On an axis that points to the left, a new Lens is reversed, so that it still faces to the right.
+    - With Shift, a node slides along its way onto the axis, but not if that way is nearly parallel to the axis (less than 14°).
+    - **A detached element comes right after the axis in the tree**, and has its own on or off setting again. So one from a switched-off axis can appear switched on. After *Remove axis* nothing is selected.
+    - The arrow keys use only the pair that is closer to the axis. The other one does nothing, and the status bar says why.
+    - The thickness handle of an attached element is only at the rear, because the front vertex stays. A Polygon's front vertex stays too: dragging it moves the rest.
+    - A green guide line shows along the axis while a node is on it, as for the centre line.
+    - A Source or Probe on the line is rounded along the axis, from its origin.
+    - A move along the axis keeps an invalid Draft unless it is about the Gap. Attaching and detaching drop it, with the usual message.
+  - **To know:**
+    - A detached element that still lies on the line is attached again as soon as it is dragged along it. Alt prevents that.
+    - During a drag, only the focal marks of the dragged element follow. Those of the others that move jump at the release.
+    - The Gap is measured between the vertices on the axis. At "(limit)" the rims of two Lenses can overlap, if the surfaces are curved differently.
+  - **For WP3.12:**
+    - Two elements that touch have `gap == 0.0` exactly after a drag. A typed or loaded Gap can be tiny instead.
+    - `with_element(axis, index, element)` exchanges an attached element, for the copied radius. The Gaps stay.
+    - Dragging in the tree: use `move_node_up` and `move_node_down`. `_with_entry` and `_without_entry` don't move the others, which is another rule.
+    - The own marks of an attached element are to show only while it is selected. The Lens that is dragged is always the selected one.
+  - **For WP3.13:**
+    - Along the axis, snapping belongs into `NodeDrag._moved_along`, between the wanted Gap and its rounding, and into `_snapped_to_an_axis` for what is being attached (`place_on_axis` rounds with `step`). With Shift, `with_those_behind` is set there.
+    - `moved_along` stops at the neighbours whatever Gap it is given, so a snap that doesn't fit ends at "(limit)".
+    - Guide lines: `Placement.guide_axis` and `MovingOutline._guide_line`. What is drawn must also be in `areas`, or it leaves traces (`test_the_outline_on_an_axis_covers_all_that_moves`).
+  - **For WP3.14:** measure a drag with Shift on the telescope's axis: all elements behind are drawn again, and a tilted guide line repaints 16 boxes along it. Run `gui_scenarios.py --axis` once too. The README's table of controls says nothing about axes yet.
+  - **For the trial by hand:**
+    - Drop an Optical Axis, then three Lenses near it. Is it clear before the release that a Lens will be attached, and where?
+    - Move the middle one, with and without Shift, up to its neighbours. Do the Gaps in the status bar help?
+    - Pull one off and put it back behind another. Are 40 px right for letting go, and 6 px for catching?
+    - Turn the axis to 30° and do the same. Then use the arrow keys there.
+    - Pull at the thickness and the radii of an attached Lens. Is it right that those behind move back?
+    - Drag a Point Source and a Probe onto the line.
+    - Try *Detach from axis*, and *Remove axis, keep elements*, also with a switched-off axis. Is it right that its elements are on afterwards?
+  - **Dimensional check:** Gaps, thicknesses and distances along and across the axis are all [m]. Reach: [px] · [m/px] = [m]. The way with Shift: across [m] / across [–] · along [–] = [m]. Cosine and sine of the axis angle [rad] are [–].
 
 ### WP3.12: The Optical Axis for optical design
 - [ ] **Status**: open

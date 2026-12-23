@@ -657,31 +657,235 @@ def test_hidden_overlays_can_only_be_panned(window):
     assert pose_of(window) == START and view.centre() != centre
 
 
-def test_a_node_on_an_optical_axis_stays_and_the_status_bar_says_why(window):
+def test_with_the_axis_selected_a_drag_of_an_element_moves_the_whole_axis(window):
     view = window.views.field_view
     add_axis(window)
-    attached = replace(AXIS_PATH, attached_index=0)
-    window.document.select(attached)
+    window.document.select(AXIS_PATH)
     settle()
-    before, centre = window.document.project, view.centre()
     start = pixel(view, 76, 9)
-    drag(view, start, start + QPointF(50, 0))
-    assert "on an Optical Axis" in window.statusBar().currentMessage()
-    window.statusBar().clearMessage()
-    QTest.keyClick(view.plot_widget, Key.Key_Right)
-    assert "Gap" in window.statusBar().currentMessage()
-    assert window.document.project is before and view.centre() == centre
-    window.statusBar().clearMessage()
-    assert is_idle(window)
-
-    window.document.select(AXIS_PATH)  # the axis goes with everything on it
-    settle()
     drag(view, start, start + QPointF(50, 0))
     assert pose_of(window, AXIS_PATH).x > 72e-6
     start = handle_in(window, view, AXIS_PATH)
     centre = position(view, pose_of(window, AXIS_PATH).x, pose_of(window, AXIS_PATH).y)
     drag(view, start, centre + QPointF(-60, 0))
     assert math.degrees(pose_of(window, AXIS_PATH).angle) == pytest.approx(90)
+
+
+# ============================================
+# ON AN OPTICAL AXIS
+# ============================================
+
+FIRST, SECOND = (replace(AXIS_PATH, attached_index=index) for index in (0, 1))
+
+
+def add_rail(window, tilt=0.0, enabled=True):
+    """An axis from (40, 5) µm with two rectangles, 2 µm thick and 6 µm high, at 11 and 21 µm. The
+    circle of the Scene goes out of the way. Returns the axis's Pose."""
+    glass = CustomIndexMaterial(refractive_index=1.5)
+    block = BasicShape(geometry=Rectangle(width=2e-6, height=6e-6), material=glass)
+    entries = (
+        AxisEntry(gap=10e-6, element=replace(block, name="A")),
+        AxisEntry(gap=8e-6, element=replace(block, name="B")),
+    )
+    pose = Pose(40e-6, 5e-6, math.radians(tilt))
+    axis = OpticalAxis(name="Rail", pose=pose, entries=entries, enabled=enabled)
+    project = place_node(window.document.project, CIRCLE_PATH, Pose(12e-6, 26e-6)).project
+    window.document.apply(add_node(project, axis))
+    settle()
+    return pose
+
+
+def along(view, pose, distance, across=0.0):
+    """A point at a distance along an axis and across it [µm], in a view [px]."""
+    return position(view, *pose.to_scene(distance * 1e-6, across * 1e-6))
+
+
+def placed_on(window, path=AXIS_PATH):
+    """How far along the axis its elements are [µm], by name."""
+    axis = node_at(window.document.project, path)
+    return {
+        element.name: axis.pose.to_local(element.pose.x, element.pose.y)[0] * 1e6
+        for element in axis.placed_elements()
+    }
+
+
+TILTS = pytest.mark.parametrize("tilt", [0.0, 30.0])  # [°] of the axis
+
+
+@TILTS
+@pytest.mark.parametrize("enabled", [True, False])
+def test_dragging_along_the_axis_with_and_without_shift(window, tilt, enabled):
+    view = window.views.field_view
+    pose = add_rail(window, tilt, enabled)
+    window.document.select(FIRST)
+    settle()
+    before = window.document.project
+    start, end = along(view, pose, 11, 2), along(view, pose, 14, 2.5)
+    for modifiers, second in ((Qt.KeyboardModifier.NoModifier, 21), (SHIFT, 24)):
+        press(view, start, modifiers)
+        move(view, start + (end - start) / 2, modifiers)
+        move(view, end, modifiers)
+        settle()
+        text = window.statusBar().currentMessage()
+        assert text == f"On Rail: Gap in front = 13 µm, behind = {second - 16} µm"
+        assert window.document.project.scene == before.scene
+        release(view, end, modifiers)
+        settle()
+        assert placed_on(window) == pytest.approx({"A": 14, "B": second}, abs=0.051)
+        assert window.document.undo_label == "Move A" and window.document.selection == FIRST
+        assert is_idle(window)
+        window.undo()
+        assert window.document.project.scene == before.scene
+    # there it stops, and says so
+    press(view, start)
+    move(view, along(view, pose, 40, 2))
+    settle()
+    assert window.statusBar().currentMessage().endswith("behind = 0 µm (limit)")
+    release(view, along(view, pose, 40, 2))
+    assert placed_on(window) == pytest.approx({"A": 19, "B": 21}, abs=1e-6)
+
+
+@TILTS
+def test_pulling_an_element_off_and_putting_it_back(window, tilt):
+    view = window.views.field_view
+    pose = add_rail(window, tilt)
+    window.document.select(FIRST)
+    settle()
+    away = 75 * view.scale()  # [µm] 75 px, which isn't near the centre line
+    drag(view, along(view, pose, 11, 2), along(view, pose, 11, 3), along(view, pose, 11, 2 + away))
+    detached = replace(AXIS_PATH, index=3)
+    assert window.document.selection == detached and window.document.undo_label == "Detach A"
+    assert node_at(window.document.project, detached).pose.angle == pose.angle
+    assert placed_on(window) == pytest.approx({"B": 21}, abs=1e-6)
+    # near the line the outline jumps onto it, and Esc leaves everything as it was
+    before = window.document.project
+    start, near = along(view, pose, 11, 2 + away), along(view, pose, 26, 2 + 4 * view.scale())
+    press(view, start)
+    move(view, near)
+    settle()
+    assert window.statusBar().currentMessage().startswith("On Rail: Gap in front = ")
+    QTest.keyClick(view.plot_widget, Key.Key_Escape)
+    release(view, near)
+    assert window.document.project is before and is_idle(window)
+    drag(view, start, near)
+    assert window.document.selection == SECOND
+    assert window.document.undo_label == "Attach A to Rail"
+    assert placed_on(window) == pytest.approx({"B": 21, "A": 26}, abs=0.051)
+    for _ in range(3):  # one Edit each, after that of the axis itself
+        window.undo()
+    assert window.document.undo_label is None
+
+
+def test_the_views_know_the_new_path_before_anything_can_repaint_them(window, monkeypatch):
+    """A progress bar paints the window at once, in the middle of an Edit. After attaching, the old
+    path may lead nowhere."""
+    add_rail(window)
+    window.document.select(FIRST)
+    window.detach_action.trigger()
+    settle()
+    show_state, seen = window.precompute_bar.show_state, []
+
+    def note_and_show(controller):
+        seen.append((window.views.overlays.selection, window.document.selection))
+        window.views.field_view.plot_widget.viewport().repaint()
+        show_state(controller)
+
+    monkeypatch.setattr(window.precompute_bar, "show_state", note_and_show)
+    window.undo()
+    assert seen and all(shown == selected for shown, selected in seen)
+
+
+def test_the_outline_on_an_axis_covers_all_that_moves(window):
+    """What is drawn during the drag lies in the area that is painted again: the outlines of those
+    behind and the axis as a guide line too."""
+    view = window.views.field_view
+    pose = add_rail(window, 30.0)
+    window.document.select(FIRST)
+    settle()
+    press(view, along(view, pose, 11, 2), SHIFT)
+    move(view, along(view, pose, 12, 2), SHIFT)
+    move(view, along(view, pose, 15, 2), SHIFT)
+    window.views.overlays.set_visible(False)
+    settle()
+    with_outline = pixels(view)
+    viewport, shown = view.plot_widget._viewport()
+    covered = np.zeros(with_outline.shape[:2], dtype=bool)
+    for area in view.plot_widget._moving_areas:
+        area = area.translated(shown.topLeft())
+        covered[area.top() : area.bottom() + 1, area.left() : area.right() + 1] = True
+    dragging = window.views.dragging
+    outline, dragging.outline = dragging.outline, type(dragging.outline)()
+    changed = np.any(pixels(view) != with_outline, axis=2)
+    dragging.outline = outline
+    assert not np.any(changed & ~covered)
+    assert np.count_nonzero(covered) < 0.5 * covered.size  # not simply everything
+    green = np.abs(with_outline.astype(int) - np.array(GUIDE_COLOUR.getRgb()[:3])).max(axis=2) < 60
+    assert np.count_nonzero(green) > 300
+    for distance in (15, 25):  # the rim of A and of B at their new places
+        rim = along(view, pose, distance, 3)
+        row, column = int(rim.y()), int(rim.x())
+        assert changed[row - 2 : row + 3, column - 2 : column + 3].any()
+    window.views.overlays.set_visible(True)
+    release(view, along(view, pose, 15, 2), SHIFT)
+
+
+def test_arrow_keys_along_the_axis_are_one_edit(window):
+    view = window.views.field_view
+    add_rail(window)
+    window.document.select(FIRST)
+    settle()
+    before = window.document.project
+    view.plot_widget.setFocus()
+    QTest.keyClick(view.plot_widget, Key.Key_Up)
+    assert window.document.project is before
+    assert "only moves along it" in window.statusBar().currentMessage()
+    for _ in range(3):
+        QTest.keyClick(view.plot_widget, Key.Key_Right)
+    assert placed_on(window) == pytest.approx({"A": 11.3, "B": 21}, abs=1e-6)
+    window.undo()
+    assert window.document.project.scene == before.scene
+
+
+def test_a_size_of_an_attached_element(window):
+    view = window.views.field_view
+    add_rail(window)
+    window.document.select(FIRST)
+    settle()
+    found = shape_handles_in(window, view)
+    assert set(found) == {"width", "height"}
+    drag(view, found["width"], found["width"] + QPointF(30, 0))
+    grown = 30 * view.scale()  # [µm]
+    assert value_at(window, ("geometry", "width")) * 1e6 == pytest.approx(2 + grown, abs=0.051)
+    expected = {"A": 11 + grown / 2, "B": 21 + grown}
+    assert placed_on(window) == pytest.approx(expected, abs=0.051)
+    window.undo()
+    assert placed_on(window) == pytest.approx({"A": 11, "B": 21}, abs=1e-6)
+
+
+def test_detach_and_remove_axis_in_the_menus(window):
+    detach, remove = window.detach_action, window.remove_axis_action
+    add_rail(window)
+    before = window.document.project.scene.placed_optical_elements()
+    for path, can_detach, can_remove in (
+        (LENS_PATH, False, False),
+        (SOURCE_PATH, False, False),
+        (FIRST, True, False),
+        (AXIS_PATH, False, True),
+        (None, False, False),
+    ):
+        window.document.select(path)
+        assert (detach.isEnabled(), remove.isEnabled()) == (can_detach, can_remove), path
+    window.document.select(FIRST)
+    detach.trigger()
+    settle()
+    assert window.document.undo_label == "Detach A"
+    assert window.document.selection == replace(AXIS_PATH, index=3)
+    window.undo()
+    window.document.select(AXIS_PATH)
+    remove.trigger()
+    settle()
+    assert window.document.project.scene.optical_elements == before
+    assert window.document.selection is None
 
 
 # ============================================

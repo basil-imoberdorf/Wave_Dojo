@@ -16,7 +16,19 @@ the axis in place where they can:
 - deleting one adds its Gap and thickness to the Gap of the next, so the ones behind don't move,
 - moving one up or down swaps two elements and keeps the Gaps where they are along the axis, so
   the ones behind don't move either,
-- a duplicate comes right after its original with the same Gap, and pushes the ones behind back.
+- a duplicate comes right after its original with the same Gap, and pushes the ones behind back,
+- moving one along the axis (``moved_along``) makes one Gap larger and the next one smaller. It
+  stops where it touches a neighbour. The ones behind can also move along, with their Gaps,
+- attaching one (``place_on_axis``) puts it between those in front of it and behind it. Only if the
+  Gap there is too short, the ones behind move back, all by the same distance and just enough,
+- detaching one, or all by removing the axis, leaves everything where it is.
+
+An ``AxisPlace`` is an Optical Axis as it would become with an element on it. A drag makes one at
+every mouse move, to show it, which is quick, as no Scene has to be made and checked. The last one
+becomes an Edit with ``put_on_axis``.
+
+Gaps are added up as decimal numbers, so that they stay as round as they were, and a move and its
+reverse give the same bits. An element that touches its neighbour has a Gap of exactly 0.
 
 **Switched off and Reverse.** ``switch_node`` changes only the node's own ``enabled``, also on a
 Switched off axis. ``reversed_element`` turns an element front to back: whatever belongs to one of
@@ -27,6 +39,7 @@ operation that adds, deletes or changes a Source may change the cell size too, a
 Edit, and keeps the cells per wavelength.
 """
 
+import math
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
@@ -361,7 +374,7 @@ def reverse_node(project: Project, path: NodePath) -> Edit:
 def _node_with_a_pose(project: Project, path: NodePath) -> ListedNode:
     """The node at a path. Raises ValueError if it has no Pose of its own, as on an Optical Axis."""
     if path.is_attached or path.group not in LISTED_GROUPS:
-        raise ValueError(f"{path}: only a node with a Pose of its own can be moved")
+        raise ValueError(f"{path}: this node has no Pose of its own")
     return node_at(project, path)
 
 
@@ -372,7 +385,14 @@ def place_node(project: Project, path: NodePath, pose: Pose) -> Edit:
 
 
 def shift_node(project: Project, path: NodePath, steps_x: int, steps_y: int) -> Edit:
-    """Move a node by a number of tidy steps along x and y, from wherever it is (arrow keys)."""
+    """Move a node by a number of tidy steps along x and y, from wherever it is (arrow keys).
+
+    An element on an Optical Axis moves along the axis instead, by as many steps forwards or
+    backwards, until it touches a neighbour. The others stay. Only the direction nearer to that of
+    the axis moves it: left and right on a horizontal one, both at 45°. If nothing moves, the Edit
+    has the same Project."""
+    if path.is_attached:
+        return _shift_along_axis(project, path, steps_x, steps_y)
     pose = _node_with_a_pose(project, path).pose
     step = Decimal(repr(tidy_step(project.scene.design_wavelength)))  # [m]
     # in decimal numbers, so that three steps from 0 are 3e-07 and not 3.0000000000000004e-07
@@ -381,6 +401,26 @@ def shift_node(project: Project, path: NodePath, steps_x: int, steps_y: int) -> 
         for value, count in ((pose.x, steps_x), (pose.y, steps_y))
     )  # [m]
     return place_node(project, path, replace(pose, x=x, y=y))
+
+
+def _shift_along_axis(project: Project, path: NodePath, steps_x: int, steps_y: int) -> Edit:
+    axis, index = _axis_at(project, path), path.attached_index
+    label = f"Move {display_name(axis.entries[index].element)}"
+    steps = 0  # [-] along the axis
+    for count, component in (
+        (steps_x, math.cos(axis.pose.angle)),
+        (steps_y, math.sin(axis.pose.angle)),
+    ):
+        if abs(component) >= math.sqrt(0.5) - 1e-9:
+            steps += count if component > 0 else -count
+    step = tidy_step(project.scene.design_wavelength)  # [m]
+    gap = _exact_sum(axis.entries[index].gap, *[math.copysign(step, steps)] * abs(steps))  # [m]
+    moved = moved_along(axis, index, gap)
+    if moved == axis:
+        return Edit(project=project, selection=path, label=label)
+    axis_path = replace(path, attached_index=None)
+    place = AxisPlace(axis_path=axis_path, axis=moved, index=index)
+    return put_on_axis(project, path, place, label)
 
 
 def add_node(project: Project, node: ListedNode) -> Edit:
@@ -403,16 +443,10 @@ def delete_node(project: Project, path: NodePath) -> Edit:
     """Delete a node, an Optical Axis with everything attached to it. Nothing is selected
     afterwards, so pressing Delete twice doesn't delete a second node by accident."""
     if path.is_attached:
-        entries = list(_axis_at(project, path).entries)
-        deleted = entries.pop(path.attached_index)
-        if path.attached_index < len(entries):  # keep the ones behind in place
-            front, rear = deleted.element.axial_extent()  # [m]
-            following = entries[path.attached_index]
-            entries[path.attached_index] = replace(
-                following, gap=deleted.gap + (rear - front) + following.gap
-            )
-        changed = _with_axis_entries(project, path, entries)
-        name = display_name(deleted.element)
+        axis = _axis_at(project, path)
+        name = display_name(axis.entries[path.attached_index].element)
+        remaining = _without_entry(axis, path.attached_index).entries
+        changed = _with_axis_entries(project, path, remaining)
     else:
         nodes = list(_listed_nodes(project, path))
         name = display_name(nodes.pop(path.index))
@@ -497,3 +531,226 @@ def move_node_down(project: Project, path: NodePath) -> Edit:
     """Move a node one place down in its group, where an Optical Element wins more overlaps.
     The last one stays, and the Project is unchanged."""
     return _move_node(project, path, +1, "down")
+
+
+# ============================================
+# ON AN OPTICAL AXIS
+# Distances along an axis are measured from its origin, in its direction.
+# ============================================
+
+
+@dataclass(frozen=True, kw_only=True)
+class AxisPlace:
+    """An element on an Optical Axis, as an Edit would leave it: attached, moved or changed."""
+
+    axis_path: NodePath  # of the axis, in the Project before the Edit
+    axis: OpticalAxis  # with the element on it
+    index: int  # [-] of the element along the axis
+
+    @property
+    def element(self) -> AttachableElement:
+        """The element with the Pose that it has there."""
+        return self.axis.placed_elements()[self.index]
+
+
+def _exact_sum(*lengths: float) -> float:
+    """A sum of lengths [m], rounded once: 5.1e-06 and not 5.1000000000000005e-06."""
+    return float(sum(Decimal(repr(float(length))) for length in lengths))
+
+
+def _thickness(element: AttachableElement) -> float:
+    """How much of an Optical Axis an element takes up [m]."""
+    front, rear = element.axial_extent()  # [m]
+    return rear - front
+
+
+def _without_entry(axis: OpticalAxis, index: int) -> OpticalAxis:
+    """The axis without one of its elements. The ones behind stay where they are."""
+    entries = list(axis.entries)
+    removed = entries.pop(index)
+    if index < len(entries):
+        gap = _exact_sum(removed.gap, _thickness(removed.element), entries[index].gap)  # [m]
+        entries[index] = replace(entries[index], gap=gap)
+    return replace(axis, entries=tuple(entries))
+
+
+def _with_entry(
+    axis: OpticalAxis, index: int, element: AttachableElement, gap: float
+) -> OpticalAxis:
+    """The axis with another element on it, at a Gap [m] behind the one before it. If that is too
+    close to the next one, it goes as far forward as it can. If there is too little room even so,
+    the ones behind move back just enough."""
+    entries = list(axis.entries)
+    gap = gap if gap > 0.0 else 0.0
+    if index < len(entries):
+        following = entries[index]
+        room = max(_exact_sum(following.gap, -_thickness(element)), 0.0)  # [m]
+        gap = min(gap, room)
+        entries[index] = replace(following, gap=_exact_sum(room, -gap))
+    entries.insert(index, AxisEntry(gap=gap, element=element))
+    return replace(axis, entries=tuple(entries))
+
+
+def with_element(axis: OpticalAxis, index: int, element: AttachableElement) -> OpticalAxis:
+    """The axis with another element in the place of one. All Gaps stay, so the front vertex stays
+    where it is, and the ones behind move by the difference of the thicknesses."""
+    entries = list(axis.entries)
+    entries[index] = replace(entries[index], element=replace(element, pose=None))
+    return replace(axis, entries=tuple(entries))
+
+
+def moved_along(
+    axis: OpticalAxis, index: int, gap: float, with_those_behind: bool = False
+) -> OpticalAxis:
+    """The axis with one of its elements moved so that the Gap in front of it is this one [m], or
+    the nearest one possible: it stops where it touches a neighbour.
+
+    The others stay, or the ones behind move along and keep their Gaps."""
+    entries = list(axis.entries)
+    present = entries[index].gap  # [m]
+    gap = gap if gap > 0.0 else 0.0
+    if index + 1 < len(entries) and not with_those_behind:
+        following = entries[index + 1]
+        room = _exact_sum(present, following.gap)  # [m] both Gaps together
+        gap = min(gap, room)
+        if gap != present:
+            entries[index + 1] = replace(following, gap=_exact_sum(room, -gap))
+    entries[index] = replace(entries[index], gap=gap)
+    return replace(axis, entries=tuple(entries))
+
+
+def place_on_axis(
+    axis_path: NodePath,
+    axis: OpticalAxis,
+    element: AttachableElement,
+    along: float,
+    step: float | None = None,
+) -> AxisPlace:
+    """Attach an element to an Optical Axis.
+
+    It takes the direction of the axis, forwards or backwards, whichever is nearer to its own.
+    Backwards, it is Reversed. It goes behind all those whose middle is in front of its own, and
+    between them and the next one as near to where it should be as it can (``_with_entry``).
+
+    Args:
+        axis_path: where the axis is in the Project.
+        axis: without the element.
+        element: with a Pose, whose angle counts.
+        along: how far [m] along the axis its local origin should be.
+        step: round the Gap in front of it to a multiple of this [m]. None: don't.
+    """
+    if math.cos(element.pose.angle - axis.pose.angle) < -1e-9:  # at 90° forwards
+        element = reversed_element(element)
+    element = replace(element, pose=None)
+    front, rear = (along + end for end in element.axial_extent())  # [m]
+    index, rear_before, distance = 0, 0.0, 0.0  # [-], [m], [m]
+    for number, entry in enumerate(axis.entries, start=1):
+        other_front = distance + entry.gap  # [m]
+        distance = other_front + _thickness(entry.element)
+        if (other_front + distance) / 2 <= (front + rear) / 2:
+            index, rear_before = number, distance
+    gap = front - rear_before  # [m]
+    if step is not None:
+        gap = round_to_step(gap, step)
+    return AxisPlace(axis_path=axis_path, axis=_with_entry(axis, index, element, gap), index=index)
+
+
+def axes_without(
+    project: Project, path: NodePath | None = None
+) -> tuple[tuple[NodePath, OpticalAxis], ...]:
+    """Every Optical Axis with its path, as it is without the node at a path, if any."""
+    axes = []
+    for index, node in enumerate(project.scene.optical_elements):
+        if isinstance(node, OpticalAxis):
+            if path is not None and path.is_attached and path.index == index:
+                node = _without_entry(node, path.attached_index)
+            axes.append((NodePath(NodeGroup.OPTICAL_ELEMENTS, index), node))
+    return tuple(axes)
+
+
+def free_node(project: Project, path: NodePath) -> ListedNode:
+    """The node at a path as it is off its Optical Axis, if it is on one: with a Pose of its own, in
+    the same place. It has its own setting of ``enabled``, also if the axis is Switched off."""
+    if not path.is_attached:
+        return _node_with_a_pose(project, path)
+    placed = _axis_at(project, path).placed_elements()[path.attached_index]
+    return replace(placed, enabled=node_at(project, path).enabled)
+
+
+def put_on_axis(project: Project, path: NodePath | None, place: AxisPlace, label: str) -> Edit:
+    """Make an AxisPlace part of the Project.
+
+    Args:
+        project: the Project to edit.
+        path: where the element is now: on this axis, on another one, or on none. None: it is new.
+        place: made from an axis without the element (``axes_without``), or with it, if it stays.
+        label: for the Undo menu.
+    """
+    nodes = list(project.scene.optical_elements)
+    axis_index = place.axis_path.index
+    nodes[axis_index] = place.axis
+    if path is not None and path.index != axis_index:
+        if path.is_attached:  # it comes from another axis
+            nodes[path.index] = _without_entry(nodes[path.index], path.attached_index)
+        else:
+            del nodes[path.index]
+            axis_index -= path.index < axis_index
+    return Edit(
+        project=_with_listed_nodes(project, NodeGroup.OPTICAL_ELEMENTS, nodes),
+        selection=NodePath(NodeGroup.OPTICAL_ELEMENTS, axis_index, place.index),
+        label=label,
+    )
+
+
+def attach_node(project: Project, path: NodePath, axis_path: NodePath) -> Edit:
+    """Attach an Optical Element to an Optical Axis, at the point of the axis nearest to it. See
+    ``place_on_axis``. It leaves its place in the tree, so it may win or lose other overlaps."""
+    element, axis = free_node(project, path), node_at(project, axis_path)
+    if not isinstance(element, ATTACHABLE_ELEMENT_TYPES) or not isinstance(axis, OpticalAxis):
+        raise ValueError(f"{path} can't be attached to {axis_path}")
+    along, _ = axis.pose.to_local(element.pose.x, element.pose.y)  # [m]
+    place = place_on_axis(axis_path, dict(axes_without(project, path))[axis_path], element, along)
+    label = f"Attach {display_name(element)} to {display_name(axis)}"
+    return put_on_axis(project, path, place, label)
+
+
+def detach_node(project: Project, path: NodePath, pose: Pose | None = None) -> Edit:
+    """Take an element off its Optical Axis. The others stay.
+
+    It comes right after the axis in the tree, and has its own setting of ``enabled`` again. So on a
+    Switched off axis, it may be on afterwards.
+
+    Args:
+        project: the Project to edit.
+        path: the element.
+        pose: where it goes. None: it stays where it is.
+    """
+    if not path.is_attached:
+        raise ValueError(f"{path} isn't on an Optical Axis")
+    element = free_node(project, path)
+    nodes = list(project.scene.optical_elements)
+    nodes[path.index] = _without_entry(nodes[path.index], path.attached_index)
+    nodes.insert(path.index + 1, element if pose is None else replace(element, pose=pose))
+    return Edit(
+        project=_with_listed_nodes(project, path.group, nodes),
+        selection=NodePath(path.group, path.index + 1),
+        label=f"Detach {display_name(element)}",
+    )
+
+
+def remove_axis(project: Project, path: NodePath) -> Edit:
+    """Remove an Optical Axis and keep its elements, where they are and in the same order in the
+    tree. As in ``detach_node``, each has its own setting of ``enabled`` again."""
+    axis = node_at(project, path)
+    if not isinstance(axis, OpticalAxis):
+        raise ValueError(f"{path} is no Optical Axis")
+    nodes = list(project.scene.optical_elements)
+    nodes[path.index : path.index + 1] = [
+        free_node(project, replace(path, attached_index=index))
+        for index in range(len(axis.entries))
+    ]
+    return Edit(
+        project=_with_listed_nodes(project, path.group, nodes),
+        selection=None,
+        label=f"Remove {display_name(axis)}, keep elements",
+    )

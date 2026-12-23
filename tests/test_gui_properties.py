@@ -620,6 +620,8 @@ def test_the_context_menu_selects_the_node_and_has_the_actions(hands):
         "Move down",
         "Switch off",
         "Reverse",
+        "Detach from axis",
+        "Remove axis, keep elements",
     ]
     menu.close()
     settle()

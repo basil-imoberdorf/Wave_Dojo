@@ -164,7 +164,7 @@ def _source_lines(source: Source, pixel_size: float) -> tuple[Line, ...]:
     return tuple(lines)
 
 
-def _axis_lines(axis: OpticalAxis, pixel_size: float, scene: Scene) -> tuple[Line, ...]:
+def axis_line(axis: OpticalAxis, pixel_size: float, scene: Scene) -> Line:
     """From the axis origin, where the first Gap begins, to the border of the Scene, or to the
     last attached element if that is further."""
     direction = (math.cos(axis.pose.angle), math.sin(axis.pose.angle))  # [-]
@@ -181,7 +181,7 @@ def _axis_lines(axis: OpticalAxis, pixel_size: float, scene: Scene) -> tuple[Lin
         entry.gap + entry.element.axial_extent()[1] - entry.element.axial_extent()[0]
         for entry in axis.entries
     )
-    return (_line(axis.pose, [0.0, max(end, min(exits), rear)], [0.0, 0.0]),)
+    return _line(axis.pose, [0.0, max(end, min(exits), rear)], [0.0, 0.0])
 
 
 def node_outlines(
@@ -205,7 +205,7 @@ def node_outlines(
             _element_outline(element, NodePath(path.group, path.index, index), pixel_size)
             for index, element in enumerate(node.placed_elements())
         )
-        lines, style = _axis_lines(node, pixel_size, scene), OverlayStyle.OPTICAL_AXIS
+        lines, style = (axis_line(node, pixel_size, scene),), OverlayStyle.OPTICAL_AXIS
     elif isinstance(node, Source):
         lines, style = _source_lines(node, pixel_size), OverlayStyle.SOURCE
     elif isinstance(node, Probe):

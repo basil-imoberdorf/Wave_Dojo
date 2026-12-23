@@ -167,7 +167,8 @@ def test_every_item_can_be_dropped_into_every_scene(open_window, path):
         add_item(window, item, view, x, y)
         project, selection = window.document.project, window.document.selection
         node = node_at(project, selection)
-        assert (node.pose.x, node.pose.y) == pytest.approx((x, y), abs=0.51 * step + 1e-12)
+        expected = (0.0 if item is BuilderItem.OPTICAL_AXIS else x, y)  # [m]
+        assert (node.pose.x, node.pose.y) == pytest.approx(expected, abs=0.51 * step + 1e-12)
         assert (node.pose.x / step, node.pose.y / step) == pytest.approx(
             (round(node.pose.x / step), round(node.pose.y / step)), abs=1e-6
         )
@@ -257,6 +258,32 @@ def test_a_double_click_adds_in_the_middle_of_the_view(empty):
         assert (node.pose.x, node.pose.y) == pytest.approx(expected, abs=0.051e-6)
         assert shown_area(empty) == area and is_idle(empty)
     assert len(empty.document.project.scene.optical_elements) == 2
+
+
+def test_an_axis_and_what_is_dropped_near_it(empty):
+    """The axis sets only its height. Elements are attached, forwards, with one Edit each."""
+    view, middle = empty.views.field_view, empty.document.project.scene.height / 2  # [m]
+    add_item(empty, BuilderItem.OPTICAL_AXIS, view, 40e-6, 10e-6)
+    axis = node_at(empty.document.project, empty.document.selection)
+    assert axis.name == "Optical Axis 1" and axis.pose == Pose(0.0, 10e-6)
+    empty.undo()
+    QTest.mouseDClick(empty.builder.buttons[BuilderItem.OPTICAL_AXIS], LEFT)
+    settle()
+    path = empty.document.selection
+    assert node_at(empty.document.project, path).pose == Pose(0.0, middle)
+    beside = middle + 4 * view.scale() * 1e-6  # [m] 4 px
+    for x, index in ((30e-6, 0), (70e-6, 1), (50e-6, 1)):
+        add_item(empty, LENS, view, x, beside)
+        assert empty.document.selection == replace(path, attached_index=index)
+        assert empty.document.undo_label.startswith("Add Lens") and is_idle(empty)
+    placed = empty.document.project.scene.placed_optical_elements()
+    assert [lens.pose.x for lens in placed] == pytest.approx([30e-6, 50e-6, 70e-6], abs=0.051e-6)
+    assert {lens.pose.y for lens in placed} == {middle}
+    add_item(empty, LENS, view, 20e-6, beside, modifiers=ALT)
+    assert empty.document.selection.attached_index is None
+    # a Source snaps onto the line, and doesn't belong to it
+    add_item(empty, LINE, view, 10e-6, beside)
+    assert empty.document.project.scene.sources[0].pose.y == middle
 
 
 def test_a_click_adds_nothing_and_says_what_to_do(empty):

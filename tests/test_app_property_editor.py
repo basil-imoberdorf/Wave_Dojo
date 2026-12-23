@@ -24,12 +24,14 @@ from wave_dojo.app import (
     builder_node,
     default_absorber,
     delete_node,
+    detach_node,
     move_node_down,
     new_project,
     node_at,
     place_node,
     replace_node,
     reverse_node,
+    shift_node,
     switch_node,
     with_design_wavelength,
     with_linked_views,
@@ -1066,6 +1068,20 @@ def test_switching_the_node_off_keeps_a_draft_and_reversing_it_drops_it(attached
     desk.type((*prefix, "radius_1"), "3")
     desk.document.apply(reverse_node(desk.document.project, path))
     assert not desk.editor.has_draft and desk.dropped == [["Front radius R₁"]]
+
+
+def test_moving_an_attached_element_along_its_axis_keeps_a_draft_unless_it_is_of_the_gap():
+    path = NodePath(NodeGroup.OPTICAL_ELEMENTS, 0, 0)
+    desk = Desk(project_with(axis()), path)
+    desk.type(("element", "radius_1"), "5")
+    desk.document.apply(shift_node(desk.document.project, path, 1, 0))
+    assert desk.editor.has_draft and desk.dropped == []
+    desk.type(("gap",), "-3")
+    desk.document.apply(shift_node(desk.document.project, path, 1, 0))
+    assert not desk.editor.has_draft and len(desk.dropped) == 1
+    desk.type(("element", "radius_1"), "5")
+    desk.document.apply(detach_node(desk.document.project, path))
+    assert not desk.editor.has_draft and len(desk.dropped) == 2
 
 
 def test_another_change_of_the_document_leaves_the_draft_alone():

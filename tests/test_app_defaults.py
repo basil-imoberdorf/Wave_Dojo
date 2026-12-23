@@ -87,7 +87,8 @@ def test_every_item_is_valid_in_every_scene_height(item, wavelength):
     for height in (1, 2, 5, 10, *range(34, 134), 400):
         scene = scene_of_height(height, wavelength)
         node = builder_node(item, scene, scene.width / 2, scene.height / 2)
-        assert node.pose == Pose(scene.width / 2, scene.height / 2)
+        x = 0.0 if item is BuilderItem.OPTICAL_AXIS else scene.width / 2  # it begins at the Edge
+        assert node.pose == Pose(x, scene.height / 2)
         project = new_project(1800)
         project = type(project)(scene=scene, simulation=project.simulation)
         project = add_node(project, node).project

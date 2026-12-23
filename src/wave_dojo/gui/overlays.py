@@ -48,6 +48,7 @@ from wave_dojo.app import (
     OverlayStyle,
     Placement,
     ShapeHandle,
+    axis_line,
     edge_outlines,
     focal_marks,
     handles,
@@ -106,8 +107,9 @@ VIRTUAL_DASH = 2.7  # [px] a dashed arm is a dash, a space and a dash of this le
 FOCUS_DOT_RADIUS = 2.7  # [px]
 SELECTED_MARK_GROWTH = 1.3  # [-] marks of the selected node are larger by this factor
 MARK_MARGIN = 21.0  # [px] a mark reaches no further from its point
-GUIDE_COLOUR = QColor(110, 255, 140)  # the centre line, unlike everything else that is drawn
+GUIDE_COLOUR = QColor(110, 255, 140)  # the centre line or an axis that a dragged node is on
 GUIDE_WIDTH = 2.0  # [px]
+GUIDE_AREAS = 16  # [-] boxes that cover a guide line, as a single one would be the whole view
 
 
 class SceneOverlays:
@@ -275,12 +277,13 @@ class OverlayImage:
 
 class MovingOutline:
     """What is drawn while a node is dragged: its outline and its focal marks as they would become,
-    the handle that is dragged, if any, and the guide line while the node is on the Scene's centre
-    line. One for both views."""
+    the handle that is dragged, if any, the outlines of what else moves on its Optical Axis, and a
+    guide line while the node is on the Scene's centre line or on an axis. One for both views."""
 
     def __init__(self) -> None:
         self._moving: tuple[NodePath, Placement, Scene] | None = None
-        self._outlines: tuple[float, tuple[Outline, ...]] | None = None  # (pixel size [m], they)
+        # (pixel size [m], those of the node, those of what moves with it)
+        self._outlines: tuple[float, tuple[Outline, ...], tuple[Outline, ...]] | None = None
         self._marks: tuple[FocalMark, ...] = ()
 
     def show(self, path: NodePath, placement: Placement, scene: Scene) -> None:
@@ -293,29 +296,45 @@ class MovingOutline:
         self._moving = self._outlines = None
         self._marks = ()
 
-    def _outlines_at(self, pixel_size: float) -> tuple[Outline, ...]:
+    def _outlines_at(self, pixel_size: float) -> tuple[tuple[Outline, ...], tuple[Outline, ...]]:
+        """The outlines of the node, and those of what moves with it."""
         path, placement, scene = self._moving
         if self._outlines is None or not math.isclose(
             self._outlines[0], pixel_size, rel_tol=ZOOM_TOLERANCE
         ):
+            others = tuple(
+                outline
+                for other in placement.others
+                for outline in node_outlines(other, path, pixel_size, scene)
+            )
             outlines = node_outlines(placement.node, path, pixel_size, scene)
-            self._outlines = (pixel_size, outlines)
-        return self._outlines[1]
+            self._outlines = (pixel_size, outlines, others)
+        return self._outlines[1:]
+
+    def _guide_line(self, pixel_size: float) -> np.ndarray | None:
+        """The two ends [m] of the guide line, if there is one."""
+        _, placement, scene = self._moving
+        if placement.guide_axis is not None:
+            return axis_line(placement.guide_axis, pixel_size, scene).points
+        return _centre_line(scene) if placement.on_centre_line else None
 
     def paint(self, painter: QPainter, viewport: Viewport) -> None:
         """The painter's coordinates are logical pixels from the viewport's top left corner."""
         if self._moving is None:
             return
-        path, placement, scene = self._moving
-        if placement.on_centre_line:
-            line = viewport.to_pixels(_centre_line(scene))
+        path, placement, _ = self._moving
+        guide = self._guide_line(viewport.pixel_size)
+        if guide is not None:
+            line = viewport.to_pixels(guide)
             for colour, width in (
                 (HALO_COLOUR, GUIDE_WIDTH + 2 * HALO_WIDTH),
                 (GUIDE_COLOUR, GUIDE_WIDTH),
             ):
                 painter.setPen(QPen(colour, width))
                 painter.drawPolyline(line)
-        draw_outlines(painter, self._outlines_at(viewport.pixel_size), viewport, path)
+        outlines, others = self._outlines_at(viewport.pixel_size)
+        draw_outlines(painter, others, viewport)
+        draw_outlines(painter, outlines, viewport, path)
         draw_focal_marks(painter, self._marks, viewport, path)
         if placement.shape_handle is not None:
             _draw_shape_handle(painter, viewport, placement.shape_handle)
@@ -326,11 +345,14 @@ class MovingOutline:
         """The parts of a view [px] that ``paint`` draws in."""
         if self._moving is None:
             return []
-        _, placement, scene = self._moving
-        outlines = self._outlines_at(viewport.pixel_size)
+        _, placement, _ = self._moving
+        outlines, others = self._outlines_at(viewport.pixel_size)
         groups = [np.concatenate([line.points for each in outlines for line in each.lines])]
-        if placement.on_centre_line:
-            groups.append(_centre_line(scene))
+        groups += [line.points for each in others for line in each.lines]
+        guide = self._guide_line(viewport.pixel_size)
+        if guide is not None:
+            points = np.linspace(*guide, GUIDE_AREAS + 1)
+            groups += [points[index : index + 2] for index in range(GUIDE_AREAS)]
         if placement.shape_handle is not None:
             handle = placement.shape_handle
             groups.append(np.array([(handle.x, handle.y), handle.foot]))

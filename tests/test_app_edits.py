@@ -15,22 +15,27 @@ from wave_dojo.app import (
     NodeGroup,
     NodePath,
     add_node,
+    attach_node,
     axis_entry_at,
     builder_node,
     can_be_reversed,
     delete_node,
+    detach_node,
     duplicate_node,
     move_node_down,
     move_node_up,
     new_project,
     node_at,
+    remove_axis,
     rename_node,
     replace_node,
     reverse_node,
     reversed_element,
+    shift_node,
     simulation_inputs,
     switch_node,
 )
+from wave_dojo.app.edits import moved_along, place_on_axis
 from wave_dojo.model import (
     AxisEntry,
     BasicShape,
@@ -526,3 +531,322 @@ def test_a_replaced_source_moves_the_grid_too_and_a_design_wavelength_always_cou
     shorter = replace_node(longer, path, replace(beam, wavelength=275e-9)).project
     assert shorter.scene.cell_size == pytest.approx(project.scene.cell_size / 2, rel=1e-15)
     assert simulation_inputs(shorter) != simulation_inputs(project)
+
+
+# ============================================
+# ON AN OPTICAL AXIS
+# ============================================
+
+LENS, CIRCLE, RAIL = element(0), element(1), element(2)
+STAYS = 1e-12  # [m] what moves by less has stayed
+
+
+def rail_at(project: Project, angle: float, enabled: bool = True) -> Project:
+    """The Project with its Optical Axis at another angle [°], on or Switched off."""
+    axis = node_at(project, AXIS)
+    pose = replace(axis.pose, angle=math.radians(angle))
+    return replace_node(project, AXIS, replace(axis, pose=pose, enabled=enabled)).project
+
+
+def distances(project: Project, path: NodePath = AXIS) -> dict[str, tuple[float, float]]:
+    """How far along its axis [m] each element is, and how far off it."""
+    axis = node_at(project, path)
+    return {
+        placed.name: axis.pose.to_local(placed.pose.x, placed.pose.y)
+        for placed in axis.placed_elements()
+    }
+
+
+def assert_moved(before: Project, after: Project, moves: dict[str, float]) -> None:
+    """Every element of the axis has moved along it by its distance [m], and the others not."""
+    old, new = distances(before), distances(after)
+    for name in old.keys() & new.keys():
+        assert new[name][0] - old[name][0] == pytest.approx(moves.get(name, 0.0), rel=0, abs=STAYS)
+        assert new[name][1] == pytest.approx(0.0, rel=0, abs=STAYS)
+
+
+def gaps(project: Project, path: NodePath = AXIS) -> list[float]:
+    return [entry.gap for entry in node_at(project, path).entries]
+
+
+def lens_at(project: Project, along: float, across: float = 0.0, turned: float = 0.0) -> Project:
+    """The Project with Lens 1 at a point [m] given along and across the axis, turned against it
+    [°], and with two different surfaces."""
+    axis = node_at(project, AXIS)
+    x, y = axis.pose.to_scene(along, across)
+    lens = replace(
+        node_at(project, LENS),
+        pose=Pose(x, y, axis.pose.angle + math.radians(turned)),
+        radius_2=math.inf,
+        conic_1=-0.5,
+        centre_thickness=2e-6,
+        clear_aperture=6e-6,
+    )
+    return replace_node(project, LENS, lens).project
+
+
+ANGLES = pytest.mark.parametrize("angle", [0.0, 30.0, -90.0, 170.0])  # [°] of the axis
+
+
+@ANGLES
+@pytest.mark.parametrize("with_those_behind", [False, True])
+def test_moving_along_the_axis_leaves_the_others_or_takes_those_behind(
+    project, angle, with_those_behind
+):
+    """A, B and C are at 4 to 5, 7 to 10 and 15 to 17 µm."""
+    project = rail_at(project, angle)
+    axis = node_at(project, AXIS)
+
+    def move(index: int, gap: float) -> Project:
+        moved = moved_along(axis, index, gap, with_those_behind)
+        return replace_node(project, AXIS, moved).project
+
+    behind = 1.0 if with_those_behind else 0.0  # [-]
+    for gap in (3.1e-6, 0.3e-6, 0.0):
+        shift = gap - 2e-6  # [m]
+        assert_moved(project, move(1, gap), {"B": shift, "C": behind * shift})
+        assert gaps(move(1, gap))[1] == gap
+    assert gaps(move(1, 3.1e-6)) == [4e-6, 3.1e-6, 5e-6 if with_those_behind else 3.9e-6]
+    # in front it stops at its neighbour, and the first one at the axis origin
+    assert gaps(move(1, -1e-6))[1] == 0.0 and gaps(move(0, -1e-6))[0] == 0.0
+    assert_moved(project, move(1, -1e-6), {"B": -2e-6, "C": behind * -2e-6})
+    # behind it stops there too, with a Gap of exactly 0, unless those behind move along
+    if with_those_behind:
+        assert_moved(project, move(1, 20e-6), {"B": 18e-6, "C": 18e-6})
+    else:
+        assert gaps(move(1, 20e-6)) == [4e-6, 7e-6, 0.0]
+        assert_moved(project, move(1, 20e-6), {"B": 5e-6})
+    assert_moved(project, move(2, 50e-6), {"C": 45e-6})  # nothing is behind the last one
+
+
+def test_a_move_along_the_axis_and_back_gives_the_same_bits(project):
+    axis = node_at(project, AXIS)
+    for gap in (0.1e-6, 2.3e-6, 6.9e-6, 7e-6, 0.0):
+        assert moved_along(moved_along(axis, 1, gap), 1, 2e-6) == axis
+    odd = replace(axis.entries[2], gap=1e-5 / 3)
+    axis = replace(axis, entries=(*axis.entries[:2], odd))
+    assert moved_along(axis, 1, 2e-6) == axis  # nothing to do
+
+
+@ANGLES
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize(
+    ("along", "index", "lands_at"),
+    [
+        # a Lens 2 µm thick. A, B and C are at 4 to 5, 7 to 10 and 15 to 17 µm
+        (2.0, 0, 2.0),
+        (12.4, 2, 12.4),
+        (30.0, 3, 30.0),
+        (0.3, 0, 1.0),  # it can't begin in front of the axis
+        (3.8, 0, 3.0),  # there is room, only not exactly there
+        (10.5, 2, 11.0),
+        (14.7, 2, 14.0),
+        (6.0, 1, 6.0),  # it just fits
+        (16.1, 3, 18.0),  # behind the middle of C
+    ],
+)
+def test_attaching_puts_an_element_where_it_is_dropped(
+    project, angle, enabled, along, index, lands_at
+):
+    project = lens_at(rail_at(project, angle, enabled), along * 1e-6, 0.2e-6, 20.0)
+    edit = attach_node(project, LENS, AXIS)
+    assert names(edit.project) == ["Circle 1", "Rail"]
+    rail = element(1)
+    assert edit.selection == element(1, index)
+    assert node_at(edit.project, edit.selection).name == "Lens 1"
+    assert edit.label == "Attach Lens 1 to Rail"
+    assert min(gaps(edit.project, rail)) >= 0.0
+    after, before = distances(edit.project, rail), distances(project)
+    assert after["Lens 1"] == pytest.approx((lands_at * 1e-6, 0.0), rel=0, abs=STAYS)
+    for name, place in before.items():
+        assert after[name] == pytest.approx(place, rel=0, abs=STAYS)
+    placed = node_at(edit.project, rail).placed_elements()[index]
+    assert placed.pose.angle == math.radians(angle) and placed.enabled is enabled
+
+
+@ANGLES
+def test_too_little_room_moves_the_ones_behind_back_just_enough(project, angle):
+    project = lens_at(rail_at(project, angle), 6.2e-6)
+    lens = replace(node_at(project, LENS), centre_thickness=2.7e-6)  # between A and B are 2 µm
+    project = replace_node(project, LENS, lens).project
+    after = attach_node(project, LENS, AXIS).project
+    assert gaps(after, element(1)) == [4e-6, 0.0, 0.0, 5e-6]
+    old, new = distances(project), distances(after, element(1))
+    for name, shift in (("A", 0.0), ("B", 0.7e-6), ("C", 0.7e-6)):
+        assert new[name][0] - old[name][0] == pytest.approx(shift, rel=0, abs=STAYS)
+
+
+@ANGLES
+@pytest.mark.parametrize(
+    ("turned", "backwards"),
+    [(0, False), (89, False), (90, False), (-90, False), (91, True), (180, True), (-100, True)],
+)
+def test_an_attached_element_takes_the_nearer_direction_of_the_axis(
+    project, angle, turned, backwards
+):
+    project = lens_at(rail_at(project, angle), 12e-6, turned=turned)
+    lens = node_at(project, LENS)
+    edit = attach_node(project, LENS, AXIS)
+    expected = reversed_element(lens) if backwards else lens
+    assert node_at(edit.project, edit.selection) == replace(expected, pose=None)
+
+
+def test_a_polygon_is_attached_by_its_position_also_backwards(project):
+    """Its middle isn't its position, and Reverse exchanges what is in front of it and behind."""
+    triangle = Polygon(vertices=((-1e-6, -1e-6), (2e-6, 0.0), (-1e-6, 1e-6)))
+    for angle in (0.0, 30.0):
+        for turned, front in ((0.0, 1e-6), (180.0, 2e-6)):
+            rail = rail_at(project, angle)
+            pose = node_at(rail, AXIS).pose
+            x, y = pose.to_scene(12.5e-6, 0.0)
+            shape = BasicShape(
+                name="Prism",
+                geometry=triangle,
+                material=GLASS,
+                pose=Pose(x, y, pose.angle + math.radians(turned)),
+            )
+            edit = attach_node(add_node(rail, shape).project, element(3), AXIS)
+            assert edit.selection == element(2, 2)
+            assert distances(edit.project)["Prism"][0] == pytest.approx(12.5e-6, rel=0, abs=STAYS)
+            assert gaps(edit.project)[2] == pytest.approx(2.5e-6 - front, rel=0, abs=STAYS)
+
+
+def test_attaching_rounds_the_gap_in_front(project):
+    project = lens_at(project, 12.4321e-6)
+    axis, lens = node_at(project, AXIS), node_at(project, LENS)
+    place = place_on_axis(AXIS, axis, lens, 12.4321e-6, step=1e-7)
+    assert [entry.gap for entry in place.axis.entries] == [4e-6, 2e-6, 1.4e-6, 1.6e-6]
+    assert place.element.name == "Lens 1" and place.index == 2
+
+
+@ANGLES
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("index", [0, 1, 2])
+def test_detaching_leaves_everything_in_place(project, angle, enabled, index):
+    project = rail_at(project, angle)
+    path = element(2, index)
+    project = replace_node(project, path, replace(node_at(project, path), enabled=enabled)).project
+    before = {placed.name: placed for placed in project.scene.placed_optical_elements()}
+    edit = detach_node(project, path)
+    name = "ABC"[index]
+    assert names(edit.project) == ["Lens 1", "Circle 1", "Rail", name]
+    assert edit.selection == element(3) and edit.label == f"Detach {name}"
+    for placed in edit.project.scene.placed_optical_elements():
+        old = before.pop(placed.name)
+        assert replace(placed, pose=old.pose) == old
+        assert (placed.pose.x, placed.pose.y) == pytest.approx(
+            (old.pose.x, old.pose.y), rel=0, abs=STAYS
+        )
+        assert placed.pose.angle == old.pose.angle
+    assert before == {}
+    # and back again
+    back = attach_node(edit.project, element(3), AXIS)
+    assert back.selection == path
+    assert gaps(back.project) == pytest.approx(gaps(project), rel=0, abs=STAYS)
+    with pytest.raises(ValueError, match="isn't on an Optical Axis"):
+        detach_node(project, LENS)
+
+
+@ANGLES
+def test_removing_the_axis_keeps_its_elements_and_their_order(project, angle):
+    project = rail_at(project, angle)
+    edit = remove_axis(project, AXIS)
+    assert names(edit.project) == ["Lens 1", "Circle 1", "A", "B", "C"]
+    assert edit.project.scene.placed_optical_elements() == project.scene.placed_optical_elements()
+    assert (edit.selection, edit.label) == (None, "Remove Rail, keep elements")
+    with pytest.raises(ValueError, match="no Optical Axis"):
+        remove_axis(project, LENS)
+
+
+def test_off_a_switched_off_axis_an_element_has_its_own_setting_again(project):
+    project = switch_node(rail_at(project, 30.0, enabled=False), element(2, 1)).project
+    detached = detach_node(project, element(2, 0)).project
+    assert node_at(detached, element(3)).enabled
+    assert not node_at(detach_node(project, element(2, 1)).project, element(3)).enabled
+    assert [node.enabled for node in remove_axis(project, AXIS).project.scene.optical_elements] == [
+        *(True, True),
+        *(True, False, True),
+    ]
+
+
+@ANGLES
+def test_an_element_can_change_from_one_axis_to_another(project, angle):
+    other = OpticalAxis(name="Other", pose=Pose(1e-5, 2.5e-5, math.radians(angle)))
+    project = add_node(rail_at(project, angle), other).project
+    before = distances(project)
+    edit = attach_node(project, element(2, 1), element(3))
+    assert edit.selection == element(3, 0)
+    assert attached_names(edit.project) == ["A", "C"]
+    assert [entry.element.name for entry in node_at(edit.project, element(3)).entries] == ["B"]
+    after = distances(edit.project)
+    for name in "AC":
+        assert after[name] == pytest.approx(before[name], rel=0, abs=STAYS)
+
+
+def test_only_optical_elements_can_be_attached_and_only_to_an_axis(project):
+    for path, axis in ((AXIS, AXIS), (NodePath(NodeGroup.SOURCES, 0), AXIS), (LENS, CIRCLE)):
+        with pytest.raises(ValueError, match="can't be attached"):
+            attach_node(project, path, axis)
+
+
+@pytest.mark.parametrize(
+    ("angle", "keys", "steps"),
+    [
+        (0, (1, 0), 1),
+        (0, (-1, 0), -1),
+        (0, (0, 1), 0),
+        (30, (1, 0), 1),
+        (30, (0, 1), 0),
+        (60, (0, -1), -1),
+        (60, (1, 0), 0),
+        (45, (1, 0), 1),
+        (45, (0, 1), 1),
+        (180, (1, 0), -1),
+        (-90, (0, 1), -1),
+    ],
+)
+def test_arrow_keys_move_an_attached_element_along_its_axis(project, angle, keys, steps):
+    project = rail_at(project, angle)
+    path = element(2, 1)
+    edit = shift_node(project, path, *keys)
+    assert edit.selection == path and edit.label == "Move B"
+    if steps == 0:
+        assert edit.project is project
+        return
+    assert_moved(project, edit.project, {"B": steps * 1e-7})
+    assert gaps(edit.project) == [4e-6, *((2.1e-6, 4.9e-6) if steps > 0 else (1.9e-6, 5.1e-6))]
+    assert shift_node(edit.project, path, -keys[0], -keys[1]).project == project
+
+
+def test_arrow_keys_stop_at_a_neighbour(project):
+    path = element(2, 1)
+    axis = node_at(project, AXIS)
+    project = replace_node(project, AXIS, moved_along(axis, 1, 0.05e-6)).project
+    edit = shift_node(project, path, -1, 0)
+    assert gaps(edit.project) == [4e-6, 0.0, 7e-6]
+    assert shift_node(edit.project, path, -1, 0).project is edit.project
+
+
+@pytest.mark.parametrize("name", ONE_SIDED)
+@pytest.mark.parametrize("angle", [0.0, 30.0])  # [°]
+@pytest.mark.parametrize("backwards", [False, True])
+def test_attaching_and_detaching_without_moving_gives_the_same_grid(name, angle, backwards):
+    """Also as part of the axis, and also backwards, where the element is reversed. At this odd
+    position no straight side lies exactly between two cells, where rounding would decide."""
+    axis = OpticalAxis(name="Rail", pose=Pose(3.137e-6, 4.271e-6, math.radians(angle)))
+    x, y = axis.pose.to_scene(9e-6, 0.0)
+    pose = Pose(x, y, axis.pose.angle + math.pi * backwards)
+    before = Scene(
+        width=20e-6,
+        height=20e-6,
+        cell_size=50e-9,
+        design_wavelength=500e-9,
+        optical_elements=(replace(ONE_SIDED[name], pose=pose), axis),
+    )
+    attached = attach_node(replace(new_project(1800), scene=before), element(0), element(1))
+    detached = detach_node(attached.project, attached.selection)
+    assert len(attached.project.scene.optical_elements) == 1
+    grids = [rasterize(scene) for scene in (before, attached.project.scene, detached.project.scene)]
+    for grid in grids[1:]:
+        assert np.array_equal(grid.reflective_mask, grids[0].reflective_mask)
+        assert np.array_equal(grid.coefficient, grids[0].coefficient)

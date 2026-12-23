@@ -214,7 +214,7 @@ def test_every_size_of_every_item_has_a_handle():
     expected[BuilderItem.BICONVEX_LENS] |= {"radius_1", "radius_2"}
     expected[BuilderItem.CONCAVE_MIRROR] |= {"radius"}
     expected[BuilderItem.POLYGON] = {"vertices"}
-    expected[BuilderItem.POINT_SOURCE] = set()
+    expected[BuilderItem.POINT_SOURCE] = expected[BuilderItem.OPTICAL_AXIS] = set()
     for kind in BuilderItem:
         like = kind
         if kind.endswith("Lens"):
@@ -679,12 +679,93 @@ def test_no_point_belongs_to_two_handles():
     assert grips[9:12] == [None] * 3  # between them
 
 
-def test_only_a_node_with_a_pose_of_its_own_has_shape_handles():
-    element = BasicShape(geometry=Rectangle(width=2 * UM, height=9 * UM), material=GLASS)
-    axis = OpticalAxis(pose=Pose(X, Y), entries=(AxisEntry(gap=5 * UM, element=element),))
-    project = project_with(axis)
-    for path in (ELEMENT, replace(ELEMENT, attached_index=0), NodePath(NodeGroup.SCENE), None):
+def test_an_axis_and_the_scene_have_no_shape_handles():
+    project = project_with(axis_with(item(BuilderItem.RECTANGLE)))
+    for path in (ELEMENT, NodePath(NodeGroup.SCENE), None):
         assert handles(project, path, EVERYTHING, NEAR)[1] == ()
+
+
+# ============================================
+# ON AN OPTICAL AXIS
+# ============================================
+
+
+def axis_with(*nodes, angle=0.0, enabled=True):
+    """An axis that begins at (20, 16.5) µm, with elements 5 µm apart."""
+    entries = tuple(AxisEntry(gap=5e-6, element=replace(node, pose=None)) for node in nodes)
+    return OpticalAxis(pose=Pose(20 * UM, Y, angle), entries=entries, enabled=enabled)
+
+
+ON_AN_AXIS = [
+    size
+    for size in SIZES
+    if size[0] not in (BuilderItem.LINE_SOURCE, BuilderItem.GAUSSIAN_BEAM, BuilderItem.PROBE)
+]
+
+
+@pytest.mark.parametrize("angle", [0.0, math.radians(30), -2.5])
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize(("kind", "quantity", "outwards", "default", "rate", "label"), ON_AN_AXIS)
+def test_a_size_on_an_axis_leaves_the_front_and_pushes_those_behind(
+    kind, quantity, outwards, default, rate, label, enabled, angle
+):
+    node = item(kind)
+    follower = replace(item(BuilderItem.RECTANGLE), name="Follower")
+    axis = axis_with(follower, node, follower, follower, angle=angle, enabled=enabled)
+    project, path = project_with(axis), replace(ELEMENT, attached_index=1)
+    found = handles(project, path, EVERYTHING, NEAR)
+    assert found[0] is None  # no rotation handle
+    (handle,) = [each for each in found[1] if each.quantity == quantity]
+    along, across = (component * 0.8 * UM for component in outwards)
+    shift_x, shift_y = replace(axis.pose, x=0.0, y=0.0).to_scene(along, across)
+    drag = NodeDrag(project, path, handle, handle.x, handle.y)
+    placed = drag.placed_at(handle.x + shift_x, handle.y + shift_y, NEAR)
+
+    growth = rate / 2 if outwards == (1, 0) else rate  # [-] at the rear only
+    assert size(placed.node, quantity) == pytest.approx(size(node, quantity) + 0.8 * growth)
+    assert placed.text.startswith(label) and placed.guide_axis is not None
+    # the handle goes as far as the cursor (the rim of a mirror also moves along the axis)
+    moved = (placed.shape_handle.x - handle.x, placed.shape_handle.y - handle.y)  # [m]
+    moved = replace(axis.pose, x=0.0, y=0.0).to_local(*moved)[outwards.index(1)]
+    assert moved == pytest.approx(0.8 * UM, rel=0, abs=1e-12)
+    edit = drag.edit(placed)
+    assert edit.selection == path and edit.label == f"Change {label} of {node.name}"
+    old, new = axis.placed_elements(), node_at(edit.project, ELEMENT).placed_elements()
+    assert new[1] == placed.node
+    assert [entry.gap for entry in node_at(edit.project, ELEMENT).entries] == [5e-6] * 4
+    thicker = 0.8 * UM if outwards == (1, 0) else 0.0
+    for index, moved in ((0, 0.0), (1, thicker / 2), (2, thicker), (3, thicker)):
+        x, y = axis.pose.to_scene(moved, 0.0)
+        expected = (old[index].pose.x + x - axis.pose.x, old[index].pose.y + y - axis.pose.y)
+        pose = new[index].pose
+        assert (pose.x, pose.y) == pytest.approx(expected, rel=0, abs=1e-12)
+    assert placed.others == (new[2:] if thicker else ())
+
+
+def test_a_limit_and_a_vertex_on_an_axis():
+    prism = item(BuilderItem.POLYGON)
+    project = project_with(axis_with(item(BuilderItem.BICONVEX_LENS), prism))
+    lens_path, prism_path = (replace(ELEMENT, attached_index=index) for index in (0, 1))
+
+    def pulled(path, quantity, index, shift):
+        found = handles(project, path, EVERYTHING, NEAR)[1]
+        handle = next(each for each in found if (each.quantity, each.place) == (quantity, index))
+        drag = NodeDrag(project, path, handle, handle.x, handle.y)
+        placed = drag.placed_at(handle.x + shift * UM, handle.y, NEAR)
+        return handle, placed
+
+    _, thin = pulled(lens_path, "centre_thickness", 0, -50)
+    assert thin.text.endswith("(limit)") and len(thin.others) == 1
+    x_min = min(x for x, _ in prism.geometry.vertices)  # [m]
+    front = 20 * UM + 5e-6 + node_at(project, lens_path).centre_thickness + 5e-6  # [m]
+    for index, shift in ((0, -1), (0, 1), (1, 2)):  # the front left one and the right one
+        handle, placed = pulled(prism_path, "vertices", index, shift)
+        vertices = placed.node.geometry.vertices
+        assert vertices[index][0] == pytest.approx(prism.geometry.vertices[index][0] + shift * UM)
+        new_front = placed.node.pose.x + min(x for x, _ in vertices)
+        assert new_front == pytest.approx(front, rel=0, abs=1e-12)
+        assert placed.shape_handle.x == pytest.approx(placed.node.pose.x + vertices[index][0])
+    assert x_min < 0
 
 
 # ============================================

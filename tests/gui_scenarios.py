@@ -17,6 +17,7 @@ Usage:
     python tests/gui_scenarios.py --previews [--project PATH] [--offscreen]
     python tests/gui_scenarios.py --new-machine [--offscreen]
     python tests/gui_scenarios.py --scope [--pictures FOLDER]
+    python tests/gui_scenarios.py --axis [--tilt DEGREES] [--pictures FOLDER]
 
 Arguments:
     --project       Project file to open (str), default examples/plano_convex_lens.json
@@ -45,7 +46,10 @@ Arguments:
     --previews      compare Previews with the Frames that follow instead (see below)
     --new-machine   start without a machine calibration instead (see below)
     --scope         try the Scope's window instead (see below)
-    --pictures      with --scope: save pictures of the windows there (str, path of a folder)
+    --axis          build and change an Optical Axis with the mouse instead (see below)
+    --tilt          with --axis: the angle of the axis [°] (float), default 0
+    --pictures      with --scope or --axis: save pictures of the windows there (str, path of a
+                    folder)
 
 Measures the acceptance criteria of WP1.10, which WP2.2 keeps:
     - the longest stall of the GUI event loop during the Precompute (a 5 ms timer's late ticks),
@@ -81,6 +85,11 @@ during the Precompute. It uses made-up speeds, so that it never measures the mac
 ``--scope`` needs a real screen, as what it tries is up to the window system: whether the Scope ever
 takes the keyboard, and whether it stays in front. It opens windows on the screen but never moves
 the real mouse.
+
+``--axis`` goes through WP3.11 in the window with real waves: an axis and a Lens from the Builder,
+then attaching, moving with and without Shift, a limit, a thickness, detaching, and Undo of
+everything. With ``--pictures`` it saves the window before each release. It never moves the real
+mouse either, but the Builder needs a window that nothing covers.
 
 ``--new-machine`` opens the same Project with a calibration path that doesn't exist yet.
 """
@@ -125,6 +134,8 @@ def main() -> None:
     parser.add_argument("--quick-edits", action="store_true")
     parser.add_argument("--previews", action="store_true")
     parser.add_argument("--scope", action="store_true")
+    parser.add_argument("--axis", action="store_true")
+    parser.add_argument("--tilt", type=float, default=0.0)
     parser.add_argument("--pictures", type=Path, default=None)
     arguments = parser.parse_args()
     if arguments.offscreen:
@@ -142,6 +153,8 @@ def main() -> None:
             report = compare_previews(Path(folder), arguments.project)
         elif arguments.scope:
             report = try_scope(Path(folder), arguments.pictures)
+        elif arguments.axis:
+            report = try_axis(Path(folder), arguments.tilt, arguments.pictures)
         elif arguments.new_machine:
             report = start_on_a_new_machine(Path(folder))
         else:
@@ -1372,6 +1385,170 @@ def try_scope(user_folder: Path, pictures: Path | None) -> dict:
             second.close()
             settle()
         report["status"] = "ok" if all(checks.values()) else "some checks failed"
+    finally:
+        desk.close()
+    return report
+
+
+# ============================================
+# AN OPTICAL AXIS BY MOUSE (WP3.11)
+# ============================================
+
+
+def try_axis(user_folder: Path, tilt: float, pictures: Path | None) -> dict:
+    """An Optical Axis at an angle [°], used as a user would. Returns the report: what was checked,
+    and whether it was so."""
+    import math
+
+    from gui_mouse import carry_item, drop_item, move, position, press, release
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtTest import QTest
+
+    from wave_dojo.app import (
+        BuilderItem,
+        NodeGroup,
+        NodePath,
+        handles,
+        new_project,
+        node_at,
+        place_node,
+    )
+    from wave_dojo.model import Pose
+
+    desk = EditingDesk(user_folder, copied_calibration(user_folder), new_project(1800))
+    window, document = desk.window, desk.window.document
+    view = window.views.field_view
+    axis_path = NodePath(NodeGroup.OPTICAL_ELEMENTS, 0)
+    shift, no_key = Qt.KeyboardModifier.ShiftModifier, Qt.KeyboardModifier.NoModifier
+    checks: dict[str, bool] = {}
+    texts: dict[str, str] = {}  # what the status bar said before each release
+    report: dict = {"status": "failed", "checks": checks, "texts": texts}
+
+    def picture(name: str) -> None:
+        desk.wait(0.15)
+        texts[name] = window.statusBar().currentMessage()
+        if pictures is not None:
+            pictures.mkdir(parents=True, exist_ok=True)
+            window.grab().save(str(pictures / f"{name}.png"))
+
+    def point(along: float, pixels: float = 0.0) -> QPointF:
+        """At a distance along the axis [µm] and across it [px], in the view [px]."""
+        axis = node_at(document.project, axis_path)
+        across = pixels * view.scale() * 1e-6  # [m]
+        return position(view, *axis.pose.to_scene(along * 1e-6, across))
+
+    def places() -> list[float]:
+        """Where the elements are along the axis [µm]."""
+        axis = node_at(document.project, axis_path)
+        return [
+            round(axis.pose.to_local(placed.pose.x, placed.pose.y)[0] * 1e6, 3)
+            for placed in axis.placed_elements()
+        ]
+
+    def dragged(name: str, start: QPointF, *ends: QPointF, keys=no_key) -> None:
+        """Drag over some points, with a picture at the last one, before the release."""
+        press(view, start, keys)
+        for end in ends:
+            move(view, start + (end - start) / 2, keys)
+            move(view, end, keys)
+        picture(name)
+        release(view, ends[-1], keys)
+        desk.wait(0.05)
+
+    try:
+        window.start()
+        window.activateWindow()
+        scene = document.project.scene
+        middle = scene.height / 2  # [m]
+        near = position(view, 40e-6, middle) + QPointF(0, 4)
+        carry_item(window, BuilderItem.OPTICAL_AXIS, view, near)
+        picture("01_new_axis")
+        drop_item(window, BuilderItem.OPTICAL_AXIS, view, near)
+        checks["the axis is on the centre line"] = node_at(
+            document.project, axis_path
+        ).pose == Pose(0.0, middle)
+        if tilt:
+            pose = Pose(12e-6, 0.12 * scene.height, math.radians(tilt))
+            document.apply(place_node(document.project, axis_path, pose))
+        carry_item(window, BuilderItem.LINE_SOURCE, view, point(4, 4))
+        picture("02_new_source_on_the_axis")
+        drop_item(window, BuilderItem.LINE_SOURCE, view, point(4, 4))
+        source = document.project.scene.sources[0]
+        checks["a new Source has its direction"] = math.isclose(
+            source.pose.angle, math.radians(tilt), abs_tol=1e-9
+        )
+        for number, (item, along) in enumerate(
+            (
+                (BuilderItem.PLANO_CONVEX_LENS, 20),
+                (BuilderItem.BICONVEX_LENS, 45),
+                (BuilderItem.BICONCAVE_LENS, 32),
+            )
+        ):
+            carry_item(window, item, view, point(along, 30), point(along, 4))
+            picture(f"03_new_lens_{number}")
+            drop_item(window, item, view, point(along, 4))
+        checks["three Lenses in the order of their places"] = places() == sorted(places())
+        checks["they are where they were dropped"] = np.allclose(places(), [20, 32, 45], atol=0.06)
+        desk.wait_until(desk.shows_the_present_scene)
+        picture("04_waves")
+
+        middle_lens = NodePath(NodeGroup.OPTICAL_ELEMENTS, 0, 1)
+        document.select(middle_lens)
+        before = places()
+        dragged("05_along", point(32, 40), point(36, 45))
+        checks["the others stay"] = np.allclose(places(), [before[0], 36, before[2]], atol=0.06)
+        window.undo()
+        dragged("06_along_with_shift", point(32, 40), point(36, 45), keys=shift)
+        checks["Shift takes those behind"] = np.allclose(places(), [20, 36, 49], atol=0.12)
+        window.undo()
+        dragged("07_limit", point(32, 40), point(60, 40))
+        checks["it stops at the neighbour"] = texts["07_limit"].endswith("(limit)")
+        axis = node_at(document.project, axis_path)
+        checks["it touches the neighbour exactly"] = axis.entries[2].gap == 0.0
+        window.undo()
+
+        viewport = view.plot_widget._viewport()[0]
+        found = handles(
+            document.project, middle_lens, viewport.rectangle(0.0), viewport.pixel_size
+        )[1]
+        thickness = next(each for each in found if each.quantity == "centre_thickness")
+        start = position(view, thickness.x, thickness.y)
+        dragged("08_thicker", start, start + point(50) - point(46))
+        after = places()
+        checks["a thicker one pushes those behind"] = np.allclose(
+            after, [before[0], before[1] + 2, before[2] + 4], atol=0.12
+        )
+        window.undo()
+
+        undone = document.project.scene
+        dragged("09_held", point(32, 0), point(32, 35))
+        checks["35 px away it is still attached"] = document.project.scene == undone
+        dragged("10_detaching", point(32, 0), point(34, 60))
+        free = NodePath(NodeGroup.OPTICAL_ELEMENTS, 1)
+        checks["it is detached and selected"] = document.selection == free
+        dragged("11_before_attaching", point(34, 60), point(8, 20))
+        checks["20 px away it stays free"] = document.selection == free
+        dragged("12_attaching", point(8, 20), point(8, 4))
+        checks["it is attached before the others"] = document.selection == NodePath(
+            NodeGroup.OPTICAL_ELEMENTS, 0, 0
+        )
+        press(view, point(8, 30))
+        move(view, point(12, 30))
+        move(view, point(14, 80))
+        QTest.keyClick(view.plot_widget, Qt.Key.Key_Escape)
+        release(view, point(14, 80))
+        checks["Esc leaves everything"] = np.allclose(places(), [8, 20, 45], atol=0.12)
+        for _ in range(3):
+            window.undo()
+        checks["every drag was one Edit"] = document.project.scene == undone
+        document.select(axis_path)
+        window.remove_axis_action.trigger()
+        picture("13_axis_removed")
+        checks["the elements are still there"] = len(document.project.scene.optical_elements) == 3
+        desk.wait_until(desk.shows_the_present_scene)
+        report["status"] = "ok" if all(checks.values()) else "some checks failed"
+        for name, passed in checks.items():
+            checks[name] = bool(passed)
     finally:
         desk.close()
     return report

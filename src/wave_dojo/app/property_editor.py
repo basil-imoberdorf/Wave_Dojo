@@ -439,7 +439,10 @@ class PropertyEditor:
         before = self._base
         if isinstance(before, AxisEntry):
             element = replace(base.element, enabled=before.element.enabled)
-            return replace(base, element=element) == before
+            base = replace(base, element=element)
+            if not any(path[0] == "gap" for path in (*self._changes, *self._texts)):
+                base = replace(base, gap=before.gap)  # it was moved along its axis
+            return base == before
         if getattr(before, "pose", None) is None:
             return False  # the Scene or the settings
         base = replace(base, enabled=before.enabled)

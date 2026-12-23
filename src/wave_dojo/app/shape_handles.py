@@ -11,6 +11,11 @@ axis and moves along the node's x axis, while the vertex and the conic constant 
 has the sag s there, and R = (h² + (1 + K) s²) / (2 s). At s = 0 it is flat (R = ∞), and beyond that
 it curves the other way. A conic constant is only typed.
 
+**On an Optical Axis** the front vertex stays instead of the middle (``front_stays``), as the Gap
+does. So a thickness has its handle only at the rear, and grows as fast as the cursor moves. What is
+changed there gets its Pose from the axis afterwards (``node_dragging.py``), and ``handle_on`` finds
+the handle on it.
+
 **Which ones are shown** (``visible_handles``). A handle must not get in the way of the others, nor
 of moving the node, so it depends on the zoom:
 
@@ -128,7 +133,9 @@ def _sag(node: Lens | CurvedMirror, quantity: str, height: float) -> float:
     return float(surface_sag_array(radius, np.float64(height), conic))
 
 
-def _places(node: ListedNode, pixel_size: float) -> list[list[tuple[ShapeHandle, ...]]]:
+def _places(
+    node: ListedNode, pixel_size: float, front_stays: bool = False
+) -> list[list[tuple[ShapeHandle, ...]]]:
     """All handles that a node can have at a zoom [m per pixel], the most important first.
 
     Groups of handles that are only shown together, and for each handle the places where it can
@@ -156,7 +163,10 @@ def _places(node: ListedNode, pixel_size: float) -> list[list[tuple[ShapeHandle,
         )
 
     def along_x(quantity: str, distance: float, rate: float) -> list[tuple[ShapeHandle, ...]]:
-        """At both ends of an extent along the local x axis, this far [m] from the middle."""
+        """At both ends of an extent along the local x axis, this far [m] from the middle. If the
+        front stays, the rear moves twice as far as if the middle did."""
+        if front_stays:
+            return [(at(quantity, 0, rate / 2, distance, 0.0, (1.0, 0.0)),)]
         ends = enumerate((1.0, -1.0))
         return [tuple(at(quantity, i, rate, sign * distance, 0.0, (sign, 0.0)) for i, sign in ends)]
 
@@ -226,6 +236,7 @@ def visible_handles(
     view: tuple[float, float, float, float],
     pixel_size: float,
     others: Iterable[Point] = (),
+    front_stays: bool = False,
 ) -> tuple[ShapeHandle, ...]:
     """The shape handles of a node that a view shows. See the module docstring.
 
@@ -234,8 +245,9 @@ def visible_handles(
         view: what the view shows [m], as (x_min, y_min, x_max, y_max).
         pixel_size: the zoom [m per logical pixel].
         others: where other handles are [m].
+        front_stays: the node is on an Optical Axis.
     """
-    groups = _places(node, pixel_size)
+    groups = _places(node, pixel_size, front_stays)
     if not groups or _longer_side(node) < SMALLEST_NODE * pixel_size:
         return ()
     x_min, y_min, x_max, y_max = view
@@ -270,9 +282,9 @@ def visible_handles(
     return tuple(shown)
 
 
-def _followed(handle: ShapeHandle, node: ListedNode) -> ShapeHandle:
-    """The same handle on the reshaped node. A floating one keeps its gap, and so stays below the
-    cursor."""
+def handle_on(node: ListedNode, handle: ShapeHandle) -> ShapeHandle:
+    """Where a handle that is being dragged is on the reshaped node. A floating one keeps its gap,
+    and so stays below the cursor."""
     same = next(
         place
         for group in _places(node, 0.0)
@@ -386,7 +398,7 @@ def reshaped(
         text = f"{label} = ∞ (flat)" if math.isinf(value) else f"{label} = {_length_text(value)}"
     changed = build(value)
     return Reshaped(
-        node=changed, handle=_followed(handle, changed), text=text + " (limit)" * stopped
+        node=changed, handle=handle_on(changed, handle), text=text + " (limit)" * stopped
     )
 
 
