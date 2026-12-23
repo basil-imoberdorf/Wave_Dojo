@@ -40,9 +40,12 @@ class SimulationSettings:
 
 
 class FieldColormap(StrEnum):
-    WILDFIRE = "wildfire"
     RED_BLACK_BLUE = "red_black_blue"
     RED_WHITE_BLUE = "red_white_blue"
+    WILDFIRE = "wildfire"
+    ICEFIRE = "icefire"
+    MANAGUA = "managua"
+    VANIMO = "vanimo"
 
 
 class IntensityColormap(StrEnum):
@@ -67,7 +70,7 @@ class DisplaySettings:
     view alone.
     """
 
-    field_colormap: FieldColormap = FieldColormap.WILDFIRE
+    field_colormap: FieldColormap = FieldColormap.RED_BLACK_BLUE
     intensity_colormap: IntensityColormap = IntensityColormap.MAGMA
     gain: float = 1.0  # [-]
     scale_mode: ScaleMode = ScaleMode.FIXED

@@ -67,7 +67,7 @@ An Optical Axis is a line on which Lenses, mirrors and shapes stay lined up.
 What you drag jumps to places nearby. A green line or ring shows it, and the status bar says what was found:
 
 - the middle of the Scene's height, and the line of an Optical Axis,
-- focal points: a Point Source jumps to the focal point of a Lens or mirror, and a Lens to where its focal point meets a Point Source or that of another Lens. On an Optical Axis, the Lenses in front count as one. That is how a telescope is focused: drag the first Lens of the eyepiece with Shift,
+- focal points: a Point Source or a Probe jumps to a focal point of a Lens or mirror (crosshair or dot), and a Lens to where its focal point meets a Point Source or that of another Lens. On an Optical Axis, the Lenses in front count as one. That is how a telescope is focused: drag the first Lens of the eyepiece with Shift,
 - the x and the y of other items.
 
 If two of them are too close together to choose, zoom in. Alt switches all of it off.
@@ -78,9 +78,11 @@ A Probe is a line along which the wave is plotted, in a small window of its own:
 
 The numbers below the plots are for orientation only. **The width is meant for a single peak**, such as a focus. If there are several peaks on the Probe, it is that of the highest one, and along a beam with ripples that of a single ripple.
 
-## Grid cells
+## Grid cells and raw values
 
-*View → Grid cells* shows the cells that the waves are computed on, once you have zoomed in far enough. Glass is grey, and paler where a cell is only partly glass. Mirrors are chequered and absorbers violet. Their rims are staircases, because each cell belongs to them as a whole or not at all.
+*Grid cells*, in the View menu and above each view, shows the cells that the waves are computed on, once you have zoomed in far enough. Glass is grey, and paler where a cell is only partly glass. Mirrors are chequered and absorbers violet. Their rims are staircases, because each cell belongs to them as a whole or not at all.
+
+*Raw values*, beside it, gives each cell the one colour of its value. Otherwise the picture is smoothed between the cells. **Use it zoomed in:** zoomed out, most cells are skipped, and patterns appear that aren't in the waves.
 
 ## What the picture can't show
 

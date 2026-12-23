@@ -3,13 +3,14 @@ they are named after. Pure Python: no GPU and no Qt.
 """
 
 import importlib.util
+from importlib.resources import files
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from wave_dojo.app import COLORMAP_NAMES, TABLE_SIZE, colormap_table
-from wave_dojo.model import FieldColormap, IntensityColormap
+from wave_dojo.app import COLORMAP_DESCRIPTIONS, COLORMAP_NAMES, TABLE_SIZE, colormap_table
+from wave_dojo.model import DisplaySettings, FieldColormap, IntensityColormap
 
 CENTRE = TABLE_SIZE // 2  # [-] the table entry of u = 0
 BLACK, WHITE = [0, 0, 0, 255], [255, 255, 255, 255]
@@ -25,25 +26,39 @@ def lightness(table: np.ndarray) -> np.ndarray:
 
 @pytest.mark.parametrize("colormap", [*FieldColormap, *IntensityColormap])
 def test_every_colormap_has_a_name_and_an_opaque_read_only_table(colormap):
-    assert COLORMAP_NAMES[colormap]
+    assert COLORMAP_NAMES[colormap] and COLORMAP_DESCRIPTIONS[colormap].endswith(".")
     table = colormap_table(colormap)
     assert table.shape == (TABLE_SIZE, 4) and table.dtype == np.uint8
     assert np.all(table[:, 3] == 255)
     assert not table.flags.writeable
 
 
-@pytest.mark.parametrize(
-    ("colormap", "centre"),
-    [
-        (FieldColormap.WILDFIRE, BLACK),
-        (FieldColormap.RED_BLACK_BLUE, BLACK),
-        (FieldColormap.RED_WHITE_BLUE, WHITE),
-    ],
-)
-def test_the_field_colormaps_show_zero_in_their_exact_centre_colour(colormap, centre):
+@pytest.mark.parametrize("colormap", list(FieldColormap))
+def test_the_field_colormaps_show_zero_in_their_exact_centre_colour(colormap):
+    centre = WHITE if colormap is FieldColormap.RED_WHITE_BLUE else BLACK
     table = colormap_table(colormap)
     assert np.array_equal(table[CENTRE], centre)
     assert np.count_nonzero(np.all(table == centre, axis=1)) == 1  # and nothing else in it
+
+
+@pytest.mark.parametrize("colormap", list(FieldColormap))
+def test_the_field_colormaps_are_equally_strong_on_both_sides(colormap):
+    """The higher a crest or trough, the lighter it is (on white: the darker), and one is as light
+    as the other. So nothing looks stronger than it is, also in a greyscale print."""
+    values = lightness(colormap_table(colormap))
+    assert np.abs(values - values[::-1]).max() < 6.0  # of 100
+    direction = np.sign(values[-1] - values[CENTRE])
+    for away_from_zero in (values[CENTRE:], values[CENTRE::-1]):
+        steps = direction * np.diff(away_from_zero)
+        assert steps.min() > -0.25  # rounding to uint8
+        assert away_from_zero.size == CENTRE + 1
+
+
+@pytest.mark.parametrize("colormap", [FieldColormap.ICEFIRE, FieldColormap.MANAGUA])
+def test_crests_have_the_warmer_colour(colormap):
+    table = colormap_table(colormap).astype(int)
+    assert np.all(table[CENTRE + 8 :, 0] > table[CENTRE + 8 :, 2])  # more red than blue
+    assert np.all(table[: CENTRE - 8, 2] > table[: CENTRE - 8, 0])
 
 
 @pytest.mark.parametrize("colormap", [FieldColormap.RED_BLACK_BLUE, FieldColormap.RED_WHITE_BLUE])
@@ -84,3 +99,16 @@ def test_jet_is_piecewise_linear():
     for channel, peak in enumerate((0.75, 0.5, 0.25)):
         expected = np.clip(1.5 - 4 * np.abs(position - peak), 0, 1)
         assert np.abs(table[:, channel] - 255 * expected).max() <= 1.0
+
+
+def test_the_default_is_the_first_one_in_the_list():
+    assert DisplaySettings().field_colormap is FieldColormap.RED_BLACK_BLUE
+    assert next(iter(FieldColormap)) is FieldColormap.RED_BLACK_BLUE
+    offered = [colormap for colormap in COLORMAP_NAMES if isinstance(colormap, FieldColormap)]
+    assert offered == list(FieldColormap)
+
+
+def test_the_licences_of_what_was_taken_over_go_along():
+    text = files("wave_dojo.app").joinpath("colormap_licences.txt").read_text(encoding="utf-8")
+    for words in ("MIT License", "Fabio Crameri", "Michael L. Waskom", "Redistributions of source"):
+        assert words in text

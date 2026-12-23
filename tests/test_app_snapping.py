@@ -174,6 +174,52 @@ def test_a_new_point_source_snaps_too():
     assert new.placed_in(view, PIXEL).snaps == ()
 
 
+@pytest.mark.parametrize("angle", [0.0, 25.0])
+@pytest.mark.parametrize("kind", [MarkKind.FOCAL_POINT, MarkKind.EXPECTED_FOCUS])
+def test_the_middle_of_a_probe_snaps_to_crosshairs_and_dots(angle, kind):
+    """It keeps its direction and its length."""
+    project = project_with(item(LENS, 50, 12, angle), item(BuilderItem.PROBE, 5, 2, 70.0))
+    before = node_at(project, PROBE)
+    label = "focal point" if kind is MarkKind.FOCAL_POINT else "expected focus"
+    for mark in marks_of(project)[kind]:
+        for beside in ((0, 0), (3, -3), (-4, 4)):
+            placement, edit = moved(project, PROBE, off(mark, *beside))
+            after = node_at(edit.project, PROBE)
+            assert (after.pose.x, after.pose.y) == pytest.approx(mark, **EXACT)
+            assert (after.pose.angle, after.length) == (before.pose.angle, before.length)
+            start, end = after.endpoints()
+            middle = tuple((one + other) / 2 for one, other in zip(start, end, strict=True))
+            assert middle == pytest.approx(mark, **EXACT)
+            assert placement.text.endswith(f", at the {label} of Lens 1")
+            assert [snap.kind for snap in placement.snaps] == [Attraction.FOCAL_POINT]
+        beyond, _ = moved(project, PROBE, off(mark, 5, 5))  # 7 px
+        assert all(snap.kind is not Attraction.FOCAL_POINT for snap in beyond.snaps)
+        placement, _ = moved(project, PROBE, off(mark, 2, 2), exact=True)  # Alt
+        assert placement.snaps == ()
+        pose = placement.node.pose
+        assert (pose.x, pose.y) == pytest.approx(off(mark, 2, 2), **EXACT)
+    new = NewNodeDrag(project, BuilderItem.PROBE).placed_at(
+        *off(mark, 3, 3), PIXEL, view=EVERYTHING
+    )
+    assert (new.node.pose.x, new.node.pose.y) == pytest.approx(mark, **EXACT)
+
+
+def test_a_probe_attracts_no_focal_point():
+    """Neither a Point Source has any use there, nor is a dragged Lens to stick to a Probe."""
+    probe = item(BuilderItem.PROBE, 20, 6)
+    project = project_with(item(LENS, 50, 12), item(POINT, 5, 2), probe)
+    placement, _ = moved(project, SOURCE, off((probe.pose.x, probe.pose.y), 2, 2))
+    assert [snap.kind for snap in placement.snaps] == [Attraction.POSITION] * 2
+    element = node_at(project, FIRST)
+    for mark in scene_focal_marks(project.scene):
+        target = (
+            element.pose.x + probe.pose.x - mark.x + 2 * PIXEL,
+            element.pose.y + probe.pose.y - mark.y,
+        )
+        placement, _ = moved(project, FIRST, target)
+        assert all(snap.kind is Attraction.POSITION for snap in placement.snaps)
+
+
 @pytest.mark.parametrize("mirror", [BuilderItem.CONCAVE_MIRROR, BuilderItem.CONVEX_MIRROR])
 def test_mirrors_have_one_side(mirror):
     project = project_with(item(mirror, 60, 12), item(POINT, 5, 2))
@@ -374,7 +420,8 @@ def test_the_eyepiece_of_the_telescope_ends_exactly_in_focus():
 
 
 def test_the_telescope_leaves_room_between_what_attracts():
-    """How much of the way along the Scene a new Probe is attracted, beside the axis and on it."""
+    """How much of the way along the Scene a new Probe is attracted, beside the axis and on it.
+    There it meets the focal points of the Lenses, too (0.7% before WP3.16)."""
     project = telescope()
     scene = project.scene
     view = (0.0, 0.0, scene.width, scene.height)
@@ -388,7 +435,7 @@ def test_the_telescope_leaves_room_between_what_attracts():
         ]
         shares.append(sum(map(bool, found)) / count)
     print(f"attracted: {shares[0]:.1%} beside the axis, {shares[1]:.1%} on it")
-    assert shares[0] < 0.07 and shares[1] < 0.02
+    assert shares[0] < 0.07 and shares[1] < 0.04
 
 
 # ============================================
@@ -420,6 +467,23 @@ def test_a_point_source_on_an_axis_sees_all_lenses_on_each_side_together(tilt):
     alone = single.rear_vertex + single.distance_behind  # [m]
     placement, _ = moved(project, SOURCE, at(axis, alone))
     assert "of Lens 1" not in placement.text
+
+
+@TILTS
+def test_a_probe_on_an_axis_snaps_to_where_all_lenses_together_focus(tilt):
+    """The image plane of an objective, and it stands across the axis there."""
+    project = project_with(
+        rail(tilt, (25, lens(0, 30)), (3, lens(0, 60))),
+        item(BuilderItem.PROBE, 2, 2, tilt),
+    )
+    axis = node_at(project, FIRST)
+    whole = lens_system(axis, WAVELENGTH)
+    focus = whole.rear_vertex + whole.distance_behind  # [m] along the axis
+    placement, _ = moved(project, PROBE, at(axis, focus + 3 * PIXEL, 2 * PIXEL))
+    pose = placement.node.pose
+    assert (pose.x, pose.y) == pytest.approx(at(axis, focus), **EXACT)
+    assert pose.angle == pytest.approx(axis.pose.angle, abs=1e-12)
+    assert "focal point of the 2 Lenses in front" in placement.text
 
 
 @TILTS

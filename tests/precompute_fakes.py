@@ -164,7 +164,9 @@ class SerialWorker:
             return
         index = self.jobs.index(job)
 
-        def render(view, output_size, quantity, colormap, value_range) -> RenderedImage:
+        def render(
+            view, output_size, quantity, colormap, value_range, interpolated
+        ) -> RenderedImage:
             return self._image(index, output_size, value_range)
 
         job.previews.draw_if_due(SimpleNamespace(step_number=job.steps_done, render=render))

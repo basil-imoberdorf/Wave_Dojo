@@ -1,9 +1,11 @@
 """The header strip above each view (SPEC §6): title, colormap, Gain, auto scale, the link between
-the views, the colour bar and the close button. The last visible view can't be closed: in the place
-of its close button it has one that brings the other view back.
+the views, the switches for grid cells and raw values, the colour bar and the close button. The last
+visible view can't be closed: in the place of its close button it has one that brings the other view
+back.
 
 ``ViewHeader`` only shows the Display settings and reports what the user does, by signals. The
-window puts the change into the document, which comes back through ``show_display``.
+window puts the change into the document, which comes back through ``show_display``. The two
+switches are no Display settings: the window keeps them in step with the View menu.
 
 ``ColourBar`` belongs to the Frame, not to the controls: it shows the colormap and the value range
 of the Frame on screen, which ``WaveView`` hands it together with the image. It draws its numbers
@@ -12,6 +14,7 @@ the whole row again each time.
 """
 
 import math
+import textwrap
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, Signal
@@ -38,6 +41,7 @@ from PySide6.QtWidgets import (
 )
 
 from wave_dojo.app import (
+    COLORMAP_DESCRIPTIONS,
     COLORMAP_NAMES,
     Colormap,
     colormap_of,
@@ -50,6 +54,7 @@ from wave_dojo.model import DisplaySettings, FieldColormap, IntensityColormap, S
 from wave_dojo.solver import Quantity
 
 TITLES = {Quantity.FIELD: "Field view", Quantity.INTENSITY: "Intensity view"}
+SHORT_TITLES = {Quantity.FIELD: "Field", Quantity.INTENSITY: "Intensity"}  # in the header
 SCALE_UNITS = {Quantity.FIELD: "A<sub>max</sub>", Quantity.INTENSITY: "A<sub>max</sub>²"}
 COLORMAPS = {Quantity.FIELD: tuple(FieldColormap), Quantity.INTENSITY: tuple(IntensityColormap)}
 
@@ -59,11 +64,23 @@ GAIN_SLIDER_WIDTHS = (48, 160)  # [px] minimum and maximum
 COLOUR_BAR_WIDTHS = (48, 220)  # [px] minimum and maximum of the gradient, without the numbers
 COLOUR_BAR_HEIGHT = 12  # [px]
 SPACING = 5  # [px]
+BUTTON_SPACING = 2  # [px] between two buttons that belong together
 # as wide as any number of ``format_number`` but for its sign: a Gain, and an end of the colour
 # bar (with the auto scale, what is left after a Pulse has gone can be tiny)
 WIDEST_GAIN = "0.0888"
 WIDEST_NUMBER = "8.8e-10"
 MINUS = "\N{MINUS SIGN}"
+TOOLTIP_WIDTH = 80  # [characters]
+
+GRID_CELLS_TOOLTIP = (
+    "Grid cells: the cells that the waves are computed on, with their Material.\n"
+    "They show once you have zoomed in far enough. For both views."
+)
+RAW_VALUES_TOOLTIP = (
+    "Raw values: every pixel shows the value of the one grid cell it lies in,\n"
+    "without interpolation between the cells. For both views.\n"
+    "Zoomed out, most cells are left out. That can make patterns that aren't in the waves."
+)
 
 
 def format_number(value: float) -> str:
@@ -78,8 +95,14 @@ def format_number(value: float) -> str:
     return f"{sign}{float(mantissa):g}e{int(exponent)}"
 
 
+def _wrapped(text: str) -> str:
+    """A text for a tooltip, which Qt would show in a single line."""
+    return textwrap.fill(text, TOOLTIP_WIDTH)
+
+
 class ColourBar(QWidget):
-    """A horizontal colour bar with the values at its two ends and their unit."""
+    """A horizontal colour bar with the values at its two ends and their unit. In a narrow view
+    there is no room for the unit. The tooltip says it, too."""
 
     def __init__(self, quantity: Quantity) -> None:
         super().__init__()
@@ -96,16 +119,26 @@ class ColourBar(QWidget):
         self._low_width = metrics.horizontalAdvance(f"{MINUS}{WIDEST_NUMBER}")  # [px]
         self._high_width = metrics.horizontalAdvance(WIDEST_NUMBER)  # [px]
         unit_width = math.ceil(max(unit.size().width() for unit in units.values()))  # [px]
-        beside = self._low_width + self._high_width + unit_width + 3 * SPACING  # [px]
-        self._width_beside_gradient = beside
-        self.setMinimumWidth(beside + COLOUR_BAR_WIDTHS[0])
-        self.setMaximumWidth(beside + COLOUR_BAR_WIDTHS[1])
+        self._unit_width = unit_width + SPACING  # [px]
+        self._width_beside_gradient = self._low_width + self._high_width + 2 * SPACING  # [px]
+        self.setMinimumWidth(self._width_beside_gradient + COLOUR_BAR_WIDTHS[0])
+        self.setMaximumWidth(self._width_beside_gradient + self._unit_width + COLOUR_BAR_WIDTHS[1])
+        square = "the square of " if quantity is Quantity.INTENSITY else ""
+        self.setToolTip(
+            f"The values that the colours stand for, in units of {square}the largest Source "
+            f"amplitude, {SCALE_UNITS[quantity]}"
+        )
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         # It paints its own background, so Qt doesn't paint everything beneath it at every Frame.
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
 
     def sizeHint(self) -> QSize:  # noqa: N802 (Qt override)
         return QSize(self.maximumWidth(), self.fontMetrics().height())
+
+    @property
+    def shows_unit(self) -> bool:
+        """Whether there is room for the unit."""
+        return self.width() >= self.minimumWidth() + self._unit_width
 
     def show_range(
         self, colormap: Colormap, value_range: tuple[float, float] | None, unit: float = 1.0
@@ -139,6 +172,8 @@ class ColourBar(QWidget):
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         width, height = self.width(), self.height()  # [px]
         gradient_width = width - self._width_beside_gradient  # [px]
+        if self.shows_unit:
+            gradient_width -= self._unit_width
         gradient = QRect(
             self._low_width + SPACING,
             (height - COLOUR_BAR_HEIGHT) // 2,
@@ -157,21 +192,57 @@ class ColourBar(QWidget):
         painter.drawText(QRect(0, 0, self._low_width, height), centred | right, low)
         high_left = gradient.right() + 1 + SPACING  # [px]
         painter.drawText(QRect(high_left, 0, self._high_width, height), centred | left, high)
+        if not self.shows_unit:
+            return
         # the unit follows its number, with the letter A on the same baseline
         unit_left = high_left + self.fontMetrics().horizontalAdvance(high) + SPACING  # [px]
         top = (height - self.fontMetrics().height()) / 2  # [px]
         painter.drawStaticText(QPointF(unit_left, top), self._unit)
 
 
+def _empty_pixmap(widget: QWidget, size: int) -> QPixmap:
+    """A transparent square of so many logical pixels, as fine as the widget's screen."""
+    ratio = widget.devicePixelRatioF()  # [-] device pixels per logical pixel
+    pixmap = QPixmap(round(size * ratio), round(size * ratio))
+    pixmap.setDevicePixelRatio(ratio)
+    pixmap.fill(QColor(0, 0, 0, 0))
+    return pixmap
+
+
+def grid_cells_icon(widget: QWidget, size: int) -> QIcon:
+    """Three by three empty cells."""
+    pixmap = _empty_pixmap(widget, size)
+    painter = QPainter(pixmap)
+    painter.setPen(widget.palette().color(QPalette.ColorRole.ButtonText))
+    cell = (size - 2) // 3  # [px] whole pixels, so that the lines are sharp
+    for line in range(4):
+        painter.drawLine(1, 1 + line * cell, 1 + 3 * cell, 1 + line * cell)
+        painter.drawLine(1 + line * cell, 1, 1 + line * cell, 1 + 3 * cell)
+    painter.end()
+    return QIcon(pixmap)
+
+
+def raw_values_icon(widget: QWidget, size: int) -> QIcon:
+    """A slanting wave crest in even squares, as the cells of a raw image show it."""
+    pixmap = _empty_pixmap(widget, size)
+    painter = QPainter(pixmap)
+    colour = widget.palette().color(QPalette.ColorRole.ButtonText)
+    cell = (size - 1) // 4  # [px]
+    for row in range(4):
+        for column in range(4):
+            distance = abs(row + column - 3)  # [cells] from the crest
+            colour.setAlphaF((1.0, 0.5, 0.2, 0.1)[distance])
+            painter.fillRect(column * cell, row * cell, cell, cell, colour)
+    painter.end()
+    return QIcon(pixmap)
+
+
 def link_icon(widget: QWidget, size: int) -> QIcon:
     """Two chain links, joined while the button is checked and apart while it is not."""
     icon = QIcon()
-    ratio = widget.devicePixelRatioF()  # [-] device pixels per logical pixel
     colour = widget.palette().color(QPalette.ColorRole.ButtonText)
     for state, shift in ((QIcon.State.On, 0.0), (QIcon.State.Off, 0.13)):
-        pixmap = QPixmap(round(size * ratio), round(size * ratio))
-        pixmap.setDevicePixelRatio(ratio)
-        pixmap.fill(QColor(0, 0, 0, 0))
+        pixmap = _empty_pixmap(widget, size)
         painter = QPainter(pixmap)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(QPen(colour, 0.1 * size))
@@ -192,10 +263,7 @@ def reopen_icon(widget: QWidget, size: int, quantity: Quantity) -> QIcon:
         size: edge length [px].
         quantity: of the visible view.
     """
-    ratio = widget.devicePixelRatioF()  # [-] device pixels per logical pixel
-    pixmap = QPixmap(round(size * ratio), round(size * ratio))
-    pixmap.setDevicePixelRatio(ratio)
-    pixmap.fill(QColor(0, 0, 0, 0))
+    pixmap = _empty_pixmap(widget, size)
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     painter.setPen(QPen(widget.palette().color(QPalette.ColorRole.ButtonText), 0.09 * size))
@@ -242,19 +310,23 @@ class ViewHeader(QWidget):
     def __init__(self, quantity: Quantity) -> None:
         super().__init__()
         self.quantity = quantity
-        title = QLabel(TITLES[quantity])
+        title = QLabel(SHORT_TITLES[quantity])
         # the same widths in both headers, so that their controls line up
         title.setMinimumWidth(
-            max(self.fontMetrics().horizontalAdvance(text) for text in TITLES.values())
+            max(self.fontMetrics().horizontalAdvance(text) for text in SHORT_TITLES.values())
         )
 
         self.colormap_box = QComboBox()
         for colormap in COLORMAPS[quantity]:
             self.colormap_box.addItem(COLORMAP_NAMES[colormap], colormap)
+            self.colormap_box.setItemData(
+                self.colormap_box.count() - 1,
+                _wrapped(COLORMAP_DESCRIPTIONS[colormap]),
+                Qt.ItemDataRole.ToolTipRole,
+            )
         every_name = QComboBox()
         every_name.addItems(list(COLORMAP_NAMES.values()))
         self.colormap_box.setFixedWidth(every_name.sizeHint().width())
-        self.colormap_box.setToolTip("Colormap")
         self.colormap_box.activated.connect(
             lambda index: self.colormap_chosen.emit(COLORMAPS[quantity][index])
         )
@@ -294,6 +366,18 @@ class ViewHeader(QWidget):
         )
         self.link_button.clicked.connect(self.link_toggled)
 
+        # both act on both views, and the window connects them with the View menu
+        self.grid_cells_button = ToggleButton()
+        self.grid_cells_button.setIcon(
+            grid_cells_icon(self, self.grid_cells_button.iconSize().width())
+        )
+        self.grid_cells_button.setToolTip(GRID_CELLS_TOOLTIP)
+        self.raw_values_button = ToggleButton()
+        self.raw_values_button.setIcon(
+            raw_values_icon(self, self.raw_values_button.iconSize().width())
+        )
+        self.raw_values_button.setToolTip(RAW_VALUES_TOOLTIP)
+
         self.colour_bar = ColourBar(quantity)
 
         self.close_button = QToolButton()
@@ -322,8 +406,15 @@ class ViewHeader(QWidget):
         layout.addWidget(QLabel("Gain"))
         layout.addWidget(self.gain_slider, stretch=10)
         layout.addWidget(self.gain_label)
-        layout.addWidget(self.auto_button)
-        layout.addWidget(self.link_button)
+        for pair in (
+            (self.auto_button, self.link_button),
+            (self.grid_cells_button, self.raw_values_button),
+        ):
+            together = QHBoxLayout()
+            together.setSpacing(BUTTON_SPACING)
+            for button in pair:
+                together.addWidget(button)
+            layout.addLayout(together)
         layout.addStretch(1)
         layout.addWidget(self.colour_bar, stretch=10)
         layout.addWidget(self.close_button)
@@ -334,6 +425,8 @@ class ViewHeader(QWidget):
             self.gain_slider,
             self.auto_button,
             self.link_button,
+            self.grid_cells_button,
+            self.raw_values_button,
             self.close_button,
             self.reopen_button,
         ):
@@ -347,9 +440,9 @@ class ViewHeader(QWidget):
     def show_display(self, display: DisplaySettings) -> None:
         """Show the Display settings, without reporting them as changes. The slider rounds, the
         settings don't."""
-        self.colormap_box.setCurrentIndex(
-            COLORMAPS[self.quantity].index(colormap_of(display, self.quantity))
-        )
+        colormap = colormap_of(display, self.quantity)
+        self.colormap_box.setCurrentIndex(COLORMAPS[self.quantity].index(colormap))
+        self.colormap_box.setToolTip(_wrapped(f"Colormap. {COLORMAP_DESCRIPTIONS[colormap]}"))
         gain = gain_of(display, self.quantity)  # [-]
         self.gain_slider.blockSignals(True)
         self.gain_slider.setValue(round(GAIN_SLIDER_STEPS_PER_DECADE * math.log10(gain)))

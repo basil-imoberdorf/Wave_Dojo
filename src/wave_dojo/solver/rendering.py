@@ -22,6 +22,10 @@ With an ``AutomaticRange`` the range follows from the pixel values of step 3 (WP
 returned with the image. The maximum is taken over the image's own pixels, not over the cells: it
 is what the view shows, after averaging, so the brightest pixel gets the end of the colormap.
 
+**Raw values** (``interpolated=False``, WP3.16) replace steps 2 and 3: a pixel takes the value of
+the one cell in which its centre lies. Zoomed in, a cell is an even square of its own value. Zoomed
+out, most cells are left out, so fringes can alias to patterns that aren't in the waves.
+
 Image layout: ``(height, width, 4)`` uint8 RGBA, **row 0 at the bottom of the view** (the
 smallest y), like the Scene's y axis and pyqtgraph's view boxes. Flip it (``np.flipud``) for a
 conventional top-down image file.
@@ -36,6 +40,7 @@ MAXIMUM_SAMPLES_PER_PIXEL = 4  # [-] per axis, so at most 16 samples per pixel
 MAXIMUM_OUTPUT_SIZE = 16_384  # [px] per axis
 SMALLEST_AUTOMATIC_RANGE = float(np.finfo(np.float32).tiny)  # [u] or [u²] 1.2e-38
 _CELLS_PER_PIXEL_TOLERANCE = 1e-6  # [-] 2.0000001 cells per pixel still counts as 2
+_CELL_TOLERANCE = 1e-6  # [cells] of a cell, less than this is a rounding error
 
 type ViewRectangle = tuple[float, float, float, float]  # [m] (x_min, y_min, x_max, y_max)
 
@@ -61,6 +66,8 @@ class RenderGeometry:
     visible_top: float  # [cells]
     cells_x: int  # [-] grid shape
     cells_y: int  # [-]
+    visible_cells_x: tuple[int, int]  # [-] first and last ix of the visible Scene
+    visible_cells_y: tuple[int, int]  # [-] first and last iy
 
 
 def render_geometry(
@@ -126,7 +133,17 @@ def render_geometry(
         visible_top=visible[3],
         cells_x=cells_x,
         cells_y=cells_y,
+        visible_cells_x=_cells_between(visible[0], visible[2], cells_x),
+        visible_cells_y=_cells_between(visible[1], visible[3], cells_y),
     )
+
+
+def _cells_between(low: float, high: float, cell_count: int) -> tuple[int, int]:
+    """The first and the last cell [-] of which more than a rounding error lies between two grid
+    coordinates [cells]."""
+    first = math.floor(low + _CELL_TOLERANCE)
+    last = math.ceil(high - _CELL_TOLERANCE) - 1
+    return max(first, 0), min(max(last, first), cell_count - 1)
 
 
 def check_value_range(value_range: tuple[float, float]) -> tuple[float, float]:
@@ -199,37 +216,15 @@ def pack_colormap(table: np.ndarray) -> np.ndarray:
     return np.ascontiguousarray(check_colormap(table)).view("<u4").reshape(-1).astype(np.uint32)
 
 
-def render_reference(
-    values: np.ndarray,
-    geometry: RenderGeometry,
-    colormap: np.ndarray,
-    value_range: ValueRange,
-) -> RenderedImage:
-    """The NumPy reference of ``Solver.render``, in float32 like the GPU (see module docstring).
-
-    Args:
-        values: the grid field [u] or [u²], indexed [ix, iy].
-        geometry: from ``render_geometry`` for this grid.
-        colormap: (N, 4) uint8 RGBA table.
-        value_range: (low, high), mapped to the first and last table entry, or an
-            AutomaticRange.
-    """
-    table = check_colormap(colormap)
-    values = np.asarray(values, dtype=np.float32)
+def _interpolated_pixels(values: np.ndarray, geometry: RenderGeometry) -> np.ndarray:
+    """The value of every pixel [height, width]: the mean of its interpolated samples (steps 2 and
+    3 of the module docstring). The arguments are those of ``render_reference``."""
     g = geometry
-    samples = g.samples_per_pixel
     f32 = np.float32
+    samples = g.samples_per_pixel
     columns = np.arange(g.width, dtype=f32)
     rows = np.arange(g.height, dtype=f32)
     offsets = (np.arange(samples, dtype=f32) + f32(0.5)) / f32(samples)  # [px] in the pixel
-    centre_x = f32(g.grid_left) + (columns + f32(0.5)) * f32(g.cells_per_pixel_x)  # [cells]
-    centre_y = f32(g.grid_bottom) + (rows + f32(0.5)) * f32(g.cells_per_pixel_y)  # [cells]
-    inside = (
-        (centre_y[:, None] >= f32(g.visible_bottom))
-        & (centre_y[:, None] <= f32(g.visible_top))
-        & (centre_x[None, :] >= f32(g.visible_left))
-        & (centre_x[None, :] <= f32(g.visible_right))
-    )  # [height, width]
     sample_x = f32(g.grid_left) + (columns[:, None] + offsets[None, :]) * f32(g.cells_per_pixel_x)
     sample_y = f32(g.grid_bottom) + (rows[:, None] + offsets[None, :]) * f32(g.cells_per_pixel_y)
     sample_x = np.clip(sample_x, f32(g.visible_left), f32(g.visible_right))  # [width, s]
@@ -248,18 +243,57 @@ def render_reference(
     iy_, next_iy_ = iy[:, :, None, None], next_iy[:, :, None, None]
     wx = weight_x[None, None, :, :]
     wy = weight_y[:, :, None, None]
-    interpolated = (f32(1.0) - wx) * (
+    sampled = (f32(1.0) - wx) * (
         (f32(1.0) - wy) * values[ix_, iy_] + wy * values[ix_, next_iy_]
     ) + wx * ((f32(1.0) - wy) * values[next_ix_, iy_] + wy * values[next_ix_, next_iy_])
-    mean = interpolated.sum(axis=(1, 3), dtype=f32) / f32(samples * samples)  # [height, width]
+    return sampled.sum(axis=(1, 3), dtype=f32) / f32(samples * samples)  # [height, width]
+
+
+def render_reference(
+    values: np.ndarray,
+    geometry: RenderGeometry,
+    colormap: np.ndarray,
+    value_range: ValueRange,
+    interpolated: bool = True,
+) -> RenderedImage:
+    """The NumPy reference of ``Solver.render``, in float32 like the GPU (see module docstring).
+
+    Args:
+        values: the grid field [u] or [u²], indexed [ix, iy].
+        geometry: from ``render_geometry`` for this grid.
+        colormap: (N, 4) uint8 RGBA table.
+        value_range: (low, high), mapped to the first and last table entry, or an
+            AutomaticRange.
+        interpolated: False: every pixel takes the value of the cell in which its centre lies.
+    """
+    table = check_colormap(colormap)
+    values = np.asarray(values, dtype=np.float32)
+    g = geometry
+    f32 = np.float32
+    columns = np.arange(g.width, dtype=f32)
+    rows = np.arange(g.height, dtype=f32)
+    centre_x = f32(g.grid_left) + (columns + f32(0.5)) * f32(g.cells_per_pixel_x)  # [cells]
+    centre_y = f32(g.grid_bottom) + (rows + f32(0.5)) * f32(g.cells_per_pixel_y)  # [cells]
+    inside = (
+        (centre_y[:, None] >= f32(g.visible_bottom))
+        & (centre_y[:, None] <= f32(g.visible_top))
+        & (centre_x[None, :] >= f32(g.visible_left))
+        & (centre_x[None, :] <= f32(g.visible_right))
+    )  # [height, width]
+    if interpolated:
+        pixels = _interpolated_pixels(values, g)
+    else:
+        ix = np.clip(np.floor(centre_x).astype(np.int64), *g.visible_cells_x)  # [width]
+        iy = np.clip(np.floor(centre_y).astype(np.int64), *g.visible_cells_y)  # [height]
+        pixels = values[ix[None, :], iy[:, None]]  # [height, width]
     if isinstance(value_range, AutomaticRange):
-        largest = np.max(np.abs(mean), where=inside, initial=f32(0.0))
+        largest = np.max(np.abs(pixels), where=inside, initial=f32(0.0))
         automatic_high = largest / f32(value_range.divisor)
         if automatic_high < SMALLEST_AUTOMATIC_RANGE:
             automatic_high = f32(0.0)
         value_range = value_range.range_up_to(float(automatic_high))
     low, high = check_value_range(value_range)
-    scaled = np.clip((mean - f32(low)) * f32(1.0 / (high - low)), f32(0.0), f32(1.0))
+    scaled = np.clip((pixels - f32(low)) * f32(1.0 / (high - low)), f32(0.0), f32(1.0))
     index = np.clip(
         (scaled * f32(table.shape[0] - 1) + f32(0.5)).astype(np.int64), 0, table.shape[0] - 1
     )

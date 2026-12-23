@@ -8,7 +8,7 @@ Usage:
     python tests/gui_scenarios.py [--project PATH] [--play-seconds SECONDS] [--screenshot PNG]
                                   [--size WIDTH HEIGHT] [--fullscreen] [--scale-mode MODE]
                                   [--drag INTERVAL [--reshape SIZE]] [--probes COUNT]
-                                  [--offscreen]
+                                  [--raw-values] [--offscreen]
     python tests/gui_scenarios.py --application [--offscreen]
     python tests/gui_scenarios.py --edits [--offscreen]
     python tests/gui_scenarios.py --follow [--project PATH] [--pause SECONDS] [--repeats COUNT]
@@ -20,6 +20,8 @@ Usage:
     python tests/gui_scenarios.py --axis [--tilt DEGREES] [--pictures FOLDER]
     python tests/gui_scenarios.py --snapping [--tilt DEGREES] [--pictures FOLDER]
     python tests/gui_scenarios.py --edges [--pictures FOLDER]
+    python tests/gui_scenarios.py --display [--pictures FOLDER]
+    python tests/gui_scenarios.py --readme --pictures docs/images
 
 Arguments:
     --project       Project file to open (str), default examples/plano_convex_lens.json
@@ -35,6 +37,7 @@ Arguments:
                     of the Scene
     --probes        add so many Probes (int), with the Scope open: upright ones, one along the beam
                     and one across the whole Scene. --drag then drags the first Probe
+    --raw-values    measure with the raw values switched on
     --offscreen     use Qt's offscreen platform: no window appears
     --application   run the application itself instead of measuring (see below)
     --edits         edit during and after Precomputes instead (see below)
@@ -52,9 +55,11 @@ Arguments:
     --axis          build and change an Optical Axis with the mouse instead (see below)
     --snapping      build a beam expander by dragging alone instead (see below)
     --edges         resize the Scene with the mouse instead (see below)
+    --display       try colormaps, raw values and grid cells instead (see below)
+    --readme        make the pictures of the README instead (see below)
     --tilt          with --axis or --snapping: the angle of the axis [°] (float), default 0
-    --pictures      with --scope, --axis, --snapping or --edges: save pictures of the windows there
-                    (str, path of a folder)
+    --pictures      with --scope, --axis, --snapping, --edges or --display: save pictures of the
+                    windows there (str, path of a folder). --readme needs it
 
 Measures the acceptance criteria of WP1.10, which WP2.2 keeps:
     - the longest stall of the GUI event loop during the Precompute (a 5 ms timer's late ticks),
@@ -99,6 +104,13 @@ mouse either, but the Builder needs a window that nothing covers.
 ``--edges`` drags the Edges of the Scene for WP3.17: shorter, longer, with the picture zoomed in and
 waves from before in it, with *Scale positions*, to the limit, and above the GPU memory.
 
+``--display`` goes through WP3.16 with real waves: raw values, whose colours it compares with the
+solver's state, together with the grid cells, inside and at the Edge of the Scene, every colormap of
+the Field view under the overlays, the narrowest window, and a Probe that snaps into the focus.
+
+``--readme`` takes the four pictures of the README as a user would see them. Run it again when the
+window looks different.
+
 ``--snapping`` does the same for WP3.13: a beam expander of two Lenses from the Builder, whose radii
 and distance are only dragged, a Point Source at the dot of a Lens, a node with the x of another
 one, and the eyepiece of the telescope.
@@ -134,6 +146,7 @@ def main() -> None:
     parser.add_argument("--drag", type=int, default=None)
     parser.add_argument("--reshape", default=None)
     parser.add_argument("--probes", type=int, default=0)
+    parser.add_argument("--raw-values", action="store_true")
     parser.add_argument("--offscreen", action="store_true")
     parser.add_argument("--application", action="store_true")
     parser.add_argument("--edits", action="store_true")
@@ -149,6 +162,8 @@ def main() -> None:
     parser.add_argument("--axis", action="store_true")
     parser.add_argument("--snapping", action="store_true")
     parser.add_argument("--edges", action="store_true")
+    parser.add_argument("--display", action="store_true")
+    parser.add_argument("--readme", action="store_true")
     parser.add_argument("--tilt", type=float, default=0.0)
     parser.add_argument("--pictures", type=Path, default=None)
     arguments = parser.parse_args()
@@ -173,6 +188,10 @@ def main() -> None:
             report = try_snapping(Path(folder), arguments.tilt, arguments.pictures)
         elif arguments.edges:
             report = try_edges(Path(folder), arguments.pictures)
+        elif arguments.display:
+            report = try_display(Path(folder), arguments.pictures)
+        elif arguments.readme:
+            report = take_readme_pictures(Path(folder), arguments.pictures)
         elif arguments.new_machine:
             report = start_on_a_new_machine(Path(folder))
         else:
@@ -304,6 +323,7 @@ def measure(arguments: argparse.Namespace, user_folder: Path) -> dict:
         player = window.player
         window.resize(*arguments.size)
         window.document.select(SCENE_PATH)  # fills the Properties panel (WP2.5)
+        window.raw_values_action.setChecked(arguments.raw_values)
         window.show()
         if arguments.fullscreen:
             window.toggle_fullscreen()
@@ -1700,6 +1720,234 @@ def try_edges(user_folder: Path, pictures: Path | None) -> dict:
     finally:
         desk.close()
     return report
+
+
+def try_display(user_folder: Path, pictures: Path | None) -> dict:
+    """The switches, the colormaps and a Probe in the focus, with real waves. Returns the report:
+    what was checked, and whether it was so."""
+    from gui_mouse import move, pixels, position, press, release
+    from PySide6.QtCore import QPointF
+
+    from wave_dojo.app import (
+        BuilderItem,
+        MarkKind,
+        NodeGroup,
+        NodePath,
+        add_node,
+        builder_node,
+        colormap_table,
+        scene_focal_marks,
+    )
+    from wave_dojo.model import FieldColormap
+
+    project = EditingDesk.lens_project()
+    scene = project.scene
+    for item, x, y in (
+        (BuilderItem.PROBE, 70e-6, 24e-6),
+        (BuilderItem.PROBE, 85e-6, 12e-6),
+        (BuilderItem.CONCAVE_MIRROR, 92e-6, 16.5e-6),
+        (BuilderItem.POINT_SOURCE, 20e-6, 28e-6),
+    ):
+        project = add_node(project, builder_node(item, scene, x, y)).project
+    desk = EditingDesk(user_folder, copied_calibration(user_folder), project)
+    window, document = desk.window, desk.window.document
+    view = window.views.field_view
+    checks: dict[str, bool] = {}
+    report: dict = {"status": "failed", "checks": checks}
+    dx = scene.cell_size * 1e6  # [µm]
+
+    def picture(name: str) -> None:
+        desk.wait(0.2)
+        if pictures is not None:
+            pictures.mkdir(parents=True, exist_ok=True)
+            window.grab().save(str(pictures / f"{name}.png"))
+
+    def field_of_the_state(simulation) -> tuple:
+        """The field [u] of the visible Scene. Runs on the worker's thread."""
+        medium = simulation.solver.medium
+        margins = [round(-origin / medium.cell_size) for origin in medium.origin]  # [cells]
+        sizes = [round(size / medium.cell_size) for size in medium.visible_size]  # [cells]
+        part = tuple(
+            slice(margin, margin + size) for margin, size in zip(margins, sizes, strict=True)
+        )
+        return simulation.step_number, simulation.solver.get_state().field[part]
+
+    def every_cell_has_its_colour() -> bool:
+        """Between the lines of the grid, each cell in the Field view has the one colour of its own
+        value in the solver, as far as there is no glass over it."""
+        step_number, field = desk.worker.submit(field_of_the_state).result(timeout=10)
+        frame = window.player.last_frame
+        if frame.request.step_number != step_number:
+            return False
+        low, high = frame.images[0].value_range  # [u]
+        table = colormap_table(frame.request.views[0].colormap).astype(int)
+        cells, image = view.cells_item.cells, pixels(view).astype(int)
+        looked_at, area = 0, view.view_box.sceneBoundingRect()  # [px]
+        # the ticks of the axes reach into the outermost cells on the left and at the bottom
+        for column in range(2, cells.shape[0]):
+            for row in range(2, cells.shape[1]):
+                if cells.coefficient[column, row] != 1.0 or cells.damping[column, row] != 0.0:
+                    continue
+                left, bottom = cells.left * 1e6 + column * dx, cells.bottom * 1e6 + row * dx
+                corners = [
+                    view.view_box.mapViewToScene(QPointF(left + one * dx, bottom + one * dx))
+                    for one in (0, 1)
+                ]
+                if not all(area.contains(corner) for corner in corners):
+                    continue  # the view cuts it off
+                seen = image[
+                    int(corners[1].y()) + 2 : int(corners[0].y()) - 1,
+                    int(corners[0].x()) + 2 : int(corners[1].x()) - 1,
+                ]
+                value = field[round(left / dx), round(bottom / dx)]
+                share = np.clip((value - low) / (high - low), 0.0, 1.0)  # [-]
+                if np.abs(seen - table[int(share * 256 + 0.5), :3]).max() > 2:
+                    return False
+                looked_at += 1
+        report["cells_compared"] = report.get("cells_compared", 0) + looked_at
+        return looked_at > 100
+
+    try:
+        window.start()
+        desk.wait_until(desk.shows_the_present_scene)
+        window.player.pause()
+        window.player.seek(round(0.7 * window.result.last_step))
+        desk.wait(0.3)
+        picture("01_default")
+        for colormap in FieldColormap:
+            window.change_display(field_colormap=colormap)
+            window.document.select(NodePath(NodeGroup.OPTICAL_ELEMENTS, 0))
+            picture(f"02_{colormap}")
+        window.change_display(field_colormap=FieldColormap.RED_BLACK_BLUE)
+        window.document.select(None)
+        window.overlays_action.setChecked(False)
+        for name, centre, pixels_per_cell in (
+            ("inside", (60.0, 16.5), 14.3),
+            ("at the rim", (31.0, 19.0), 16.0),
+            ("at the Edge", (99.0, 33.0), 12.7),
+        ):
+            window.views.show_area(centre, dx / pixels_per_cell)
+            window.raw_values_action.setChecked(False)
+            window.grid_cells_action.setChecked(True)
+            picture(f"03_{name}_interpolated")
+            view.header.raw_values_button.click()
+            picture(f"03_{name}_raw")
+            checks[f"cells {name}"] = every_cell_has_its_colour()
+        for colormap in FieldColormap:
+            window.change_display(field_colormap=colormap)
+            window.views.show_area((31.0, 19.0), dx / 16.0)
+            picture(f"04_cells_{colormap}")
+        window.change_display(field_colormap=FieldColormap.RED_BLACK_BLUE)
+        window.grid_cells_action.setChecked(False)
+        window.views.show_area((60.0, 16.5), dx / 14.3)
+        picture("05_raw_without_cells")
+        window.views.fit_scene()
+        picture("06_raw_zoomed_out")
+        window.raw_values_action.setChecked(False)
+        window.overlays_action.setChecked(True)
+
+        # a Probe into the focus of the Lens
+        path = NodePath(NodeGroup.PROBES, 0)
+        window.document.select(path)
+        dots = [
+            mark
+            for mark in scene_focal_marks(document.project.scene)
+            if mark.kind is MarkKind.EXPECTED_FOCUS and mark.x < 90e-6
+        ]
+        mark = max(dots, key=lambda dot: dot.x)  # the Lens's, behind that of the mirror
+        start, goal = position(view, 70e-6, 24e-6), position(view, mark.x, mark.y)
+        press(view, start)
+        for share in np.linspace(0.1, 1.0, 10):
+            move(view, start + (goal + QPointF(3, 2) - start) * share)
+            desk.wait(0.03)
+        picture("07_probe_before_release")
+        window.scope.grab().save(str(pictures / "07_scope.png")) if pictures else None
+        checks["the status bar says so"] = "expected focus" in window.statusBar().currentMessage()
+        release(view, goal + QPointF(3, 2))
+        pose = document.project.scene.probes[0].pose
+        checks["the Probe is in the focus"] = np.allclose(
+            (pose.x, pose.y), (mark.x, mark.y), rtol=0, atol=1e-12
+        )
+        window.scope.close()
+        window.resize(window.minimumSizeHint())
+        desk.wait(0.3)
+        report["narrowest"] = [view.width() for view in window.views.views]  # [px]
+        picture("08_narrowest")
+        for name, passed in checks.items():
+            checks[name] = bool(passed)
+        report["status"] = "ok" if all(checks.values()) else "some checks failed"
+    finally:
+        desk.close()
+    return report
+
+
+def take_readme_pictures(user_folder: Path, pictures: Path) -> dict:
+    """The editor, a drag from the Builder, and both showcases, each with its waves."""
+    from gui_mouse import SOURCE_PATH, carry_item, position
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtGui import QPainter
+    from PySide6.QtTest import QTest
+
+    from wave_dojo.app import (
+        BuilderItem,
+        NodeGroup,
+        NodePath,
+        add_node,
+        builder_node,
+        new_project,
+    )
+    from wave_dojo.model.project_json import load_project
+
+    first_element = NodePath(NodeGroup.OPTICAL_ELEMENTS, 0)
+    project = new_project(1800)
+    middle = project.scene.height / 2  # [m]
+    source = builder_node(BuilderItem.LINE_SOURCE, project.scene, 5e-6, middle)
+    project = add_node(project, source).project
+    desk = EditingDesk(user_folder, copied_calibration(user_folder), project)
+    window, view = desk.window, desk.window.views.field_view
+
+    def show(project, path, share: float) -> None:
+        """Open a Project, select a node, and go to a share [-] of the run."""
+        window.document.open(project)
+        window.document.select(path)
+        desk.wait_until(desk.shows_the_present_scene)
+        window.player.pause()
+        window.player.seek(round(share * window.result.last_step))
+        desk.wait(0.5)
+
+    def save(name: str) -> None:
+        picture = window.grab()
+        if window.scope.isVisible():
+            painter = QPainter(picture)
+            place = window.rect().bottomRight() - QPoint(384, 420)  # [px]
+            window.scope.resize(380, 400)
+            desk.wait(0.2)
+            painter.drawPixmap(place, window.scope.grab())
+            painter.end()
+        picture.save(str(pictures / f"{name}.png"))
+
+    try:
+        window.resize(1600, 900)
+        window.start()
+        window.activateWindow()
+        show(project, SOURCE_PATH, 0.8)
+        carry_item(window, BuilderItem.BICONVEX_LENS, view, position(view, 24.8e-6, middle))
+        # an item asks Qt what is below the cursor, which may be another program's window
+        window.views.dragging.move_to(
+            24.8e-6, middle, view.plot_widget.shown_part(), straight=False, exact=False
+        )
+        desk.wait(0.2)
+        save("dragging")
+        QTest.keyClick(view.plot_widget, Qt.Key.Key_Escape)
+        lens = builder_node(BuilderItem.BICONVEX_LENS, project.scene, 24.8e-6, middle)
+        show(add_node(project, lens).project, first_element, 0.8)
+        save("editor")
+        for name in ("cooke_triplet", "telescope"):
+            show(load_project(ROOT / f"examples/{name}.json"), first_element, 0.98)
+            save(name)
+    finally:
+        desk.close()
+    return {"status": "ok"}
 
 
 def try_snapping(user_folder: Path, tilt: float, pictures: Path | None) -> dict:

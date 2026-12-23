@@ -338,6 +338,9 @@ class EditorWindow(QMainWindow):
         self.grid_cells_action = view_menu.addAction("&Grid cells")
         self.grid_cells_action.setCheckable(True)
         self.grid_cells_action.toggled.connect(self.views.set_grid_cells_visible)
+        self.raw_values_action = view_menu.addAction("&Raw values")
+        self.raw_values_action.setCheckable(True)
+        self.raw_values_action.toggled.connect(self.views.set_raw_values_visible)
         view_menu.addAction("F&ullscreen", QKeySequence(Qt.Key.Key_F11), self.toggle_fullscreen)
 
         self.help_window: HelpWindow | None = None  # built when it is first asked for
@@ -411,6 +414,12 @@ class EditorWindow(QMainWindow):
             lambda display, scale_mode: with_scale_mode(display, quantity, scale_mode),
         )
         connect(header.link_toggled, with_linked_views)
+        for button, action in (
+            (header.grid_cells_button, self.grid_cells_action),
+            (header.raw_values_button, self.raw_values_action),
+        ):
+            button.clicked.connect(action.trigger)
+            action.toggled.connect(button.setChecked)
         header.close_clicked.connect(lambda: self.set_view_visible(quantity, False))
         (other,) = set(Quantity) - {quantity}
         header.reopen_clicked.connect(lambda: self.set_view_visible(other, True))

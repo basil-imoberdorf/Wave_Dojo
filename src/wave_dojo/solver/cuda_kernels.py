@@ -143,6 +143,10 @@ class RenderArguments(ctypes.Structure):
         ("height", ctypes.c_int),
         ("samples_per_pixel", ctypes.c_int),
         ("colormap_size", ctypes.c_int),
+        ("first_visible_x", ctypes.c_int),
+        ("first_visible_y", ctypes.c_int),
+        ("last_visible_x", ctypes.c_int),
+        ("last_visible_y", ctypes.c_int),
         ("grid_left", ctypes.c_float),
         ("grid_bottom", ctypes.c_float),
         ("cells_per_pixel_x", ctypes.c_float),
@@ -220,7 +224,7 @@ def compiled_hash() -> str:
 
 
 class WaveKernels:
-    """The four kernels, ready to launch in the current CUDA context."""
+    """The five kernels, ready to launch in the current CUDA context."""
 
     def __init__(self) -> None:
         module = load_module(COMPILED_FILE.read_text(encoding="utf-8"))
@@ -228,6 +232,7 @@ class WaveKernels:
         # memory runs along the grid's y axis first, and so do the threads and the blocks
         self.tile_step = Kernel(module, "tile_step", (TILE_CELLS[1], threads_along_x))
         self.render_values = Kernel(module, "render_values", (16, 16))
+        self.render_raw_values = Kernel(module, "render_raw_values", (16, 16))
         self.render_colours = Kernel(module, "render_colours", (256, 1))
         self.sample_line = Kernel(module, "sample_line", (256, 1))
 

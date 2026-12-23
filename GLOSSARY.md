@@ -143,6 +143,10 @@ _Avoid_: Bounding box, light cone, wavefront
 One displayed image of the Field view or Intensity view. Frames are computed for display and never stored.
 _Avoid_: Time step (a Frame usually spans several)
 
+**Raw values**:
+A way to draw Frames in which every pixel has the value of the one grid cell it lies in. By default the values are interpolated between the cells, and averaged when zoomed out.
+_Avoid_: Nearest neighbour, pixelated, unprocessed
+
 **Preview**:
 A Frame shown while the Precompute it belongs to is still running. It shows the moment on screen, or the waves on their way to it if that takes long.
 _Avoid_: Draft, partial Frame, intermediate result

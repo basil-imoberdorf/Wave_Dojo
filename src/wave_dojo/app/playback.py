@@ -190,6 +190,7 @@ class ViewRequest:
     # [u] or [u²] A_max or A_max² of the Scene, in which the colour bar gives the range
     scale_unit: float = 1.0
     with_cells: bool = False  # whether to bring the grid cells in the view along
+    interpolated: bool = True  # False: the raw value of the cell that a pixel lies in
 
 
 @dataclass(frozen=True)
@@ -241,6 +242,7 @@ def draw_frame(solver: Solver, request: FrameRequest, start: float | None = None
             view.quantity,
             colormap_table(view.colormap),
             view.value_range,
+            view.interpolated,
         )
         for view in request.views
     )

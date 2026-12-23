@@ -43,6 +43,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from wave_dojo.app import (  # noqa: E402
     BuilderItem,
+    MarkKind,
     NodeGroup,
     NodePath,
     OverlayStyle,
@@ -53,6 +54,7 @@ from wave_dojo.app import (  # noqa: E402
     move_node_down,
     node_at,
     replace_node,
+    scene_focal_marks,
     switch_node,
 )
 from wave_dojo.gui import scope_plot  # noqa: E402
@@ -411,6 +413,43 @@ def test_the_curve_follows_a_probe_that_is_stretched_and_goes_back_when_that_is_
     QTest.qWait(60)
     release(view, start)
     assert_shows(curves_of(window)["Midst"], MIDST)
+
+
+def test_a_probe_snaps_into_the_focus_and_its_curve_with_it(window):
+    """The curve is the one along the place in the focus, not the one under the cursor."""
+    document, view = window.document, window.views.field_view
+    marks = [
+        mark
+        for mark in scene_focal_marks(document.project.scene)
+        if mark.kind is MarkKind.EXPECTED_FOCUS and mark.x > 30e-6
+    ]
+    (dot,) = marks  # [m] of the Lens at 30 µm, behind it
+    turned = replace(UPPER, pose=replace(UPPER.pose, angle=0.4))
+    document.apply(replace_node(document.project, FIRST, turned))
+    document.select(FIRST)
+    settle()
+    start, goal = (position(view, *point) for point in ((80e-6, 20e-6), (dot.x, dot.y)))
+    press(view, start)
+    move(view, goal + QPointF(3, 0))
+    QTest.qWait(60)
+    path, dragged = window.views.dragging.dragged
+    assert path == FIRST and (dragged.pose.x, dragged.pose.y) == pytest.approx(
+        (dot.x, dot.y), rel=0, abs=1e-12
+    )
+    assert (dragged.pose.angle, dragged.length) == (0.4, UPPER.length)
+    (line,) = [line for line in window.player.last_frame.request.probes if line.index == 0]
+    assert line in window.views.probe_lines()
+    ends = [
+        (one + other) / 2 for one, other in zip(line.start, line.end, strict=True)
+    ]  # [m] the middle of what the Scope shows
+    assert ends == pytest.approx([dot.x, dot.y], rel=0, abs=1e-12)
+    assert "at the expected focus of" in window.statusBar().currentMessage()
+    move(view, goal + QPointF(3, 0), modifiers=Qt.KeyboardModifier.AltModifier)
+    assert abs(window.views.dragging.dragged[1].pose.x - dot.x) > 1e-8
+    release(view, goal + QPointF(3, 0))
+    settle()
+    probe = document.project.scene.probes[0]
+    assert (probe.pose.x, probe.pose.y) == pytest.approx((dot.x, dot.y), rel=0, abs=1e-12)
 
 
 def test_a_new_probe_has_a_curve_as_soon_as_it_is_over_a_view(window):

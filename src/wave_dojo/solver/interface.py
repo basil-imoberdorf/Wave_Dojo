@@ -432,6 +432,7 @@ class Solver(ABC):
         quantity: Quantity,
         colormap: np.ndarray,
         value_range: ValueRange,
+        interpolated: bool = True,
     ) -> RenderedImage:
         """An RGBA image of u or I over a rectangle of the Scene (SPEC §4), computed where the
         field lives so that only the screen-sized image crosses to the host.
@@ -443,6 +444,8 @@ class Solver(ABC):
             colormap: (N, 4) uint8 RGBA table, entry 0 for low and entry N − 1 for high.
             value_range: (low, high) in the quantity's unit; values beyond are clamped. An
                 ``AutomaticRange`` takes it from the largest value in the image instead.
+            interpolated: False gives every pixel the value of the one cell in which its centre
+                lies, without interpolation or averaging.
 
         Returns: the (height, width, 4) uint8 pixels, row 0 at the bottom of the view, and the
         range they were coloured with. Pixels outside the visible Scene are transparent. The

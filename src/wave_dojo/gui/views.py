@@ -26,6 +26,8 @@ the colour bar in the header always belongs to the image below it.
 switch is off, no request asks for them and no ``CellsItem`` exists. A note in the corner of the
 plot says why none are to be seen.
 
+**Raw values** (``interpolated`` is False) are drawn by the solver, so only the request changes.
+
 ``LinkedViews`` stacks the two views and keeps them at the same zoom. It shows a Project: its
 Scene's size and overlays, its Display settings, and Frames of it. The overlays are always the
 present Scene's, also over an Outdated Frame.
@@ -276,6 +278,7 @@ class WaveView(QWidget):
         self.view_box.addItem(self.frame_item)
         self.plot_widget.frame_item = self.frame_item
         self.cells_item: CellsItem | None = None  # only while the grid cells are switched on
+        self.interpolated = True  # False: Frames show the raw value of each cell
         self._outline = QGraphicsRectItem()
         pen = QPen(SCENE_OUTLINE)
         pen.setCosmetic(True)  # one screen pixel wide at any zoom
@@ -368,6 +371,7 @@ class WaveView(QWidget):
             scale_unit=unit,
             with_cells=self.cells_item is not None
             and cells_are_large_enough(project.scene.cell_size, self.scale() * MICROMETRE),
+            interpolated=self.interpolated,
         )
 
     def show_grid_cells(self, visible: bool) -> None:
@@ -581,6 +585,12 @@ class LinkedViews(QSplitter):
         """Show or hide the grid cells in both views. They come with the next Frame."""
         for view in self.views:
             view.show_grid_cells(visible)
+
+    def set_raw_values_visible(self, visible: bool) -> None:
+        """Show the raw value of each cell in both views, or interpolate between them. It comes with
+        the next Frame."""
+        for view in self.views:
+            view.interpolated = not visible
 
     def _repaint(self) -> None:
         for view in self.views:

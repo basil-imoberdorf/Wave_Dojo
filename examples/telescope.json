@@ -206,7 +206,7 @@
     "auto_precompute": true
   },
   "display": {
-    "field_colormap": "wildfire",
+    "field_colormap": "red_black_blue",
     "intensity_colormap": "magma",
     "gain": 0.6,
     "scale_mode": "fixed",

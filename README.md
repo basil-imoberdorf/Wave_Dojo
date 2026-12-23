@@ -37,9 +37,10 @@ While the new waves are being computed, the old ones are shown in grey with stri
 - **Optical design.** Put Lenses and mirrors on an *Optical Axis*: they stay lined up, and you move them along it. Select the axis to see where all its Lenses together focus. Touching Lenses can be cemented.
 - **Snapping.** What you drag jumps to the middle of the Scene, to the line of an axis, to focal points and to the place of other items. So a telescope can be focused by dragging alone.
 - **Before and after.** Switch any Lens, mirror or Source off and on again with the eye in the Project tree or with H.
-- **Probes.** Drag a *Probe* across a focus, and a small window, the *Scope*, plots the wave along it while it moves.
+- **Probes.** Drag a *Probe* across a focus or let it snap into it, and a small window, the *Scope*, plots the wave along it while it moves.
 - **Surfaces that aren't circles:** a parabolic mirror and an aspheric Lens are in the Builder.
-- **The grid itself:** *View → Grid cells* shows what the waves are computed on.
+- **The grid itself:** two buttons above each view show the cells that the waves are computed on, and the raw value of each cell instead of a smooth picture.
+- **Colormaps:** six for the field and five for the intensity. In all six, crests and troughs differ in colour, and zero is black or white.
 
 **All controls, what the picture can't show, and what the examples are about** are in the help: press F1, or [read it here](src/wave_dojo/gui/help.md).
 

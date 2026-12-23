@@ -319,6 +319,78 @@ def test_an_impossible_automatic_range_is_rejected(fallback, divisor):
         AutomaticRange(fallback=fallback, divisor=divisor)
 
 
+# ============================================
+# RAW VALUES (WP3.16)
+# ============================================
+
+
+@pytest.mark.parametrize("value_range", ["fixed", "automatic"])
+@pytest.mark.parametrize("quantity", list(Quantity))
+@pytest.mark.parametrize(("view_cells", "output_size"), VIEWS_AND_SIZES)
+def test_raw_values_of_the_gpu_are_those_of_the_reference(
+    wave_and_solver, view_cells, output_size, quantity, value_range
+):
+    field, solver = wave_and_solver
+    view = tuple(value * CELL_SIZE for value in view_cells)
+    values, fallback = (
+        (field, FIELD_FALLBACK) if quantity is Quantity.FIELD else (field**2, INTENSITY_FALLBACK)
+    )
+    if value_range == "automatic":
+        fallback = AutomaticRange(fallback=fallback, divisor=1.3)
+    image = solver.render(view, output_size, quantity, index_table(), fallback, False)
+    geometry = solver.render_geometry(view, output_size)
+    reference = render_reference(values, geometry, index_table(), fallback, False)
+    assert image.value_range == reference.value_range  # one cell's own value, so without rounding
+    assert_same_image(image, reference)
+
+
+def test_every_pixel_of_a_cell_has_the_colour_of_its_own_value(make_solver):
+    """Compared with the solver's state, without the reference. The view cuts cells on all sides,
+    and reaches beyond the Scene at the right, where a cell of the Sponge Layer follows."""
+    medium = open_medium((60, 50), sponge_cells=10)  # visible: cells 0 to 39 and 0 to 29
+    rng = np.random.default_rng(3)
+    field = rng.uniform(-1.0, 1.0, medium.shape).astype(np.float32)
+    solver = make_solver(medium, field)
+    state = solver.get_state().field
+    pixels_per_cell = 20
+    left, bottom, width, height = 33.35, 11.85, 8, 5  # [cells]
+    view = tuple(value * CELL_SIZE for value in (left, bottom, left + width, bottom + height))
+    size = (width * pixels_per_cell, height * pixels_per_cell)
+    index = decode(solver.render(view, size, Quantity.FIELD, index_table(), (-1, 1), False))
+    for row in range(size[1]):
+        iy = int(np.floor(bottom + (row + 0.5) / pixels_per_cell))
+        for column in range(size[0]):
+            ix = int(np.floor(left + (column + 0.5) / pixels_per_cell))
+            expected = -1
+            if ix < 40:
+                expected = int((state[10 + ix, 10 + iy] + 1.0) / 2.0 * 256 + 0.5)
+            assert index[row, column] == expected, (ix, iy)
+
+
+def test_raw_values_stay_inside_the_scene_on_its_very_edge(make_solver):
+    """A pixel whose centre lies exactly on the Edge shows the last cell of the Scene, not the first
+    one of the Sponge Layer."""
+    medium = open_medium((40, 40), sponge_cells=10)  # visible Scene: 20 × 20 cells
+    field = np.full(medium.shape, 1.0, dtype=np.float32)
+    field[10:30, 10:30] = -1.0
+    solver = make_solver(medium, field)
+    # 1 pixel per cell, shifted by half a cell: the centres lie on 0, 1, ... 20
+    view = tuple(value * CELL_SIZE for value in (-0.5, -0.5, 20.5, 20.5))
+    index = decode(solver.render(view, (21, 21), Quantity.FIELD, index_table(), (-1, 1), False))
+    assert set(np.unique(index)) <= {0, -1}  # rounding may put a centre beyond the Edge
+    assert np.all(index[1:-1, 1:-1] == 0)
+
+
+def test_zoomed_out_raw_values_are_not_averaged(make_solver):
+    medium = open_medium((128, 16))
+    field = np.where(np.arange(128) % 2 == 0, 1.0, -1.0)[:, None] * np.ones((1, 16))
+    solver = make_solver(medium, field.astype(np.float32))
+    view = (0.0, 0.0, 128 * CELL_SIZE, 16 * CELL_SIZE)
+    # 3.2 cells per pixel: every value is that of a cell, and never their mean
+    index = decode(solver.render(view, (40, 5), Quantity.FIELD, index_table(), (-1, 1), False))
+    assert set(np.unique(index)) == {0, 256}
+
+
 def test_colormap_packing_reads_rgba_byte_by_byte():
     table = np.array([[1, 2, 3, 4], [250, 251, 252, 253]], dtype=np.uint8)
     packed = pack_colormap(table)

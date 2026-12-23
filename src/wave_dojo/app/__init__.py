@@ -69,7 +69,13 @@ from wave_dojo.app.checkpoints import (
     checkpoint_memory,
     plan_checkpoints,
 )
-from wave_dojo.app.colormaps import COLORMAP_NAMES, TABLE_SIZE, Colormap, colormap_table
+from wave_dojo.app.colormaps import (
+    COLORMAP_DESCRIPTIONS,
+    COLORMAP_NAMES,
+    TABLE_SIZE,
+    Colormap,
+    colormap_table,
+)
 from wave_dojo.app.conversions import (
     absorption_length_from_damping,
     cells_per_vacuum_wavelength,
@@ -253,6 +259,7 @@ __all__ = [
     "AUTOMATIC_TIME_LIMIT",
     "BUILDER_GROUPS",
     "CHECKPOINT_BYTES_PER_CELL",
+    "COLORMAP_DESCRIPTIONS",
     "COLORMAP_NAMES",
     "DISPLAY_PATH",
     "EDIT_DELAY",

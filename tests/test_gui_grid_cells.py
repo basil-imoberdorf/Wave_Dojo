@@ -70,7 +70,7 @@ class RasterizingWorker(FakeWorker):
     def submit(self, function, request) -> Future:
         solver = SimpleNamespace(
             medium=self.medium,
-            render=lambda view, size, quantity, colormap, value_range: self.render(
+            render=lambda view, size, quantity, colormap, value_range, interpolated: self.render(
                 request.step_number, size, value_range
             ),
         )

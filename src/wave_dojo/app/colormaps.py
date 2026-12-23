@@ -12,12 +12,24 @@ Sources and licences:
 - Red-Black-Blue and Red-White-Blue: defined here, taken from nowhere, so no licence applies. Red
   and blue anchors at the same distance from the centre have the same CIELAB lightness, so a
   crest and a trough of the same height look equally strong.
+- Icefire: Michael Waskom, seaborn 0.13.2 (``seaborn/cm.py``), BSD licence.
+- Managua and Vanimo: Fabio Crameri, Scientific colour maps 8.0 (doi 10.5281/zenodo.8035877), MIT
+  licence, from the package cmcrameri 1.9. Version 9.0 of 2026 has a duller Vanimo. Both are
+  reversed here, so that crests have the warmer colour, as in all others.
 - jet: the piecewise linear colormap known from MATLAB, computed from its corner points (each
   channel rises, stays at 1 and falls between multiples of 1/8). No data file was copied.
 - magma, inferno, plasma, viridis: Nathaniel J. Smith, Stéfan van der Walt and (viridis) Eric
   Firing, the matplotlib colormaps, released under CC0 (public domain). Anchors sampled from the
   256-entry tables that pyqtgraph ships, whose file headers state the licence; expanding them
   again reproduces those tables within 1.5/255.
+
+``colormap_licences.txt`` holds the texts of the MIT and BSD licences, which have to go along.
+
+**Moved to black.** The centres of Icefire, Vanimo and Managua are not quite black: (31, 30, 30),
+(26, 21, 19) and even a dark purple (87, 41, 72) of 255. A Scene at rest would be grey or purple. So
+the colour of the centre is subtracted there, and less and less of it towards the ends, which stay
+as they are: c'(t) = c(t) − (1 − |t|) c(0), with t from −1 to 1. The lightness still rises all the
+way on both sides (tests). The anchors were sampled from the 256 entries before that.
 """
 
 from functools import cache
@@ -75,6 +87,90 @@ JET_ANCHORS = np.array(
         [0.0, 0.0, 0.5], [0.0, 0.0, 1.0], [0.0, 0.5, 1.0],
         [0.0, 1.0, 1.0], [0.5, 1.0, 0.5], [1.0, 1.0, 0.0],
         [1.0, 0.5, 0.0], [1.0, 0.0, 0.0], [0.5, 0.0, 0.0],
+    ]
+)  # fmt: skip
+
+# Diverging, black at the centre: troughs blue to pale green, crests red to pale orange.
+ICEFIRE_ANCHORS = np.array(
+    [
+        [0.739, 0.904, 0.858], [0.693, 0.869, 0.843], [0.646, 0.835, 0.829],
+        [0.598, 0.802, 0.816], [0.549, 0.769, 0.804], [0.499, 0.737, 0.794],
+        [0.448, 0.706, 0.785], [0.396, 0.674, 0.779], [0.346, 0.642, 0.775],
+        [0.301, 0.609, 0.771], [0.259, 0.575, 0.769], [0.223, 0.540, 0.767],
+        [0.191, 0.505, 0.767], [0.168, 0.468, 0.767], [0.162, 0.429, 0.763],
+        [0.173, 0.388, 0.750], [0.192, 0.348, 0.724], [0.207, 0.309, 0.686],
+        [0.216, 0.272, 0.640], [0.216, 0.240, 0.582], [0.207, 0.213, 0.518],
+        [0.191, 0.189, 0.454], [0.171, 0.165, 0.391], [0.149, 0.143, 0.332],
+        [0.126, 0.121, 0.277], [0.103, 0.099, 0.226], [0.080, 0.079, 0.179],
+        [0.059, 0.059, 0.136], [0.040, 0.041, 0.097], [0.025, 0.026, 0.064],
+        [0.012, 0.014, 0.036], [0.004, 0.005, 0.015], [0.000, 0.000, 0.000],
+        [0.018, 0.002, 0.004], [0.042, 0.006, 0.013], [0.070, 0.013, 0.025],
+        [0.103, 0.023, 0.039], [0.139, 0.034, 0.057], [0.178, 0.046, 0.076],
+        [0.220, 0.057, 0.096], [0.264, 0.069, 0.117], [0.310, 0.080, 0.137],
+        [0.357, 0.090, 0.156], [0.407, 0.098, 0.173], [0.457, 0.105, 0.187],
+        [0.508, 0.111, 0.197], [0.560, 0.117, 0.202], [0.609, 0.127, 0.200],
+        [0.655, 0.145, 0.193], [0.699, 0.168, 0.184], [0.738, 0.197, 0.174],
+        [0.774, 0.232, 0.166], [0.805, 0.272, 0.161], [0.834, 0.314, 0.160],
+        [0.860, 0.358, 0.165], [0.881, 0.405, 0.181], [0.898, 0.454, 0.213],
+        [0.912, 0.503, 0.258], [0.925, 0.551, 0.311], [0.938, 0.598, 0.369],
+        [0.951, 0.645, 0.430], [0.963, 0.691, 0.491], [0.975, 0.738, 0.553],
+        [0.987, 0.784, 0.614], [0.999, 0.831, 0.676],
+    ]
+)  # fmt: skip
+
+# Diverging, black at the centre: troughs light blue, crests orange.
+MANAGUA_ANCHORS = np.array(
+    [
+        [0.504, 0.907, 1.000], [0.483, 0.870, 0.972], [0.461, 0.834, 0.945],
+        [0.440, 0.798, 0.918], [0.418, 0.762, 0.891], [0.397, 0.728, 0.864],
+        [0.376, 0.693, 0.837], [0.355, 0.660, 0.810], [0.334, 0.627, 0.783],
+        [0.313, 0.594, 0.756], [0.292, 0.562, 0.729], [0.271, 0.530, 0.702],
+        [0.251, 0.499, 0.675], [0.230, 0.469, 0.647], [0.210, 0.439, 0.619],
+        [0.191, 0.409, 0.591], [0.171, 0.380, 0.562], [0.153, 0.352, 0.532],
+        [0.134, 0.323, 0.501], [0.116, 0.294, 0.469], [0.099, 0.266, 0.435],
+        [0.083, 0.237, 0.400], [0.068, 0.209, 0.363], [0.054, 0.181, 0.326],
+        [0.041, 0.154, 0.287], [0.030, 0.128, 0.248], [0.020, 0.103, 0.209],
+        [0.012, 0.080, 0.170], [0.006, 0.059, 0.132], [0.001, 0.040, 0.096],
+        [0.000, 0.024, 0.061], [0.000, 0.010, 0.029], [0.000, 0.000, 0.000],
+        [0.025, 0.003, 0.000], [0.053, 0.009, 0.000], [0.082, 0.019, 0.000],
+        [0.113, 0.031, 0.000], [0.146, 0.046, 0.000], [0.180, 0.063, 0.000],
+        [0.215, 0.082, 0.001], [0.250, 0.103, 0.011], [0.286, 0.126, 0.022],
+        [0.322, 0.150, 0.034], [0.357, 0.174, 0.047], [0.392, 0.200, 0.060],
+        [0.426, 0.225, 0.075], [0.459, 0.251, 0.090], [0.491, 0.278, 0.105],
+        [0.522, 0.304, 0.120], [0.553, 0.331, 0.136], [0.584, 0.359, 0.152],
+        [0.614, 0.387, 0.169], [0.643, 0.415, 0.185], [0.673, 0.445, 0.202],
+        [0.703, 0.475, 0.220], [0.732, 0.506, 0.237], [0.762, 0.537, 0.255],
+        [0.791, 0.569, 0.273], [0.821, 0.602, 0.291], [0.850, 0.635, 0.309],
+        [0.880, 0.669, 0.328], [0.910, 0.704, 0.346], [0.940, 0.739, 0.365],
+        [0.970, 0.776, 0.385], [1.000, 0.813, 0.404],
+    ]
+)  # fmt: skip
+
+# Diverging, black at the centre: troughs green, crests pink.
+VANIMO_ANCHORS = np.array(
+    [
+        [0.745, 0.991, 0.647], [0.708, 0.946, 0.584], [0.672, 0.902, 0.523],
+        [0.635, 0.858, 0.465], [0.600, 0.815, 0.412], [0.565, 0.773, 0.364],
+        [0.531, 0.732, 0.322], [0.499, 0.693, 0.285], [0.468, 0.655, 0.253],
+        [0.439, 0.619, 0.225], [0.412, 0.584, 0.202], [0.386, 0.551, 0.182],
+        [0.361, 0.519, 0.165], [0.337, 0.489, 0.150], [0.314, 0.459, 0.137],
+        [0.292, 0.430, 0.124], [0.269, 0.400, 0.112], [0.245, 0.369, 0.101],
+        [0.222, 0.338, 0.089], [0.198, 0.306, 0.078], [0.174, 0.275, 0.067],
+        [0.151, 0.243, 0.057], [0.128, 0.211, 0.047], [0.106, 0.180, 0.037],
+        [0.085, 0.150, 0.029], [0.065, 0.122, 0.021], [0.048, 0.095, 0.014],
+        [0.033, 0.072, 0.008], [0.021, 0.051, 0.002], [0.012, 0.034, 0.000],
+        [0.005, 0.019, 0.000], [0.001, 0.009, 0.000], [0.000, 0.000, 0.000],
+        [0.008, 0.000, 0.009], [0.019, 0.000, 0.021], [0.034, 0.002, 0.035],
+        [0.054, 0.007, 0.053], [0.078, 0.013, 0.074], [0.107, 0.022, 0.100],
+        [0.140, 0.032, 0.129], [0.178, 0.045, 0.161], [0.219, 0.059, 0.197],
+        [0.263, 0.076, 0.234], [0.307, 0.094, 0.273], [0.352, 0.113, 0.313],
+        [0.397, 0.134, 0.352], [0.441, 0.156, 0.391], [0.483, 0.180, 0.429],
+        [0.524, 0.205, 0.466], [0.562, 0.231, 0.501], [0.598, 0.258, 0.535],
+        [0.631, 0.286, 0.567], [0.663, 0.315, 0.598], [0.693, 0.346, 0.629],
+        [0.722, 0.379, 0.659], [0.751, 0.414, 0.691], [0.779, 0.451, 0.722],
+        [0.808, 0.490, 0.754], [0.835, 0.531, 0.786], [0.863, 0.573, 0.819],
+        [0.891, 0.617, 0.853], [0.918, 0.662, 0.887], [0.945, 0.708, 0.921],
+        [0.973, 0.755, 0.956], [1.000, 0.803, 0.992],
     ]
 )  # fmt: skip
 
@@ -193,9 +289,12 @@ VIRIDIS_ANCHORS = np.array(
 type Colormap = FieldColormap | IntensityColormap
 
 _ANCHORS: dict[Colormap, np.ndarray] = {
-    FieldColormap.WILDFIRE: WILDFIRE_ANCHORS,
     FieldColormap.RED_BLACK_BLUE: RED_BLACK_BLUE_ANCHORS,
     FieldColormap.RED_WHITE_BLUE: RED_WHITE_BLUE_ANCHORS,
+    FieldColormap.WILDFIRE: WILDFIRE_ANCHORS,
+    FieldColormap.ICEFIRE: ICEFIRE_ANCHORS,
+    FieldColormap.MANAGUA: MANAGUA_ANCHORS,
+    FieldColormap.VANIMO: VANIMO_ANCHORS,
     IntensityColormap.MAGMA: MAGMA_ANCHORS,
     IntensityColormap.JET: JET_ANCHORS,
     IntensityColormap.VIRIDIS: VIRIDIS_ANCHORS,
@@ -205,14 +304,35 @@ _ANCHORS: dict[Colormap, np.ndarray] = {
 
 # How the interface writes them, in the order in which it offers them
 COLORMAP_NAMES: dict[Colormap, str] = {
-    FieldColormap.WILDFIRE: "Wildfire",
     FieldColormap.RED_BLACK_BLUE: "Red-Black-Blue",
     FieldColormap.RED_WHITE_BLUE: "Red-White-Blue",
+    FieldColormap.WILDFIRE: "Wildfire",
+    FieldColormap.ICEFIRE: "Icefire",
+    FieldColormap.MANAGUA: "Managua",
+    FieldColormap.VANIMO: "Vanimo",
     IntensityColormap.MAGMA: "Magma",
     IntensityColormap.JET: "Jet",
     IntensityColormap.VIRIDIS: "Viridis",
     IntensityColormap.INFERNO: "Inferno",
     IntensityColormap.PLASMA: "Plasma",
+}
+
+# What to choose each one for, in the tooltips of the dropdown
+COLORMAP_DESCRIPTIONS: dict[Colormap, str] = {
+    FieldColormap.RED_BLACK_BLUE: "Crests red, troughs blue, and black where nothing moves.",
+    FieldColormap.RED_WHITE_BLUE: "Crests red, troughs blue, on white: good for prints and slides.",
+    FieldColormap.WILDFIRE: "Crests red to yellow, troughs blue to green. Many colours show many "
+    "heights, but with red-green colour blindness high crests and troughs look the same.",
+    FieldColormap.ICEFIRE: "Crests red to pale orange, troughs blue to pale green. Many heights "
+    "can be told apart.",
+    FieldColormap.MANAGUA: "Crests orange, troughs light blue: bright, and as clear with "
+    "red-green colour blindness.",
+    FieldColormap.VANIMO: "Crests pink, troughs green, both very light at the ends.",
+    IntensityColormap.MAGMA: "Black over purple to pale yellow. Its lightness rises evenly.",
+    IntensityColormap.JET: "The rainbow. Its bright bands can look like steps that aren't there.",
+    IntensityColormap.VIRIDIS: "Dark purple over green to yellow. Its lightness rises evenly.",
+    IntensityColormap.INFERNO: "Black over red to pale yellow. Its lightness rises evenly.",
+    IntensityColormap.PLASMA: "Dark blue over pink to yellow: colourful also where it is dark.",
 }
 
 

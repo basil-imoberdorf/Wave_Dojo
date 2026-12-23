@@ -93,7 +93,9 @@ class FakeWorker:
         solver = SimpleNamespace(render=None, sample_line=None)
         solver.step_number = job.previews.step_number if step_number is None else step_number
 
-        def render(view, output_size, quantity, colormap, value_range) -> RenderedImage:
+        def render(
+            view, output_size, quantity, colormap, value_range, interpolated
+        ) -> RenderedImage:
             return self.render(solver.step_number, output_size, value_range)
 
         def sample_line(start, end, sample_count, quantity) -> np.ndarray:

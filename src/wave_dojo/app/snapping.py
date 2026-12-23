@@ -19,11 +19,13 @@ focal points to win over the centre line, ``free_placement`` in ``node_dragging.
 ask here before ``resting_point``.
 
 **Focal points** (class ``Focus``). A dragged node brings its own along: a Lens or Curved Mirror its
-marks, a Point Source itself. It snaps to where one of them meets one of another node (``_meet``):
+marks, a Point Source or Probe its position, which is the middle of the Probe. It snaps to where one
+of them meets one of another node (``_meet``):
 
 - a Point Source and any mark, crosshair or dot, whichever of the two nodes is dragged,
 - two crosshairs, if the light of both comes from opposite sides. Then one element makes parallel
-  what the other has focused. Two foci with light from the same side have no use together.
+  what the other has focused. Two foci with light from the same side have no use together,
+- a dragged Probe and any mark, to measure across it. A dragged Lens is not attracted by a Probe.
 
 *On an Optical Axis* the Lenses act together. The dragged element stands in a slot between the
 others. All Lenses in front of the slot have a common focal point, and so have all behind it. The
@@ -62,7 +64,7 @@ from wave_dojo.app.conversions import tidy_step
 from wave_dojo.app.edits import ListedNode, NodeGroup, NodePath, display_name
 from wave_dojo.app.focal_points import FocalPoint, focal_points, system_focal_points
 from wave_dojo.app.ray_matrices import lens_system
-from wave_dojo.model import CurvedMirror, Lens, OpticalAxis, PointSource, Project, Source
+from wave_dojo.model import CurvedMirror, Lens, OpticalAxis, PointSource, Probe, Project, Source
 
 type View = tuple[float, float, float, float]  # [m] (x_min, y_min, x_max, y_max) of what it shows
 type Point = tuple[float, float]  # [m] in the Scene
@@ -128,13 +130,14 @@ class FocusKind(Enum):
     """What a Focus is."""
 
     POINT_SOURCE = auto()
+    PROBE = auto()  # its middle
     FOCAL_POINT = auto()  # a crosshair
     EXPECTED_FOCUS = auto()  # a dot
 
 
 @dataclass(frozen=True, kw_only=True)
 class Focus:
-    """A focal point, an Expected focus, or a Point Source."""
+    """A focal point, an Expected focus, a Point Source, or the middle of a Probe."""
 
     kind: FocusKind
     x: float  # [m] in the Scene. Of a dragged node: from its position
@@ -151,7 +154,9 @@ class Focus:
 
 
 def _meet(own: Focus, other: Focus) -> bool:
-    """Whether it is of any use that these two are in the same place."""
+    """Whether it is of any use that these two are in the same place. ``own`` is dragged."""
+    if FocusKind.PROBE in (own.kind, other.kind):
+        return other.kind in (FocusKind.FOCAL_POINT, FocusKind.EXPECTED_FOCUS)
     if FocusKind.POINT_SOURCE in (own.kind, other.kind):
         return own.kind is not other.kind
     if FocusKind.EXPECTED_FOCUS in (own.kind, other.kind):
@@ -160,7 +165,7 @@ def _meet(own: Focus, other: Focus) -> bool:
 
 
 def _meeting_text(own: Focus, other: Focus) -> str:
-    if own.kind is FocusKind.POINT_SOURCE:
+    if own.kind in (FocusKind.POINT_SOURCE, FocusKind.PROBE):
         return f"at the {other.label} of {other.owner}"
     if other.kind is FocusKind.POINT_SOURCE:
         return f"{own.label} on {other.owner}"
@@ -198,8 +203,11 @@ def _foci(
 
 
 def _foci_of(node: ListedNode, wavelength: float) -> tuple[Focus, ...]:
-    """What a node on its own has: the marks of a Lens or Curved Mirror that is on, or a Point
-    Source itself. The Design Wavelength is in m."""
+    """What a node on its own has: the marks of a Lens or Curved Mirror that is on, or the position
+    of a Point Source or Probe. The Design Wavelength is in m."""
+    if isinstance(node, Probe):
+        name = display_name(node)
+        return (Focus(kind=FocusKind.PROBE, x=node.pose.x, y=node.pose.y, owner=name),)
     if isinstance(node, Source) and isinstance(node.shape, PointSource):
         name = display_name(node)
         return (Focus(kind=FocusKind.POINT_SOURCE, x=node.pose.x, y=node.pose.y, owner=name),)
@@ -342,9 +350,10 @@ class Surroundings:
 
     @cached_property
     def _axis_foci(self) -> tuple[Focus, ...]:
-        """All places on the Optical Axes where a Point Source gives parallel light on one side: in
-        every slot the focal points that lie in it. In front of all elements and behind all, it is
-        their common focal point wherever it lies, as that is what the axis shows."""
+        """All places on the Optical Axes where a Point Source gives parallel light on one side, and
+        where parallel light is focused: in every slot the focal points that lie in it. In front of
+        all elements and behind all, it is their common focal point wherever it lies, as that is
+        what the axis shows."""
         found = []
         for _, axis in self._axes:
             on = [index for index, each in enumerate(axis.placed_elements()) if each.enabled]
@@ -379,11 +388,11 @@ class Surroundings:
 
     def _others_for(self, own: tuple[Focus, ...]) -> tuple[Focus, ...]:
         """The focal points that a node on no Optical Axis can meet. An axis only offers them to a
-        Point Source, as an element that is on its line becomes a part of it."""
+        Point Source or Probe, as an element that is on its line becomes a part of it."""
         if not own:
             return ()
-        is_source = own[0].kind is FocusKind.POINT_SOURCE
-        return self._free_foci + (self._axis_foci if is_source else ())
+        is_a_point = own[0].kind in (FocusKind.POINT_SOURCE, FocusKind.PROBE)
+        return self._free_foci + (self._axis_foci if is_a_point else ())
 
     def near_point(
         self,

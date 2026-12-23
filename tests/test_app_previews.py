@@ -135,7 +135,7 @@ class SlowSolver:
     def __init__(self) -> None:
         self.step_number = 0  # [-]
 
-    def render(self, view, output_size, quantity, colormap, value_range):
+    def render(self, view, output_size, quantity, colormap, value_range, interpolated):
         return quantity
 
 

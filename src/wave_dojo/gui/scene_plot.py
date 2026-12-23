@@ -65,7 +65,7 @@ from wave_dojo.app.number_text import MICROMETRE
 from wave_dojo.gui.node_dragging import NodeDragging
 from wave_dojo.gui.overlays import OverlayImage, SceneOverlays, Viewport
 
-BACKGROUND = "#262626"  # around the Scene, distinct from wildfire's black at u = 0
+BACKGROUND = "#262626"  # around the Scene, distinct from the black of u = 0
 DRAG_DISTANCE = 5  # [px] the mouse moves this far before a click becomes a drag
 HINT_TEXT = QColor(235, 235, 235)
 HINT_FILL = QColor(20, 20, 20, 190)

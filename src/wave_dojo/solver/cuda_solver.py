@@ -449,6 +449,7 @@ class CudaSolver(Solver):
         quantity: Quantity,
         colormap: np.ndarray,
         value_range: ValueRange,
+        interpolated: bool = True,
     ) -> RenderedImage:
         """See ``Solver.render``. Two launches: the pixels' values with the largest of them, then
         their colours (``wave_kernels.cu``)."""
@@ -474,6 +475,10 @@ class CudaSolver(Solver):
             height=geometry.height,
             samples_per_pixel=geometry.samples_per_pixel,
             colormap_size=table.size,
+            first_visible_x=geometry.visible_cells_x[0],
+            first_visible_y=geometry.visible_cells_y[0],
+            last_visible_x=geometry.visible_cells_x[1],
+            last_visible_y=geometry.visible_cells_y[1],
             grid_left=geometry.grid_left,
             grid_bottom=geometry.grid_bottom,
             cells_per_pixel_x=geometry.cells_per_pixel_x,
@@ -486,8 +491,10 @@ class CudaSolver(Solver):
             scale=1.0 / (high - low),
             automatic_divisor=value_range.divisor if automatic else 0.0,
         )
-        self._kernels.render_values.launch_over((geometry.width, geometry.height), arguments)
-        self._kernels.render_colours.launch_over((pixel_count, 1), arguments)
+        kernels = self._kernels
+        values_kernel = kernels.render_values if interpolated else kernels.render_raw_values
+        values_kernel.launch_over((geometry.width, geometry.height), arguments)
+        kernels.render_colours.launch_over((pixel_count, 1), arguments)
         pixels = image.download((geometry.height, geometry.width, 4), np.uint8)
         if automatic:  # the same division as in the kernel
             high = float(largest.download((1,))[0] / np.float32(value_range.divisor))

@@ -41,6 +41,7 @@ EXAMPLE = Path(__file__).parents[1] / "examples/plano_convex_lens.json"
 
 NARROW_SCENARIO = """
 import json
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QWidget
 from wave_dojo.gui.theme import apply_dark_theme
 from wave_dojo.gui.view_header import ViewHeader
@@ -55,9 +56,8 @@ for quantity in Quantity:
     header.show_display(DisplaySettings(field_colormap=FieldColormap.RED_WHITE_BLUE, gain=0.0112))
     header.resize(600, header.sizeHint().height())
     header.layout().activate()
-    items = [header.layout().itemAt(index) for index in range(header.layout().count())]
-    widgets = [item.widget() for item in items if item.widget()]
-    children = [widget for widget in widgets if not widget.isHidden()]
+    parts = header.findChildren(QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly)
+    children = [widget for widget in parts if not widget.isHidden()]
     report[quantity] = {
         "minimum_width": header.minimumSizeHint().width(),
         "height": header.sizeHint().height(),
@@ -124,10 +124,11 @@ def test_the_colormap_dropdowns(window, application):
         for header in (field, intensity)
     ]
     assert names == [
-        ["Wildfire", "Red-Black-Blue", "Red-White-Blue"],
+        ["Red-Black-Blue", "Red-White-Blue", "Wildfire", "Icefire", "Managua", "Vanimo"],
         ["Magma", "Jet", "Viridis", "Inferno", "Plasma"],
     ]
-    choose_colormap(field.colormap_box, 2)
+    tooltip = field.colormap_box.toolTip()
+    choose_colormap(field.colormap_box, 1)
     choose_colormap(intensity.colormap_box, 1)
     window.player.tick()  # as the timer does
     settle(application)
@@ -139,6 +140,10 @@ def test_the_colormap_dropdowns(window, application):
         IntensityColormap.JET,
     ]
     assert not window.document.has_unsaved_changes  # Display settings don't ask to be saved
+    # what each one is good for: in the list, and of the present one on the box
+    assert "black" in tooltip and "white" in field.colormap_box.toolTip()
+    role = Qt.ItemDataRole.ToolTipRole
+    assert all(field.colormap_box.itemData(index, role) for index in range(6))
 
 
 def test_linked_controls_move_together_and_unlinked_ones_do_not(window):
@@ -238,15 +243,15 @@ def test_the_colour_bar_shows_the_range_of_the_frame_on_screen_not_of_the_next(w
     bars = [header.colour_bar for header in headers(window)]
     assert [bar.texts for bar in bars] == [("−1", "1"), ("0", "1")]
     shown = window.player.last_frame
-    window.change_display(gain=4.0, field_colormap=FieldColormap.RED_BLACK_BLUE)
+    window.change_display(gain=4.0, field_colormap=FieldColormap.WILDFIRE)
     window.player.tick()  # the next Frame is computed, but has not arrived yet
     assert window.player.last_frame is shown
     assert [bar.texts for bar in bars] == [("−1", "1"), ("0", "1")]
-    assert bars[0].colormap is FieldColormap.WILDFIRE
+    assert bars[0].colormap is FieldColormap.RED_BLACK_BLUE
     settle(application)
     assert window.player.last_frame is not shown
     assert [bar.texts for bar in bars] == [("−0.25", "0.25"), ("0", "0.0625")]
-    assert bars[0].colormap is FieldColormap.RED_BLACK_BLUE
+    assert bars[0].colormap is FieldColormap.WILDFIRE
 
 
 def test_with_the_auto_scale_the_colour_bar_follows_every_frame(window, application):
@@ -285,7 +290,7 @@ def test_without_a_frame_the_colour_bar_shows_the_colormap_without_numbers(windo
     window.file_menu.new()
     settle(application)
     bar = headers(window)[0].colour_bar
-    assert bar.texts is None and bar.colormap is FieldColormap.WILDFIRE
+    assert bar.texts is None and bar.colormap is FieldColormap.RED_BLACK_BLUE
     window.change_display(field_colormap=FieldColormap.RED_WHITE_BLUE)
     assert bar.texts is None and bar.colormap is FieldColormap.RED_WHITE_BLUE
 
@@ -296,7 +301,8 @@ def test_the_colour_bar_is_painted_from_low_to_high(application):
     bar.show_range(FieldColormap.RED_WHITE_BLUE, (-1.0, 1.0))
     picture = bar.grab().toImage()
     table = colormap_table(FieldColormap.RED_WHITE_BLUE)
-    gradient_width = bar.width() - bar._width_beside_gradient  # [px]
+    assert bar.shows_unit
+    gradient_width = bar.width() - bar._width_beside_gradient - bar._unit_width  # [px]
     start = bar._low_width + 5
     middle_y = bar.height() // 2
     for fraction, entry in ((0.03, 8), (0.5, 128), (0.97, 248)):
@@ -348,7 +354,7 @@ def test_the_headers_fit_into_a_view_600_pixels_wide():
         assert header["minimum_width"] <= 600
         assert header["height"] <= 30  # the row that pyqtgraph's title took
         children = sorted(header["children"], key=lambda child: child[1])
-        assert len(children) == 9
+        assert len(children) == 11
         for (_, x, _, width, *_), (_, next_x, *_) in zip(children, children[1:], strict=False):
             assert x + width <= next_x  # no two overlap
         for name, x, y, width, height, minimum_width in children:
@@ -356,8 +362,22 @@ def test_the_headers_fit_into_a_view_600_pixels_wide():
             assert width >= minimum_width, name  # nothing is cut off
 
 
+def test_a_narrow_colour_bar_leaves_out_the_unit_and_nothing_else(application):
+    bar = ColourBar(Quantity.FIELD)
+    bar.show_range(FieldColormap.RED_WHITE_BLUE, (-8.8e-10, 8.8e-10))  # the widest numbers
+    pictures = []
+    for width in (bar.minimumWidth(), bar.minimumWidth() + bar._unit_width):
+        bar.resize(width, 24)
+        pictures.append(bar.grab().toImage())
+    assert "A<sub>max</sub>" in bar.toolTip()
+    narrow, wide = pictures
+    assert bar.shows_unit
+    same = narrow.rect().adjusted(0, 0, -1, 0)
+    assert narrow.copy(same) == wide.copy(same)  # numbers and gradient are where they were
+
+
 def test_both_headers_line_up(window):
     field, intensity = headers(window)
-    for name in ("colormap_box", "gain_slider", "auto_button", "link_button", "close_button"):
+    for name in ("colormap_box", "gain_slider", "auto_button", "raw_values_button", "close_button"):
         ours, theirs = getattr(field, name).geometry(), getattr(intensity, name).geometry()
         assert (ours.x(), ours.width()) == (theirs.x(), theirs.width()), name

@@ -1,8 +1,9 @@
 // The programs that the CudaSolver runs on the GPU, in CUDA C (SPEC §3.3, §3.5, §3.6, §4; ADR 0007).
 //
 //   tile_step        advances the waves by up to STEPS_PER_LAUNCH time steps
-//   render_values    \ draw a Frame: first a value per pixel,
-//   render_colours   / then its colour
+//   render_values      \ draw a Frame: first a value per pixel, interpolated between the cells
+//   render_raw_values  | or that of one cell as it is,
+//   render_colours     / then its colour
 //   sample_line      reads values along a line, for Probes
 //
 // AFTER A CHANGE HERE, compile again:  uv run python -m wave_dojo.solver.compile_kernels
@@ -405,6 +406,10 @@ extern "C" __global__ void sample_line(SampleArguments a) {
 // The algorithm is in rendering.py, with a NumPy version (render_reference). It takes two launches,
 // because the automatic range is known only when every pixel has its value. In between, the image
 // holds the values themselves: a float32 and a colour both take 4 bytes.
+//
+// There are two kernels for the first launch, and Python picks one. A question "interpolated or not?"
+// inside a single one would cost time in every pixel of every Frame, also with the answer that is
+// nearly always given.
 
 struct RenderArguments {
     const float *values;                    // [u] or [u²] u^n or I of every cell
@@ -415,6 +420,8 @@ struct RenderArguments {
     int width, height;                      // [px]
     int samples_per_pixel;                  // [-] per axis
     int colormap_size;                      // [-]
+    int first_visible_x, first_visible_y;   // [-] index of the first cell of the visible Scene,
+    int last_visible_x, last_visible_y;     // and of the last one. For the raw values
     float grid_left, grid_bottom;           // [cells] the view's lower left corner on the grid
     float cells_per_pixel_x, cells_per_pixel_y;  // [cells/px]
     float visible_left, visible_bottom, visible_right, visible_top;  // [cells] the visible Scene
@@ -432,6 +439,22 @@ __device__ __forceinline__ float clamped(float value, float low, float high) {
 }
 
 
+__device__ __forceinline__ bool in_the_visible_scene(const RenderArguments &a, float x, float y) {
+    return x >= a.visible_left && x <= a.visible_right && y >= a.visible_bottom && y <= a.visible_top;
+}
+
+// The bits of a pixel's value, which also counts for the largest one.
+__device__ __forceinline__ uint32 counted(const RenderArguments &a, float value) {
+    // Read as whole numbers, the bits of positive floats have the same order as the floats, so the
+    // largest can be found with an atomic maximum (threads take turns). Most pixels aren't the
+    // largest so far, and a plain look first spares them the wait. Which threads look when changes
+    // from run to run, but not the result.
+    const uint32 magnitude = __float_as_uint(fabsf(value));
+    if (magnitude > *(volatile uint32 *)a.largest) atomicMax(a.largest, magnitude);
+    return __float_as_uint(value);
+}
+
+
 // One pixel per thread: the mean of samples_per_pixel² samples.
 extern "C" __global__ void render_values(RenderArguments a) {
     const int column = blockIdx.x * blockDim.x + threadIdx.x;
@@ -440,8 +463,7 @@ extern "C" __global__ void render_values(RenderArguments a) {
     const float centre_x = a.grid_left + ((float)column + 0.5f) * a.cells_per_pixel_x;  // [cells]
     const float centre_y = a.grid_bottom + ((float)row + 0.5f) * a.cells_per_pixel_y;  // [cells]
     uint32 bits = OUTSIDE_THE_SCENE;
-    if (centre_x >= a.visible_left && centre_x <= a.visible_right
-        && centre_y >= a.visible_bottom && centre_y <= a.visible_top) {
+    if (in_the_visible_scene(a, centre_x, centre_y)) {
         const float samples = (float)a.samples_per_pixel;  // [-]
         const float last_x = (float)(a.cells_x - 1);       // [cells]
         const float last_y = (float)(a.cells_y - 1);       // [cells]
@@ -457,14 +479,25 @@ extern "C" __global__ void render_values(RenderArguments a) {
                 total += interpolated(a.values, a.cells_x, a.cells_y, x, y);
             }
         }
-        const float value = total * (1.0f / (samples * samples));
-        // Read as whole numbers, the bits of positive floats have the same order as the floats, so
-        // the largest can be found with an atomic maximum (threads take turns). Most pixels aren't
-        // the largest so far, and a plain look first spares them the wait. Which threads look when
-        // changes from run to run, but not the result.
-        const uint32 magnitude = __float_as_uint(fabsf(value));
-        if (magnitude > *(volatile uint32 *)a.largest) atomicMax(a.largest, magnitude);
-        bits = __float_as_uint(value);
+        bits = counted(a, total * (1.0f / (samples * samples)));
+    }
+    a.image[row * a.width + column] = bits;
+}
+
+
+// One pixel per thread: the value of the one cell in which its centre lies. Cell (ix, iy) spans
+// [ix, ix + 1] x [iy, iy + 1]. On the very Edge, rounding must not lead into the Sponge Layer.
+extern "C" __global__ void render_raw_values(RenderArguments a) {
+    const int column = blockIdx.x * blockDim.x + threadIdx.x;
+    const int row = blockIdx.y * blockDim.y + threadIdx.y;
+    if (column >= a.width || row >= a.height) return;
+    const float x = a.grid_left + ((float)column + 0.5f) * a.cells_per_pixel_x;  // [cells]
+    const float y = a.grid_bottom + ((float)row + 0.5f) * a.cells_per_pixel_y;  // [cells]
+    uint32 bits = OUTSIDE_THE_SCENE;
+    if (in_the_visible_scene(a, x, y)) {
+        const int ix = min(max((int)floorf(x), a.first_visible_x), a.last_visible_x);
+        const int iy = min(max((int)floorf(y), a.first_visible_y), a.last_visible_y);
+        bits = counted(a, a.values[(size_t)ix * a.cells_y + iy]);
     }
     a.image[row * a.width + column] = bits;
 }
