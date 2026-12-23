@@ -19,7 +19,8 @@ in the images of the waves.
 
 - glass is a grey whose opacity grows with 1 − 1/n², which is 0 for vacuum. The solver holds the
   area-weighted mean of 1/n², so the opacity of a cell at the rim is proportional to how much of it
-  is glass.
+  is glass. With several wavelengths it is always the n of the longest one
+  (``SolverGroup.medium``): the others differ too little to see.
 - a reflective cell is opaque, because u = 0 there, and chequered: a plain grey could be glass over
   a white that means u = 0.
 - an absorbing cell is violet, however strong it is, over the grey of the glass it may also have.

@@ -5,14 +5,15 @@ a process takes on the GPU. Each prints its result as JSON on the last line of s
 
 Usage:
     python tests/app_scenarios.py worker
-    python tests/app_scenarios.py gpu-memory VISIBLE_CELLS
+    python tests/app_scenarios.py gpu-memory VISIBLE_CELLS WAVELENGTHS
     python tests/app_scenarios.py memory-limit
     python tests/app_scenarios.py take-memory BYTES
 
 Arguments:
     worker        SimulationWorker: Precompute, seek, cancel and close from the main thread
-    gpu-memory    the Lens example at VISIBLE_CELLS² (int): the GPU memory [byte] that this process
-                  takes in all, by NVML and as estimated, and that of its Checkpoints
+    gpu-memory    the Lens example at VISIBLE_CELLS² (int) in light of so many WAVELENGTHS (int, 1
+                  to 3): the GPU memory [byte] that this process takes in all, by NVML and as
+                  estimated, and that of its Checkpoints
     memory-limit  the Lens example at 4096² visible cells, alone and beside a process that has taken
                   4 GB: GPU memory by NVML [byte], Checkpoints, times [s], whether the waves agree
     take-memory   take so much GPU memory [byte] (int), say so, and keep it until stdin is closed
@@ -27,8 +28,8 @@ import time
 import numpy as np
 
 
-def gpu_memory(visible_cells: int) -> None:
-    from test_app_simulation import example_project
+def gpu_memory(visible_cells: int, wavelength_count: int) -> None:
+    from test_app_simulation import example_project, in_colours
 
     from wave_dojo.app import Simulation, free_gpu_memory
     from wave_dojo.solver.cuda_solver import prepare_cuda_solver
@@ -36,7 +37,8 @@ def gpu_memory(visible_cells: int) -> None:
     free_before = free_gpu_memory()  # [byte] NVML needs no CUDA context
     prepare_cuda_solver()
     simulation = Simulation(calibration=None, memory_limit=lambda held: 2 * 10**9)  # [byte]
-    result = simulation.precompute(example_project("plano_convex_lens", visible_cells))
+    project = in_colours(example_project("plano_convex_lens", visible_cells), wavelength_count)
+    result = simulation.precompute(project)
     time.sleep(0.7)  # [s] for the reading to settle
     measured = free_before - free_gpu_memory()  # [byte]
     simulation.close()
@@ -93,10 +95,10 @@ def memory_limit() -> None:
         for checkpoint_step in reversed(result.estimate.checkpoint_plan.checkpoint_steps):
             start = time.perf_counter()
             simulation.seek(checkpoint_step - 1)
-            simulation.solver.synchronize()
+            simulation.waves.synchronize()
             seek_times.append(time.perf_counter() - start)
         simulation.seek(result.last_step // 2 + 5)
-        states.append(simulation.solver.get_state())
+        states.append(simulation.waves.solvers[0].get_state())
         return {
             "used_memory": free_before - free,
             "free_memory": free,
@@ -138,6 +140,8 @@ def worker() -> None:
         minimum_launch_time=900e-6,  # slow, so that Checkpoints are worth it on a tiny grid
         scene_setup_overhead=3e-3,
         scene_setup_rate=80e6,
+        further_run_setup_overhead=1e-3,
+        further_run_setup_rate=160e6,
         checkpoint_save_overhead=0.2e-3,
         checkpoint_save_rate=28e9,
         checkpoint_load_rate=110e9,
@@ -169,17 +173,17 @@ def worker() -> None:
         scene = project.scene
         rasterized = rasterize(scene, refractive_indices=indices_on_grid(scene))
         medium = Medium.from_rasterized(rasterized, scene.design_wavelength)
-        with type(simulation.solver)(medium) as solver:
+        with type(simulation.waves.solvers[0])(medium) as solver:
             solver.load_sources(scene.sources, scene.design_wavelength)
             solver.step(step_number)
             return solver.get_state()
 
     for step_number in (433, 120, 599):
         worker.seek(step_number).result(30)
-        state = worker.submit(lambda simulation: simulation.solver.get_state()).result(30)
+        state = worker.submit(lambda simulation: simulation.waves.solvers[0].get_state()).result(30)
         assert state.is_identical_to(worker.submit(straight_state, step_number).result(30))
     probe = worker.submit(
-        lambda simulation: simulation.solver.sample_line((1e-6, 1e-6), (4e-6, 4e-6), 16)
+        lambda simulation: simulation.waves.sample_line((1e-6, 1e-6), (4e-6, 4e-6), 16)
     ).result(30)
     assert probe.shape == (16,) and np.all(np.isfinite(probe))
 
@@ -243,7 +247,7 @@ if __name__ == "__main__":
     if sys.argv[1] == "worker":
         worker()
     elif sys.argv[1] == "gpu-memory":
-        gpu_memory(int(sys.argv[2]))
+        gpu_memory(int(sys.argv[2]), int(sys.argv[3]))
     elif sys.argv[1] == "memory-limit":
         memory_limit()
     elif sys.argv[1] == "take-memory":

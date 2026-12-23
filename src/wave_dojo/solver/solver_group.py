@@ -118,8 +118,7 @@ class SolverGroup(Waves):
 
     @property
     def medium(self) -> Medium:
-        """The first run's Medium. The others differ from it only in 1/n² (and the Intensity's time
-        constant, if it was chosen per run)."""
+        """The first run's Medium. The others differ from it only in 1/n²."""
         return self._loaded()[0].medium
 
     @property

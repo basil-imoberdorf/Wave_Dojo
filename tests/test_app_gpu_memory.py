@@ -1,9 +1,10 @@
-"""Reading the free GPU memory (WP2.4), and the limit for the solver and its Checkpoints (SPEC §4.1,
-WP3.3). No test here allocates anything on the GPU."""
+"""Reading the free GPU memory (WP2.4), and the limit for the solvers and their Checkpoints (SPEC
+§4.1, WP3.3). No test here allocates anything on the GPU."""
 
 import shutil
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from test_app_checkpoints import StateStub
@@ -95,8 +96,10 @@ class SolverStub:
     sources = ()
 
 
-def test_the_worker_counts_what_its_solver_and_checkpoints_hold(monkeypatch):
-    """A worker that never starts its thread, with an injected reading."""
+@pytest.mark.parametrize("run_count", [1, 3])
+def test_the_worker_counts_what_its_solvers_and_checkpoints_hold(monkeypatch, run_count):
+    """A worker that never starts its thread, with an injected reading. Every wavelength has a
+    solver of its own, and a state in every Checkpoint."""
     monkeypatch.setattr(gpu_memory, "free_gpu_memory", lambda: 3 * GB)
     worker = object.__new__(worker_module.SimulationWorker)
     worker._memory_limit = gpu_memory_limit
@@ -104,16 +107,17 @@ def test_the_worker_counts_what_its_solver_and_checkpoints_hold(monkeypatch):
     assert worker.available_gpu_memory() == 2 * GB
     worker._simulation = Simulation()
     assert worker.available_gpu_memory() == 2 * GB
-    worker._simulation._solver = SolverStub()
+    worker._simulation._waves = SimpleNamespace(solvers=run_count * (SolverStub(),))
     cells = 2208 * 2208  # [-]
     solver_memory = solver_gpu_memory(SolverStub.shape, source_cell_count=0)  # [byte]
     assert solver_memory == 112 * MIB  # five arrays of 18.6 and one of 9.3 MiB, and a block
-    assert worker.available_gpu_memory() == 2 * GB + solver_memory
-    plan = plan_checkpoints(total_steps=60, cell_count=cells, budget=GB, minimum_interval=30)
+    assert worker.available_gpu_memory() == 2 * GB + run_count * solver_memory
+    plan = plan_checkpoints(60, cells, budget=GB, minimum_interval=30, run_count=run_count)
     worker._simulation._store = CheckpointStore(plan)
     for step_number in plan.checkpoint_steps:
-        worker._simulation._store.add(StateStub(step_number, nbytes=12 * cells))
-    assert worker.available_gpu_memory() == 2 * GB + solver_memory + 2 * checkpoint_memory(cells)
+        worker._simulation._store.add(StateStub(step_number, nbytes=run_count * 12 * cells))
+    held = run_count * (solver_memory + 2 * checkpoint_memory(cells))  # [byte]
+    assert worker.available_gpu_memory() == 2 * GB + held
 
 
 def test_the_error_carries_both_numbers():

@@ -566,7 +566,7 @@ def cell_centres(first: float, last: float, spacing: float, cell_size: float) ->
 def steady_wave(simulation: Simulation, x: np.ndarray, height: float) -> Lines:
     """The steady wave at the end of the Precompute on upright lines at x [m], through the whole
     Scene of a height [m]. Its amplitude and phase come from a fit to the last two Periods."""
-    solver = simulation.solver
+    solver = simulation.waves
     cell_size = solver.medium.cell_size  # [m]
     y = cell_centres(0.0, height, cell_size, cell_size)
     phase_per_step = solver.sources[0].phase_per_step  # [rad]
@@ -915,7 +915,7 @@ def draw_wave(
     left, bottom, right, top = view or (0.0, 0.0, scene.width, scene.height)
     display = DisplaySettings()
     colormap = display.field_colormap if quantity is Quantity.FIELD else display.intensity_colormap
-    image = simulation.solver.render(
+    image = simulation.waves.render(
         (left, bottom, right, top),
         (pixels, round(pixels * (top - bottom) / (right - left))),
         quantity,

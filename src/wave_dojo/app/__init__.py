@@ -9,9 +9,9 @@ they start.
   longest seek, cells per wavelength and warnings (``estimates``).
 - ``Simulation``: Precompute and seek, synchronous, on one thread (``simulation``).
   ``simulation_inputs(project)`` is what a Precompute depends on.
-- ``wavelength_runs``: which Sources and which n belong to each wavelength in use
-  (``wavelength_runs``). ``indices_on_grid``: every n corrected for the grid, as the solver gets it
-  (``glass_on_grid``).
+- ``wavelength_runs``: which Sources and which n belong to each wavelength in use. A Precompute
+  makes a run of each (``wavelength_runs``). ``indices_on_grid``: every n corrected for the grid,
+  as the solver gets it (``glass_on_grid``).
 - ``SimulationWorker``: a dedicated thread that owns the Simulation. Other threads talk
   to it through futures (``worker``).
 - ``MachineCalibration``: this machine's measured speeds, cached once per machine

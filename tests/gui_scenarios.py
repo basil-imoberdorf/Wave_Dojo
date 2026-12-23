@@ -818,7 +818,9 @@ def run_edits(user_folder: Path) -> dict:
         window.start()
         desk.wait_until(desk.shows_the_present_scene)
         report["plays_after_open"] = player.playing
-        solver_class = desk.worker.submit(lambda simulation: type(simulation.solver)).result(30)
+        solver_class = desk.worker.submit(
+            lambda simulation: type(simulation.waves.solvers[0])
+        ).result(30)
 
         # ---- edits that keep the grid shape: how long until the new Frame ----
         times, stalls = [], []
@@ -1774,13 +1776,13 @@ def try_display(user_folder: Path, pictures: Path | None) -> dict:
 
     def field_of_the_state(simulation) -> tuple:
         """The field [u] of the visible Scene. Runs on the worker's thread."""
-        medium = simulation.solver.medium
+        medium = simulation.waves.medium
         margins = [round(-origin / medium.cell_size) for origin in medium.origin]  # [cells]
         sizes = [round(size / medium.cell_size) for size in medium.visible_size]  # [cells]
         part = tuple(
             slice(margin, margin + size) for margin, size in zip(margins, sizes, strict=True)
         )
-        return simulation.step_number, simulation.solver.get_state().field[part]
+        return simulation.step_number, simulation.waves.solvers[0].get_state().field[part]
 
     def every_cell_has_its_colour() -> bool:
         """Between the lines of the grid, each cell in the Field view has the one colour of its own

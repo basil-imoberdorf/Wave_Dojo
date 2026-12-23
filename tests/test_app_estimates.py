@@ -24,6 +24,7 @@ from wave_dojo.app import (
 from wave_dojo.app.calibration import CALIBRATION_VERSION, current_machine, fixed_and_growing
 from wave_dojo.app.gpu_memory import CUDA_CONTEXT_MEMORY
 from wave_dojo.model import (
+    MATERIAL_LIBRARY_NAMES,
     BasicShape,
     Circle,
     ContinuousWave,
@@ -32,6 +33,7 @@ from wave_dojo.model import (
     Edges,
     LibraryMaterial,
     LineSource,
+    PointSource,
     Pose,
     Project,
     Rectangle,
@@ -53,6 +55,8 @@ CALIBRATION = MachineCalibration(
     minimum_launch_time=100e-6,
     scene_setup_overhead=3e-3,
     scene_setup_rate=8e6,
+    further_run_setup_overhead=1e-3,
+    further_run_setup_rate=16e6,
     checkpoint_save_overhead=0.5e-3,
     checkpoint_save_rate=2e9,
     checkpoint_load_rate=3e9,
@@ -195,6 +199,101 @@ def test_the_time_estimates_add_up_scene_setup_launches_and_checkpoints():
     assert estimate.checkpoint_memory == plan.checkpoint_count * checkpoint_memory(cells)
     without = estimate_precompute(project(), None)
     assert without.precompute_time is None and without.longest_seek_time is None
+
+
+def point_source(wavelength=None, start_time=0.0) -> Source:
+    return Source(
+        pose=Pose(x=5e-6, y=5e-6),
+        amplitude=1.0,
+        shape=PointSource(),
+        time_signal=ContinuousWave.with_default_ramp(WAVELENGTH),
+        wavelength=wavelength,
+        start_time=start_time,
+    )
+
+
+def test_the_estimates_add_up_the_runs_of_all_wavelengths():
+    """Three wavelengths on the same grid take three times the memory and the time of one, but for
+    the set-up of the Scene, where a further run has a time of its own. Two Sources of the same
+    wavelength share a run, and one that is off has none."""
+    lamps = [point_source(), point_source(1.2e-6), point_source(1.5e-6)]
+    off = dataclasses.replace(point_source(1.8e-6), enabled=False)
+    one = estimate_precompute(project(sources=[lamps[0], lamps[0], off]), CALIBRATION)
+    three = estimate_precompute(project(sources=[*lamps, lamps[1], off]), CALIBRATION)
+    assert (one.run_count, three.run_count) == (1, 3)
+    assert three.layout == one.layout and three.total_steps == one.total_steps
+    assert three.gpu_memory == 3 * one.gpu_memory
+    plan, single = three.checkpoint_plan, one.checkpoint_plan
+    assert plan.interval == single.interval and plan.checkpoint_count > 0  # saving is 3 × too
+    assert three.checkpoint_memory == 3 * one.checkpoint_memory
+    further = 1e-3 + one.cell_count / 16e6  # [s]
+    first = 3e-3 + one.cell_count / 8e6  # [s]
+    assert three.precompute_time - (first + 2 * further) == pytest.approx(
+        3 * (one.precompute_time - first)
+    )
+    assert three.longest_seek_time == pytest.approx(3 * one.longest_seek_time)
+
+
+def test_a_wavelength_that_starts_late_costs_little_until_then():
+    """Every run has its own active region (SPEC §3.3)."""
+    late = 40 * WAVELENGTH / 299_792_458.0  # [s] of 50 Periods
+    fast = dataclasses.replace(CALIBRATION, launch_overhead=0.0, minimum_launch_time=0.0)
+    arguments = {"visible_cells": 1000, "cells_per_wavelength": 20}
+    lamp = point_source()
+
+    def stepping(*sources) -> float:  # [s]
+        estimate = estimate_precompute(project(sources=sources, **arguments), fast)
+        saving = estimate.checkpoint_plan.checkpoint_count * fast.checkpoint_save_time(
+            estimate.cell_count
+        )  # [s]
+        return (
+            estimate.precompute_time
+            - fast.scene_setup_time(estimate.cell_count, estimate.run_count)
+            - estimate.run_count * saving
+        )
+
+    alone, second = stepping(lamp), stepping(point_source(1.2e-6, late))
+    assert second < 0.2 * alone
+    assert stepping(lamp, point_source(1.2e-6, late)) == pytest.approx(alone + second)
+    # in the same run it adds nothing, because the first Source's waves are there already
+    assert stepping(lamp, point_source(None, late)) == pytest.approx(alone)
+
+
+def test_checkpoints_of_several_runs_share_the_memory_limit():
+    lamps = [point_source(), point_source(1.2e-6), point_source(1.5e-6)]
+    long_run = project(visible_cells=1024, duration_periods=4000, sources=lamps)
+    solver_memory = gpu_memory_estimate(long_run.scene)  # [byte]
+    cells = grid_layout(long_run.scene).cell_count  # [-]
+    of_all_runs = checkpoint_memory(cells, run_count=3)  # [byte]
+    assert of_all_runs == 3 * checkpoint_memory(cells)
+    for room, count in ((of_all_runs - 1, 0), (of_all_runs, 1), (5 * of_all_runs, 5)):
+        estimate = estimate_precompute(long_run, memory_limit=solver_memory + room)
+        assert estimate.checkpoint_plan.checkpoint_count == count
+        assert estimate.checkpoint_memory == count * of_all_runs
+
+
+def test_cells_per_wavelength_take_the_shortest_wavelength_with_its_own_n():
+    """Where waves are shortest: λ/n(λ) grows with the wavelength in every glass of the Library."""
+    glass = [
+        BasicShape(
+            pose=Pose(x=2e-6, y=2e-6),
+            geometry=Circle(radius=1e-6),
+            material=LibraryMaterial(name=name),
+        )
+        for name in MATERIAL_LIBRARY_NAMES
+    ]
+    colours = (0.7e-6, 0.5e-6)  # [m]
+    for sources in ((), [point_source(colour) for colour in colours]):
+        scene = project(cells_per_wavelength=20, elements=glass, sources=sources).scene
+        in_use = {WAVELENGTH, *scene.source_wavelengths}  # [m]
+        fewest = min(
+            wavelength
+            / element.material.refractive_index_at(WAVELENGTH, wavelength)
+            / scene.cell_size
+            for wavelength in in_use
+            for element in glass
+        )  # [-]
+        assert estimates.cells_per_wavelength(scene) == pytest.approx(fewest, rel=1e-12)
 
 
 def test_the_time_of_a_launch_follows_its_tiles():

@@ -675,7 +675,7 @@ def test_the_other_of_wavelength_and_frequency_is_greyed_out(hands):
     hands.click_node(SOURCE_PATH)
     hands.type("666.2", *frequency)
     assert hands.node.wavelength == pytest.approx(450.0037e-9, rel=1e-6) and hands.edits == 1
-    assert "0.55" in " ".join(hands.panel.calculated.notes)
+    assert hands.panel.calculated.notes == ()  # glass has its own n for this light
 
 
 def test_switching_while_a_wavelength_is_being_typed(hands):

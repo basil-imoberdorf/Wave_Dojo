@@ -86,7 +86,7 @@ def test_example_precomputes_and_passes_the_smoke_check(simulation, name):
     assert result.last_step == result.total_steps
     assert result.overlaps == ()
 
-    solver = simulation.solver
+    (solver,) = simulation.waves.solvers  # one wavelength
     step_coefficient = solver.medium.step_coefficient()
     amplitude_max = max(abs(source.amplitude) for source in project.scene.sources)  # [u]
     # the last step at which a Source can still inject; None while a Continuous Wave runs
@@ -133,7 +133,7 @@ def probe_numbers(simulation, project, shift=0.0):
     moved = replace(probe, pose=replace(probe.pose, y=probe.pose.y + shift))
     (line,) = probe_lines({0: moved}, project.scene)
     simulation.seek(simulation.result.last_step)
-    values = simulation.solver.sample_line(
+    values = simulation.waves.sample_line(
         line.start, line.end, line.sample_count, Quantity.INTENSITY
     )
     numbers = curve_numbers(line.positions(), values)
@@ -287,7 +287,7 @@ def direction_behind_the_eyepiece(simulation, project, distance=45e-6):
     axis = project.scene.optical_elements[2]
     x = showcases.cell_centres(0.0, project.scene.width, 0.0, project.scene.cell_size)  # [m]
     y = axis.pose.y + axis.vertices()[-1][1] + distance  # [m]
-    solver = simulation.solver
+    solver = simulation.waves
     phase_per_step = solver.sources[0].phase_per_step  # [rad]
     last = simulation.result.last_step
     steps = np.arange(last - round(4 * math.pi / phase_per_step), last + 1)

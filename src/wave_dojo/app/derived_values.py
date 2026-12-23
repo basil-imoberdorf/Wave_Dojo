@@ -16,16 +16,17 @@
 - **A focused Gaussian Beam:** how far from the Source it should be brightest.
 - **A Diffraction grating:** its height, and the angle of every order, for light along its own axis
   and in vacuum. Warnings if there is none, or if the cells can't show its slits or bars.
-- **Where wavelengths differ:** a note, for the Scene, for a Source with another wavelength than the
-  Design Wavelength, and for a transparent Optical Element, that glass treats all of them alike. For
-  the Scene also which wavelength sets the cell size, and how long the Intensity view averages.
+- **Where wavelengths differ:** for the Scene which one sets the cell size, and that each is
+  computed on its own. The cells per wavelength are those of the shortest, with the n of its light.
+- **A glass without data at a wavelength in use:** a note which n it has there, for the Scene, the
+  Optical Element and the Source.
 
 Overlaps are those of the present Scene (``raster/overlaps.py``), whether or not it has been
 Precomputed. The icons in the views show the same ones.
 """
 
 import math
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 
 from wave_dojo.app.contacts import LensGroup, cemented_group
@@ -49,7 +50,6 @@ from wave_dojo.app.focal_points import (
 )
 from wave_dojo.app.gpu_memory import CUDA_CONTEXT_MEMORY
 from wave_dojo.app.number_text import (
-    FEMTOSECOND,
     MICROMETRE,
     format_duration,
     format_memory,
@@ -58,6 +58,7 @@ from wave_dojo.app.number_text import (
 from wave_dojo.app.project_tree import placed_element_paths, tree_names
 from wave_dojo.app.ray_matrices import LensSystem, lens_system, other_elements
 from wave_dojo.model import (
+    MATERIAL_LIBRARY,
     CurvedMirror,
     CustomIndexMaterial,
     DiffractionGrating,
@@ -70,10 +71,8 @@ from wave_dojo.model import (
     Project,
     Scene,
     Source,
-    period,
 )
 from wave_dojo.raster import Overlap, OverlapPlace, grid_layout
-from wave_dojo.solver.scheme import intensity_time_constant
 
 FEWEST_CELLS_PER_BAR = 4  # [-] for the slits and the bars of a Diffraction grating
 SMALLEST_REAL_ABBE_NUMBER = 20.0  # [-] about that of the densest flint glasses
@@ -141,21 +140,46 @@ def _of_a_source(scene: Scene, source: Source) -> DerivedValues:
                 "a narrow one or one of a long wavelength more than others.",
             ),
         )
-    notes = _dispersion_notes(scene) if wavelength != design_wavelength else ()
-    return DerivedValues(values=values, notes=notes)
-
-
-def _dispersion_notes(scene: Scene) -> tuple[str, ...]:
-    """That there is no dispersion, if it matters: one n for every wavelength (SPEC §3.2). Sources
-    that are Switched off count, as for the shortest wavelength."""
-    if not scene.has_other_wavelengths:
-        return ()
-    wavelength = short_text(scene.design_wavelength / MICROMETRE)  # [µm]
-    return (
-        "The wavelengths in this Scene differ, but glass treats them all alike: it has the "
-        f"refractive index of the Design Wavelength ({wavelength} µm) for every one. So a prism "
-        "doesn't split colours, and a Lens focuses all of them at nearly the same place.",
+    return DerivedValues(
+        values=values, notes=_missing_data_notes(scene, _materials_in_use(scene), [wavelength])
     )
+
+
+def _materials_in_use(scene: Scene) -> list[Material]:
+    """Those of all placed Optical Elements that aren't Switched off."""
+    return [element.material for element in scene.placed_optical_elements() if element.enabled]
+
+
+def _emitted_wavelengths(scene: Scene) -> list[float]:
+    """The vacuum wavelengths [m] of all Sources that aren't Switched off."""
+    return [source.emitted_wavelength(scene.design_wavelength) for source in scene.enabled_sources]
+
+
+def _missing_data_notes(
+    scene: Scene, materials: Iterable[Material], wavelengths: Iterable[float]
+) -> tuple[str, ...]:
+    """Which n a glass has for light [m] outside the range of its data (SPEC §3.2): one note for
+    each glass and wavelength."""
+    glasses = {
+        material.name: material for material in materials if isinstance(material, LibraryMaterial)
+    }
+    notes = []
+    for wavelength in dict.fromkeys(wavelengths):
+        for name, glass in glasses.items():
+            if glass.has_data_at(wavelength):
+                continue
+            entry = MATERIAL_LIBRARY[name]
+            index = glass.refractive_index_at(scene.design_wavelength, wavelength)  # [-]
+            shortest, longest = (
+                short_text(end / MICROMETRE)
+                for end in (entry.minimum_wavelength, entry.maximum_wavelength)
+            )  # [µm]
+            notes.append(
+                f"The data of {name} reach from {shortest} to {longest} µm. For light of "
+                f"{short_text(wavelength / MICROMETRE)} µm it has the n of the nearest end, "
+                f"{index:.4f}."
+            )
+    return tuple(notes)
 
 
 def _wavelength_values(project: Project) -> list[DerivedValue]:
@@ -170,19 +194,6 @@ def _wavelength_values(project: Project) -> list[DerivedValue]:
                 label="Shortest wavelength",
                 text=f"{short_text(shortest / MICROMETRE)} µm ({tree_names(project)[path]})",
                 tooltip="It sets the cell size, for the chosen cells per wavelength",
-            )
-        )
-    design_period = period(scene.design_wavelength)  # [s]
-    average = intensity_time_constant(scene.design_wavelength, scene.enabled_sources)  # [s]
-    if average != intensity_time_constant(scene.design_wavelength):
-        values.append(
-            DerivedValue(
-                label="Intensity averaged over",
-                text=f"{short_text(average / design_period)} Periods "
-                f"({short_text(average / FEMTOSECOND)} fs)",
-                tooltip="Waves of different wavelengths beat: they grow and fade in turn.\n"
-                "So the Intensity view averages over a longer time, to flicker less, and\n"
-                "follows changes more slowly. With one wavelength it is 2 Periods.",
             )
         )
     return values
@@ -211,6 +222,7 @@ def _of_the_simulation(
     layout = grid_layout(scene)
     padded_x, padded_y = layout.padded_shape
     densest = maximum_refractive_index(scene)  # [-]
+    missing_data = _missing_data_notes(scene, _materials_in_use(scene), _emitted_wavelengths(scene))
     values = [
         DerivedValue(
             label="Cell size",
@@ -227,7 +239,8 @@ def _of_the_simulation(
         DerivedValue(
             label="Cells per wavelength in the densest Material",
             text=f"{cells_per_wavelength(scene):.1f} (n = {densest:.4g})",
-            tooltip="Waves are shorter in a denser Material, by the factor n. "
+            tooltip="Waves are shorter in a denser Material, by the factor n. Counted at the\n"
+            "shortest wavelength in use, with n at this wavelength. "
             f"At least {MINIMUM_CELLS_PER_WAVELENGTH:.0f} are recommended.",
         ),
     ]
@@ -243,16 +256,23 @@ def _of_the_simulation(
         resolution = resolution_warning(scene)
         warnings = (estimate,) if resolution is None else (estimate, resolution)
         return DerivedValues(
-            values=tuple(values), notes=_dispersion_notes(scene), warnings=(*warnings, *overlaps)
+            values=tuple(values), notes=missing_data, warnings=(*warnings, *overlaps)
         )
     plan = estimate.checkpoint_plan
     unknown = "not measured yet"
+    grids, separately = "the grid", ""
+    if estimate.run_count > 1:
+        grids = f"{estimate.run_count} grids, one per wavelength"
+        separately = (
+            f"Each of the {estimate.run_count} wavelengths is computed on its own, because glass\n"
+            f"has another n for it. Together they take about {estimate.run_count} times as long."
+        )
     precompute_time, seek_time = estimate.precompute_time, estimate.longest_seek_time  # [s]
     values += [
         DerivedValue(
             label="GPU memory",
             text=format_memory(estimate.total_gpu_memory),
-            tooltip=f"In all: {format_memory(estimate.gpu_memory)} for the grid, "
+            tooltip=f"In all: {format_memory(estimate.gpu_memory)} for {grids}, "
             f"{format_memory(estimate.checkpoint_memory)} for Checkpoints, and "
             f"{format_memory(CUDA_CONTEXT_MEMORY)} that CUDA takes for any Scene",
         ),
@@ -268,6 +288,7 @@ def _of_the_simulation(
             text=unknown
             if precompute_time is None
             else f"about {format_duration(precompute_time)}",
+            tooltip=separately,
         ),
         DerivedValue(
             label="Longest seek",
@@ -277,7 +298,7 @@ def _of_the_simulation(
     ]
     return DerivedValues(
         values=tuple(values),
-        notes=_dispersion_notes(scene),
+        notes=missing_data,
         warnings=(*estimate.warnings, *overlaps),
     )
 
@@ -306,7 +327,9 @@ def _of_an_element(
         notes = (*focus_notes, *_reflection_notes(scene, path))
         return DerivedValues(values=focus_values, notes=notes, warnings=texts)
     index = material.refractive_index_at(scene.design_wavelength)  # [-]
-    cells = cells_per_vacuum_wavelength(scene) / index  # [-]
+    shortest = scene.shortest_wavelength  # [m]
+    index_there = material.refractive_index_at(scene.design_wavelength, shortest)  # [-]
+    cells = cells_per_vacuum_wavelength(scene) / index_there  # [-]
     warning = resolution_warning(scene)
     if element.enabled and cells < MINIMUM_CELLS_PER_WAVELENGTH and warning is not None:
         texts = (warning, *texts)
@@ -321,7 +344,7 @@ def _of_an_element(
         DerivedValue(
             label="Cells per wavelength inside",
             text=f"{cells:.1f}",
-            tooltip="Counted at the shortest wavelength in use",
+            tooltip="Counted at the shortest wavelength in use, with n at this wavelength",
         ),
         *focus_values,
     )
@@ -329,7 +352,7 @@ def _of_an_element(
         *focus_notes,
         *_reflection_notes(scene, path),
         *_abbe_notes(material),
-        *_dispersion_notes(scene),
+        *_missing_data_notes(scene, [material], _emitted_wavelengths(scene)),
     )
     return DerivedValues(values=values, notes=notes, warnings=texts)
 

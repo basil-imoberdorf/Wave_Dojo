@@ -34,7 +34,7 @@ Every panel and either view can be closed. The View menu brings them back, and s
 
 **Weak waves** become visible with the *Gain* slider above a view, or with *Auto*, which always fits the colours to what is shown.
 
-**Every Source can have its own wavelength.** Without one it uses the Design Wavelength of the Scene.
+**Every Source can have its own wavelength.** Without one it uses the Design Wavelength of the Scene. Glass bends each wavelength as it does in reality, so a prism splits them. Every further wavelength takes as much time and memory as the first.
 
 **Line Sources and Gaussian Beams are one-sided at first:** they send their wave only in the direction of the arrow. Switch *One-sided* off in the Properties panel, and they send it both ways.
 
@@ -106,7 +106,8 @@ The picture shows the right physics, but numbers read off it are only roughly ri
 - **Lens errors hardly show.** They shrink with the setup, but the wavelength doesn't. At F/7 a single Lens focuses as well as the corrected objective of a telescope. Only wide apertures and steep angles show what a correction is for.
 - **Two dimensions.** Every shape is the cross-section of an endless cylinder, so a round Lens acts like a cylindrical one. The waves of a Point Source fade more slowly than in space and leave a trail behind them. There is no astigmatism either.
 - **One polarization.** The electric field points out of the screen.
-- **Glass has one refractive index**, that of the Design Wavelength, for all colours. So a prism doesn't split them yet, whatever its Abbe number.
+- **A Pulse doesn't spread in glass.** All of its light has the refractive index of one wavelength, that of its Source, although a real Pulse holds many.
+- **Different wavelengths don't flicker in the Intensity view.** Where they meet, their intensities add up, as for the eye. The Field view shows how the waves grow and fade together.
 - **Glass has no anti-reflection coating.** Every surface reflects 4 to 6% of the light. In setups of several Lenses that gives ghost images and fringes.
 - **Absorbing Edges reflect light that grazes them:** 5% of the amplitude at 70° from the perpendicular, and 33% at 80°. At a high Gain it is visible.
 - **A Wave Packet changes its shape** on its way, also in empty space. It is so short that it holds many wavelengths, and on the grid they travel at slightly different speeds.

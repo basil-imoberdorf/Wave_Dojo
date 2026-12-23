@@ -64,6 +64,7 @@ import dataclasses
 import math
 import random
 import statistics
+import sys
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -72,7 +73,7 @@ from unittest import mock
 
 import numpy as np
 
-from wave_dojo.app import Simulation, gpu_memory, simulation, steps_per_period
+from wave_dojo.app import Simulation, gpu_memory, steps_per_period
 from wave_dojo.app.calibration import measure_machine
 from wave_dojo.app.estimates import active_tiles_per_launch
 from wave_dojo.model import ContinuousWave, PointSource, Pose, Project, Source
@@ -229,14 +230,16 @@ class TimedSimulation(Simulation):
         """Run it, with the times of its parts in ``watch``. Returns the whole time [s]."""
         watch = self.watch
         watch.restart()
+        # the module, whose name in the package is that of its main function
+        runs = sys.modules["wave_dojo.app.wavelength_runs"]
         timed_medium = SimpleNamespace(
             from_rasterized=watch.timed("medium", Medium.from_rasterized)
         )
         with (
             mock.patch.object(
-                simulation, "rasterize", watch.timed("rasterize", simulation.rasterize)
+                runs, "rasterize_several", watch.timed("rasterize", runs.rasterize_several)
             ),
-            mock.patch.object(simulation, "Medium", timed_medium),
+            mock.patch.object(runs, "Medium", timed_medium),
             mock.patch.object(
                 cuda_solver, "encode_materials", watch.timed("encode", cuda_solver.encode_materials)
             ),
@@ -291,7 +294,9 @@ def study_parts(sizes: list[int], scenes: list[str], runs: int) -> None:
             model = simulation_.calibration
             cells = estimate.cell_count  # [-]
             launch_times = model.launch_times(
-                active_tiles_per_launch(project.scene, estimate.layout, estimate.total_steps)
+                active_tiles_per_launch(
+                    project.scene.enabled_sources, estimate.layout, estimate.total_steps
+                )
             )  # [s]
             groups = {
                 "Scene set-up": ("rasterize", "medium", "encode", "load medium", "load sources"),
@@ -380,7 +385,7 @@ def play(simulation_: Simulation, project: Project, end: float) -> None:
     while (now := time.perf_counter()) < end:
         simulation_.seek(int((now - start) * steps_per_second) % simulation_.result.last_step)
         for quantity in (Quantity.FIELD, Quantity.INTENSITY):
-            simulation_.solver.render(whole_scene, (800, 800), quantity, colours, (0.0, 1.0))
+            simulation_.waves.render(whole_scene, (800, 800), quantity, colours, (0.0, 1.0))
         busy_time += time.perf_counter() - now
         frames += 1
         time.sleep(max(0.0, start + frames / 60 - time.perf_counter()))

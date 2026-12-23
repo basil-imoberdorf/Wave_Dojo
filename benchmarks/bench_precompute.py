@@ -81,7 +81,7 @@ def benchmark_project(
     for checkpoint_step in reversed(plan.checkpoint_steps[1:]):
         start = time.perf_counter()
         simulation.seek(checkpoint_step - 1)
-        simulation.solver.synchronize()
+        simulation.waves.synchronize()
         seek_times.append(time.perf_counter() - start)
     cells_x, cells_y = estimate.layout.padded_shape
     print(

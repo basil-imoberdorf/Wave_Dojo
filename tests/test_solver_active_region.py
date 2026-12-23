@@ -229,7 +229,7 @@ def test_late_sources_and_periodic_axes_match_the_whole_grid(
 ):
     scene = edge_scene(periodic_x, periodic_y, one_sided)
     layout = grid_layout(scene)
-    counts = active_tiles_per_launch(scene, layout, 200)
+    counts = active_tiles_per_launch(scene.enabled_sources, layout, 200)
     with solver_class(Medium.from_rasterized(rasterize(scene), WAVELENGTH)) as solver:
         solver.load_sources(scene.sources, WAVELENGTH)
         checked = (1, 8, 9, 12, 20, 33, 40, 87, 100, 200)
@@ -274,8 +274,8 @@ def test_example_precomputes_and_seeks_match_the_whole_grid(simulation, name):
     states = {}
     for target in reversed(targets):
         simulation.seek(target)
-        states[target] = simulation.solver.get_state()
-    with_whole_grid = simulation.solver
+        states[target] = simulation.waves.solvers[0].get_state()
+    (with_whole_grid,) = simulation.waves.solvers
     with_whole_grid.reset()
     for target in targets:
         step_whole_grid(with_whole_grid, target - with_whole_grid.step_number)
@@ -298,7 +298,7 @@ def test_the_estimate_waits_for_a_late_source_and_ends_at_the_whole_grid():
         sources=[scene.sources[2]],
     )
     layout = grid_layout(late)
-    counts = active_tiles_per_launch(late, layout, 1000)
+    counts = active_tiles_per_launch(late.enabled_sources, layout, 1000)
     first_step = int(np.ceil(5 * PERIOD / stable_time_step(CELL_SIZE))) - 1  # [-]
     first = first_step // STEPS_PER_LAUNCH  # [-]
     assert np.all(counts[:first] == 0) and counts[first] > 0
@@ -312,7 +312,9 @@ def test_a_growing_region_costs_less_than_the_whole_grid():
     project = load_project(EXAMPLES_FOLDER / "plano_convex_lens.json")
     estimate = estimate_precompute(project, CALIBRATION)
     shape = estimate.layout.padded_shape
-    counts = active_tiles_per_launch(project.scene, estimate.layout, estimate.total_steps)
+    counts = active_tiles_per_launch(
+        project.scene.enabled_sources, estimate.layout, estimate.total_steps
+    )
     assert counts.size == math.ceil(estimate.total_steps / STEPS_PER_LAUNCH)
     assert 0.3 * tile_count(shape) < counts.mean() < 0.95 * tile_count(shape)
     whole_grid_time = counts.size * CALIBRATION.launch_time(shape)  # [s]

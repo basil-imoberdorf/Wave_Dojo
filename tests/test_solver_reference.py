@@ -162,7 +162,7 @@ SCENES = {
 
 
 def medium_of(scene: Scene) -> Medium:
-    return Medium.from_rasterized(rasterize(scene), scene.design_wavelength, scene.sources)
+    return Medium.from_rasterized(rasterize(scene), scene.design_wavelength)
 
 
 def test_the_scenes_hold_what_they_are_meant_to():

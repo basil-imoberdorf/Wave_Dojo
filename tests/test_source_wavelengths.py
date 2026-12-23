@@ -82,7 +82,7 @@ def strip_scene(*sources, refractive_index=1.0, width=16e-6) -> Scene:
 
 
 def medium_of(scene: Scene) -> Medium:
-    return Medium.from_rasterized(rasterize(scene), scene.design_wavelength, scene.sources)
+    return Medium.from_rasterized(rasterize(scene), scene.design_wavelength)
 
 
 class StripRun:
@@ -213,76 +213,50 @@ def test_the_kernel_agrees_with_the_reference_for_two_wavelengths(solver_class):
 # ============================================
 
 
-def continuous(*wavelengths) -> list[Source]:
-    return [strip_source(wavelength, 6e-6, 1.0) for wavelength in wavelengths]
+def averaged(wavelength: float, envelope_width: float = math.inf) -> np.ndarray:
+    """The Intensity [u²] at one place, updated as a run does it, while light of a vacuum wavelength
+    [m] passes with an amplitude of 1: 40 Periods of the Design Wavelength, with the middle of its
+    envelope [Periods] after 15."""
+    time_step = 0.5818 * BLUE / 10 / SPEED_OF_LIGHT  # [s]
+    time = np.arange(0.0, 40 * PERIOD, 2 * time_step) - 15 * PERIOD  # [s] every second step
+    envelope = np.exp(-((time / (envelope_width * PERIOD)) ** 2) / 2)  # [-]
+    values = (envelope * np.sin(2 * math.pi * SPEED_OF_LIGHT / wavelength * time)) ** 2  # [u²]
+    rate = 2 * time_step / intensity_time_constant(DESIGN_WAVELENGTH)  # [-]
+    average, history = 0.0, np.empty(time.size)
+    for index, value in enumerate(values):
+        average += rate * (value - average)
+        history[index] = average
+    return history
 
 
-def average_in_periods(sources) -> float:
-    """τ_I [Periods of the Design Wavelength]."""
-    return intensity_time_constant(DESIGN_WAVELENGTH, sources) / PERIOD
+def test_every_run_averages_over_two_periods_of_the_design_wavelength():
+    """Whatever wavelength it has."""
+    assert intensity_time_constant(DESIGN_WAVELENGTH) == pytest.approx(2 * PERIOD, rel=1e-15)
+    for sources in ((), (BLUE_SOURCE,), (BLUE_SOURCE, RED_SOURCE)):
+        medium = medium_of(strip_scene(*sources))
+        assert medium.intensity_time_constant == intensity_time_constant(DESIGN_WAVELENGTH)
 
 
-def test_the_average_is_two_periods_unless_continuous_waves_beat():
-    usual = intensity_time_constant(DESIGN_WAVELENGTH)
-    for sources in (
-        [],
-        continuous(None, None),
-        continuous(RED),
-        continuous(RED, RED),
-        continuous(None, DESIGN_WAVELENGTH),
-        [*continuous(None), strip_source(RED, 6e-6, 1.0, Pulse)],  # they meet only for a moment
-        [strip_source(BLUE, 6e-6, 1.0, Pulse), strip_source(RED, 6e-6, 1.0, WavePacket)],
-    ):
-        assert intensity_time_constant(DESIGN_WAVELENGTH, sources) == usual  # every bit
+def test_a_white_pulse_stays_white_in_the_intensity():
+    """Its colours rise and fade together. If each were averaged over 2 oscillations of its own, the
+    peaks would differ by 6%, and the tail would have three times as much red as blue (WP4.4b)."""
+    red, green, blue = (averaged(wavelength, 2.0) for wavelength in (630e-9, 532e-9, 467e-9))
+    tail = 100  # [-] updates before the end
+    for colour in (red, blue):
+        assert colour.max() == pytest.approx(green.max(), rel=0.015)
+        assert colour[-tail] == pytest.approx(green[-tail], rel=0.01)
 
 
-def test_the_average_follows_the_beat_within_its_limits():
-    # 400 + 800 nm: T_b = 1/(550/400 − 550/800) = 1.4545 Periods
-    assert average_in_periods(continuous(400e-9, 800e-9)) == pytest.approx(4 / 0.6875)
-    assert average_in_periods(continuous(BLUE, RED)) == pytest.approx(10)  # 4 T_b = 10.6
-    assert average_in_periods(continuous(None, 551e-9)) == pytest.approx(10)
-    assert average_in_periods(continuous(100e-9, 550e-9)) == pytest.approx(2)  # 4 T_b = 0.9
-    # the slowest of three beats counts
-    between = 550 / 300 - 550 / 400  # [1/Periods]
-    assert average_in_periods(continuous(300e-9, 800e-9, 400e-9)) == pytest.approx(4 / between)
-
-
-def test_the_medium_of_a_scene_averages_accordingly():
-    assert medium_of(strip_scene(BLUE_SOURCE, RED_SOURCE)).intensity_time_constant == (
-        intensity_time_constant(DESIGN_WAVELENGTH, (BLUE_SOURCE, RED_SOURCE))
-    )
-
-
-@pytest.mark.parametrize(
-    ("wavelengths", "largest"),
-    [((BLUE, RED), 0.06), ((400e-9, 800e-9), 0.07), ((540e-9, 560e-9), 0.42)],
-    ids=["450+650", "400+800", "540+560"],
-)
-def test_the_ripple_that_is_left(wavelengths, largest):
-    """Of the Intensity of two equal Continuous Waves in one place, updated as the solver does."""
-    frequencies = [SPEED_OF_LIGHT / wavelength for wavelength in wavelengths]  # [Hz]
-    time_step = 0.5818 * min(*wavelengths, DESIGN_WAVELENGTH) / 10 / SPEED_OF_LIGHT  # [s]
-    time = np.arange(0, 400 * PERIOD, 2 * time_step)  # [s] every second step
-    values = sum(np.sin(2 * math.pi * frequency * time) for frequency in frequencies) ** 2  # [u²]
-
-    def ripple(time_constant: float) -> float:
-        rate = 2 * time_step / time_constant  # [-]
-        average, history = 0.0, np.empty(time.size)
-        for index, value in enumerate(values):
-            average += rate * (value - average)
-            history[index] = average
-        steady = history[time > 200 * PERIOD]
-        return (steady.max() - steady.min()) / 2 / steady.mean()  # [-] ±
-
-    before = ripple(intensity_time_constant(DESIGN_WAVELENGTH))
-    chosen = intensity_time_constant(DESIGN_WAVELENGTH, continuous(*wavelengths))  # [s]
-    now = ripple(chosen)
-    print(
-        f"{wavelengths[0] * 1e9:.0f} + {wavelengths[1] * 1e9:.0f} nm: beat "
-        f"{1 / abs(frequencies[0] - frequencies[1]) / PERIOD:.2f} Periods, average over "
-        f"{chosen / PERIOD:.2f} Periods, ripple +-{now:.1%} (over 2: +-{before:.1%})"
-    )
-    assert now < largest and now < before / 2
+def test_the_ripple_of_every_colour_stays_small():
+    """The mean of sin² is 1/2, and the average lets about ±4% of its swing through at the Design
+    Wavelength, a little more of red light and a little less of blue."""
+    ripples = []  # [-]
+    for wavelength in (630e-9, 550e-9, 467e-9):
+        steady = averaged(wavelength)[-100:]  # [u²] the last 9 Periods
+        ripples.append((steady.max() - steady.min()) / 2 / steady.mean())  # [-] ±
+        print(f"{wavelength * 1e9:.0f} nm: +-{ripples[-1]:.1%}")
+        assert steady.mean() == pytest.approx(0.5, rel=0.01)
+    assert 0.03 < ripples[2] < ripples[1] < ripples[0] < 0.052
 
 
 # ============================================

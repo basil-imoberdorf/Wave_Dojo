@@ -18,11 +18,13 @@ from wave_dojo.app import (
     new_project,
     overlap_texts,
     placed_element_paths,
+    switch_node,
     tree_entries,
     tree_names,
 )
 from wave_dojo.app.number_text import format_memory
 from wave_dojo.model import (
+    MATERIAL_LIBRARY,
     AxisEntry,
     CustomIndexMaterial,
     GaussianBeam,
@@ -239,17 +241,48 @@ def with_waves(*wavelengths):
     return project_with(element(BuilderItem.BICONVEX_LENS, x=40e-6), *sources)
 
 
-def test_differing_wavelengths_are_noted_wherever_glass_or_a_wavelength_is_shown():
-    different = with_waves(None, 450e-9)
-    for path in (SCENE_PATH, NodePath(ELEMENTS, 0), NodePath(SOURCES, 1)):
-        text = " ".join(notes(different, path))
-        assert "0.55 µm" in text, path
-    assert notes(different, NodePath(SOURCES, 0)) == ()  # it has the wavelength n is for
-    alike = with_waves(None, 550e-9)
-    for path in (SCENE_PATH, SIMULATION_PATH, NodePath(SOURCES, 1)):
-        assert notes(alike, path) == ()
-    (note,) = notes(alike, NodePath(ELEMENTS, 0))
-    assert note.startswith("The expected focus")  # which has nothing to do with it
+def test_a_glass_without_data_at_a_wavelength_in_use_is_noted_with_the_n_it_has():
+    """For the Scene, the glass and the Source, but not for nodes that are off."""
+    ultraviolet = 150e-9  # [m] the data of N-BK7 begin at 0.3 µm
+    different = with_waves(None, ultraviolet)
+    end_index = MATERIAL_LIBRARY["N-BK7"].refractive_index(300e-9)  # [-]
+    for path in (SCENE_PATH, SIMULATION_PATH, NodePath(ELEMENTS, 0), NodePath(SOURCES, 1)):
+        found = [note for note in notes(different, path) if "N-BK7" in note]
+        assert len(found) == 1, path
+        assert "0.15 µm" in found[0] and "0.3 to 2.5 µm" in found[0]
+        assert f"{end_index:.4f}" in found[0]
+    assert notes(different, NodePath(SOURCES, 0)) == ()  # its wavelength has data
+    for path in (NodePath(ELEMENTS, 0), NodePath(SOURCES, 1)):
+        assert notes(switch_node(different, path).project, SCENE_PATH) == ()
+
+
+def test_wavelengths_that_differ_need_no_note_when_the_glass_has_data():
+    for wavelengths in ((None, 450e-9), (None, 550e-9)):
+        project = with_waves(*wavelengths)
+        for path in (SCENE_PATH, SIMULATION_PATH, NodePath(SOURCES, 1)):
+            assert notes(project, path) == ()
+        (note,) = notes(project, NodePath(ELEMENTS, 0))
+        assert note.startswith("The expected focus")  # which has nothing to do with it
+
+
+def test_the_panel_counts_cells_with_the_n_of_the_shortest_wavelength():
+    project = with_waves(None, 450e-9)  # 10 cells per 450 nm
+    cells = f"{10 / MATERIAL_LIBRARY['N-BK7'].refractive_index(450e-9):.1f}"
+    element_values, _ = texts(project, NodePath(ELEMENTS, 0))
+    assert element_values["Cells per wavelength inside"] == cells
+    scene_values, _ = texts(project, SCENE_PATH)
+    assert scene_values["Cells per wavelength in the densest Material"].startswith(cells)
+
+
+def test_the_panel_says_that_every_wavelength_is_computed_on_its_own():
+    def tooltips(project):
+        estimate = estimate_precompute(project, FAKE_CALIBRATION)
+        values = derived_values(project, SCENE_PATH, estimate, ()).values
+        return {value.label: value.tooltip for value in values}
+
+    three, one = tooltips(with_waves(None, 450e-9, 630e-9)), tooltips(with_waves(None, None))
+    assert "3 grids" in three["GPU memory"] and "the grid" in one["GPU memory"]
+    assert "3 wavelengths" in three["Precompute time"] and one["Precompute time"] == ""
 
 
 def test_the_abbe_number_of_a_glass_is_shown_and_an_exaggerated_one_noted():
@@ -269,12 +302,11 @@ def test_the_abbe_number_of_a_glass_is_shown_and_an_exaggerated_one_noted():
         assert not is_noted or f"an Abbe number of {abbe_number:g}." in found[0]
 
 
-def test_the_scene_shows_which_wavelength_sets_the_grid_and_the_longer_average():
+def test_the_scene_shows_which_wavelength_sets_the_grid():
     values, _ = texts(with_waves(None, 450e-9), SCENE_PATH)
     assert "0.45 µm" in values["Shortest wavelength"] and "S1" in values["Shortest wavelength"]
-    assert values["Intensity averaged over"].startswith("10 Periods")  # the limit: a beat takes 4.5
     alike, _ = texts(with_waves(None, None), SCENE_PATH)
-    assert "Shortest wavelength" not in alike and "Intensity averaged over" not in alike
+    assert "Shortest wavelength" not in alike
 
 
 def test_a_wave_too_long_for_the_sponge_layer_warns():

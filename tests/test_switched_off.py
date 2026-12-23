@@ -174,7 +174,7 @@ IDS = [f"{path.group} {path.index} {path.attached_index}" for path in WITH_AN_EF
 
 
 def test_the_scene_of_these_tests_has_every_kind_of_node():
-    assert len(WITH_AN_EFFECT) == 8 and BUSY.scene.has_other_wavelengths
+    assert len(WITH_AN_EFFECT) == 8 and len(set(BUSY.scene.source_wavelengths)) == 2
     assert len(rasterize(BUSY.scene).overlaps) == 1
 
 
@@ -185,7 +185,8 @@ def test_the_scene_of_these_tests_has_every_kind_of_node():
 
 @pytest.fixture(scope="module")
 def states_of(solver_class):
-    """A function that Precomputes a Project and returns its states at three steps."""
+    """A function that Precomputes a Project and returns the states of all its runs at three
+    steps."""
     simulation = Simulation(solver_factory=solver_class, memory_limit=lambda held: 10**9)
 
     def states(project):
@@ -193,7 +194,7 @@ def states_of(solver_class):
         states = []
         for step_number in (STEPS // 3, 2 * STEPS // 3, STEPS):
             simulation.seek(step_number)
-            states.append(simulation.solver.get_state())
+            states += [solver.get_state() for solver in simulation.waves.solvers]
         return states
 
     yield states
@@ -210,7 +211,10 @@ def test_with_a_node_off_the_waves_are_those_of_a_scene_without_it(states_of, pa
     for state, reference in zip(states, states_of(removed), strict=True):
         assert state.is_identical_to(reference)
     # with the node on, they are others
-    assert not states[-1].is_identical_to(states_of(BUSY)[-1])
+    with_it = states_of(BUSY)
+    assert len(with_it) > len(states) or not any(
+        state.is_identical_to(other) for state, other in zip(states[-2:], with_it[-2:], strict=True)
+    )
 
 
 @pytest.mark.parametrize("path", WITH_AN_EFFECT, ids=IDS)

@@ -220,7 +220,7 @@ def test_a_frame_brings_the_cells_that_the_solver_has_loaded(simulation):
     project = small_project(60)
     simulation.precompute(project)
     frame = render_frame(simulation, requests(project, with_cells=True))
-    medium = simulation.solver.medium
+    medium = simulation.waves.medium
     rasterized = rasterize(project.scene, refractive_indices=indices_on_grid(project.scene))
     left, bottom = (round(-start / medium.cell_size) for start in medium.origin)  # [cells]
     assert left == bottom == 40

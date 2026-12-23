@@ -976,7 +976,7 @@ FIELDS: dict[type, tuple[Entry, ...]] = {
                 "How little n depends on the wavelength: the smaller the number, the more the\n"
                 "glass spreads the colours. Real glasses have about 20 to 95.\n"
                 "At least 1, and n must stay at least 1 at every wavelength in use.\n"
-                "The waves don't use it yet: all of them get n at the Design Wavelength."
+                "It matters for Sources with another wavelength than the Design Wavelength."
             ),
             special=Special(
                 value=None,

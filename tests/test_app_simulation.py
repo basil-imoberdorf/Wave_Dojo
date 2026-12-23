@@ -10,8 +10,10 @@ Acceptance criteria tested here:
 - the Checkpoints fit the memory there is, and the plan followed is the one reported,
 - the estimated time of a Precompute is within 10% of the measured one for every example at 1024²
   and 2048², and the estimated GPU memory within 5% (``performance``, WP3.4),
+- the same with light of two and three wavelengths, the memory within 1 MiB per run
+  (``performance``, WP4.4b),
 - the estimated longest seek is within 20% at 2048² (``performance``),
-- seeking takes under 0.1 s at 2048² (``performance``),
+- seeking takes under 0.1 s at 2048² for each wavelength (``performance``),
 - the Lens at 4096² keeps to the memory limit, also beside a program that has taken 4 GB
   (``performance``).
 """
@@ -32,12 +34,17 @@ import pytest
 from test_examples import EXAMPLE_NAMES, EXAMPLES_FOLDER
 
 from wave_dojo.app import (
+    FrameRequest,
     Simulation,
+    ViewRequest,
     checkpoint_memory,
+    colormap_table,
     estimate_precompute,
     gpu_memory_estimate,
     indices_on_grid,
     measure_machine,
+    probe_lines,
+    render_frame,
 )
 from wave_dojo.model import (
     AbsorbingMaterial,
@@ -48,11 +55,14 @@ from wave_dojo.model import (
     CustomIndexMaterial,
     EdgeKind,
     Edges,
+    FieldColormap,
     GaussianBeam,
+    IntensityColormap,
     Lens,
     LibraryMaterial,
     PointSource,
     Pose,
+    Probe,
     Project,
     Pulse,
     Rectangle,
@@ -63,7 +73,7 @@ from wave_dojo.model import (
 )
 from wave_dojo.model.project_json import load_project
 from wave_dojo.raster import grid_layout, rasterize
-from wave_dojo.solver import Medium, Solver, index_on_grid, stable_time_step
+from wave_dojo.solver import Medium, Quantity, Solver, index_on_grid, stable_time_step
 
 WAVELENGTH = 1e-6  # [m]
 PERIOD = WAVELENGTH / 299_792_458.0  # [s]
@@ -138,12 +148,18 @@ def room_for_five(held: int) -> int:
     return memory_for(checkpoints=5)
 
 
-def straight_run_states(solver_class: type[Solver], project: Project, steps: list[int]):
-    """States at the given steps from a fresh solver run straight from rest."""
+def straight_run_states(
+    solver_class: type[Solver],
+    project: Project,
+    steps: list[int],
+    wavelength: float | None = None,
+):
+    """States at the given steps from a fresh solver run straight from rest, with every n at one
+    wavelength [m], default the Design Wavelength."""
     scene = project.scene
     states = {}
-    rasterized = rasterize(scene, refractive_indices=indices_on_grid(scene))
-    medium = Medium.from_rasterized(rasterized, WAVELENGTH, scene.sources)
+    rasterized = rasterize(scene, refractive_indices=indices_on_grid(scene, wavelength))
+    medium = Medium.from_rasterized(rasterized, WAVELENGTH)
     with solver_class(medium) as solver:
         solver.load_sources(scene.sources, WAVELENGTH)
         for step_number in sorted(set(steps)):
@@ -173,7 +189,7 @@ def test_seeking_gives_the_same_bits_as_running_straight(solver_class, small_sim
     assert np.abs(reference[600].field).max() > 0.1
     for step_number in targets:
         small_simulation.seek(step_number)
-        state = small_simulation.solver.get_state()
+        state = small_simulation.waves.solvers[0].get_state()
         assert state.is_identical_to(reference[step_number]), f"seek to {step_number}"
 
 
@@ -184,8 +200,8 @@ def test_a_precompute_corrects_the_glass_for_the_grid_and_nothing_else(small_sim
     glass, mirror = scene.optical_elements
     assert indices_on_grid(scene) == (index_on_grid(1.5, WAVELENGTH, scene.cell_size), 1.0)
     small_simulation.precompute(small_project(12))
-    lowest = small_simulation.solver.medium.coefficient[
-        ~small_simulation.solver.medium.reflective_mask
+    lowest = small_simulation.waves.medium.coefficient[
+        ~small_simulation.waves.medium.reflective_mask
     ]
     assert lowest.min() == np.float32(1 / indices_on_grid(scene)[0] ** 2) > np.float32(1 / 1.5**2)
 
@@ -194,29 +210,180 @@ def test_a_precompute_corrects_the_glass_for_the_grid_and_nothing_else(small_sim
     for elements in ([mirror], [air, mirror], [absorber, mirror]):
         without = replace(scene, optical_elements=elements)
         small_simulation.precompute(replace(small_project(12), scene=without))
-        medium, true = small_simulation.solver.medium, rasterize(without)
+        medium, true = small_simulation.waves.medium, rasterize(without)
         assert np.array_equal(medium.coefficient, true.coefficient)
         assert np.array_equal(medium.damping, true.damping)
 
 
-def test_sources_with_wavelengths_of_their_own_are_precomputed_and_sought(
-    solver_class, small_simulation
-):
-    """Continuous Waves of 1 and 1.3 µm beat, so the Intensity is averaged over a longer time."""
+COLOURS = (1.3 * WAVELENGTH, WAVELENGTH, 0.9 * WAVELENGTH)  # [m] in the order of the runs
+
+
+def colourful_project(run_count: int = 3) -> Project:
+    """``small_project`` with glass of strong dispersion, and Sources of so many wavelengths [-].
+    With three, two of the Sources have the same one."""
     project = small_project()
-    first, second = project.scene.sources
-    beating = replace(
-        second, time_signal=ContinuousWave.with_default_ramp(1.3e-6), wavelength=1.3e-6
+    disc, mirror = project.scene.optical_elements
+    glass = CustomIndexMaterial(refractive_index=1.7, abbe_number=10.0)
+    point, beam = project.scene.sources
+    sources = (
+        beam,
+        replace(point, wavelength=COLOURS[2]),
+        replace(point, pose=Pose(x=2e-6, y=1e-6), wavelength=COLOURS[0]),
+        replace(beam, pose=Pose(x=1e-6, y=4e-6), wavelength=COLOURS[0]),
     )
-    different = replace(project, scene=replace(project.scene, sources=(first, beating)))
-    assert small_simulation.precompute(different).completed
-    # T_b = 1 / (1 − 1 / 1.3) = 4.33 Periods, and 4 of them are above the limit of 10 Periods
-    medium = small_simulation.solver.medium
-    assert medium.intensity_time_constant == pytest.approx(10 * PERIOD, rel=1e-12, abs=0)
-    reference = straight_run_states(solver_class, different, [600, 250])
-    for step_number in (600, 250):
-        small_simulation.seek(step_number)
-        assert small_simulation.solver.get_state().is_identical_to(reference[step_number])
+    scene = replace(
+        project.scene,
+        optical_elements=(replace(disc, material=glass), mirror),
+        sources={1: sources[:1], 2: sources[:2], 3: sources}[run_count],
+    )
+    return replace(project, scene=scene)
+
+
+def only_with(project: Project, wavelength: float) -> Project:
+    """The Project with the Sources of one wavelength [m]."""
+    sources = tuple(
+        source
+        for source in project.scene.sources
+        if source.emitted_wavelength(WAVELENGTH) == wavelength
+    )
+    assert sources
+    return replace(project, scene=replace(project.scene, sources=sources))
+
+
+def room_for_five_of_three(held: int) -> int:
+    """A memory limit [byte] for three runs and five Checkpoints of all of them."""
+    return gpu_memory_estimate(colourful_project().scene) + 5 * 3 * one_checkpoint()
+
+
+@pytest.fixture(scope="module")
+def colourful_simulation(solver_class):
+    simulation = Simulation(solver_factory=solver_class, memory_limit=room_for_five_of_three)
+    yield simulation
+    simulation.close()
+
+
+def test_every_wavelength_is_a_run_of_its_own_also_after_seeking(
+    solver_class, colourful_simulation
+):
+    """Each has the bits of a solver with only its Sources and its n (ADR 0008)."""
+    project = colourful_project()
+    result = colourful_simulation.precompute(project)
+    assert result.completed and result.estimate.run_count == 3
+    assert result.checkpoint_count == 5
+    targets = [600, 305, 17, 408, 409, 101]
+    references = [
+        straight_run_states(solver_class, only_with(project, colour), targets, colour)
+        for colour in COLOURS
+    ]
+    for states in references:  # one of them is a Pulse, which has gone by the end
+        assert max(np.abs(state.field).max() for state in states.values()) > 0.01
+    for step_number in targets:
+        colourful_simulation.seek(step_number)
+        assert colourful_simulation.step_number == step_number
+        solvers = colourful_simulation.waves.solvers
+        for solver, states in zip(solvers, references, strict=True):
+            assert solver.get_state().is_identical_to(states[step_number]), step_number
+
+
+def test_a_frame_shows_the_sum_of_all_waves(colourful_simulation):
+    """Images and Probes, in both views."""
+    project = colourful_project()
+    scene = project.scene
+    colourful_simulation.precompute(project)
+    views = tuple(
+        ViewRequest(
+            quantity=quantity,
+            view=(0.0, 0.0, scene.width, scene.height),
+            output_size=(60, 50),
+            colormap=colormap,
+            value_range=value_range,
+            interpolated=False,  # so a pixel is a cell
+        )
+        for quantity, colormap, value_range in (
+            (Quantity.FIELD, FieldColormap.RED_BLACK_BLUE, (-1.0, 1.0)),
+            (Quantity.INTENSITY, IntensityColormap.MAGMA, (0.0, 1.0)),
+        )
+    )
+    probe = Probe(pose=Pose(x=4.5e-6, y=2.5e-6), length=3e-6)
+    lines = probe_lines({0: probe}, scene)
+    frame = render_frame(colourful_simulation, FrameRequest(450, views, lines))
+    states = [solver.get_state() for solver in colourful_simulation.waves.solvers]
+    (samples,) = frame.samples
+    for view, image in zip(views, frame.images, strict=True):
+        values = sum(getattr(state, view.quantity.value) for state in states)  # [u] or [u²]
+        margins = [
+            round(-origin / scene.cell_size) for origin in colourful_simulation.waves.medium.origin
+        ]  # [cells]
+        visible = values[margins[0] : margins[0] + 60, margins[1] : margins[1] + 50]
+        table = colormap_table(view.colormap)
+        low, high = view.value_range
+        position = np.clip((visible.T - low) / (high - low), 0.0, 1.0) * (len(table) - 1)  # [-]
+        expected = table[np.rint(position).astype(int)]
+        difference = np.abs(image.pixels[..., :3].astype(int) - expected[..., :3].astype(int))
+        assert difference.max() <= 8  # one step of the colormap, whose entries differ by a few
+        assert np.ptp(visible) > 0.1
+        parts = [
+            solver.sample_line(
+                samples.line.start, samples.line.end, samples.line.sample_count, view.quantity
+            )
+            for solver in colourful_simulation.waves.solvers
+        ]
+        np.testing.assert_array_equal(samples.values[view.quantity], parts[0] + parts[1] + parts[2])
+
+
+def test_memory_and_checkpoints_follow_the_number_of_wavelengths(solver_class):
+    """Fewer wavelengths give memory back, before what is free is asked for once more."""
+    asked = []  # [byte] what was held
+
+    def limit(held: int) -> int:
+        asked.append(held)
+        return room_for_five_of_three(held)
+
+    simulation = Simulation(solver_factory=solver_class, memory_limit=limit)
+    try:
+        for run, run_count in enumerate((1, 3, 2, 1)):
+            project = colourful_project(run_count)
+            solver_memory = gpu_memory_estimate(project.scene)  # [byte]
+            result = simulation.precompute(project)
+            plan = result.estimate.checkpoint_plan
+            assert len(asked) == run + 1
+            assert len(simulation.waves.solvers) == plan.run_count == run_count
+            assert result.checkpoint_memory == plan.memory
+            assert plan.memory == result.checkpoint_count * run_count * one_checkpoint()
+            assert simulation.gpu_memory == solver_memory + plan.memory <= limit(0)
+            asked.pop()
+        assert asked[1:] == [
+            gpu_memory_estimate(colourful_project(run_count).scene) for run_count in (1, 3, 2)
+        ]
+    finally:
+        simulation.close()
+
+
+def test_several_waves_can_be_cancelled_and_played_up_to_there(solver_class, colourful_simulation):
+    project = colourful_project()
+    cancel = threading.Event()
+
+    def progress(done: int, total: int) -> None:
+        if done >= 250:
+            cancel.set()
+
+    result = colourful_simulation.precompute(project, cancel, progress)
+    assert not result.completed and 250 <= result.last_step < 600
+    colourful_simulation.seek(130)
+    for solver, colour in zip(colourful_simulation.waves.solvers, COLOURS, strict=True):
+        reference = straight_run_states(solver_class, only_with(project, colour), [130], colour)
+        assert solver.get_state().is_identical_to(reference[130])
+
+
+def test_a_single_source_of_another_wavelength_gets_its_own_n(solver_class, colourful_simulation):
+    """One run, but with n at the wavelength of its light."""
+    project = only_with(colourful_project(), COLOURS[0])
+    colourful_simulation.precompute(project)
+    (solver,) = colourful_simulation.waves.solvers
+    reference = straight_run_states(solver_class, project, [600], COLOURS[0])
+    assert solver.get_state().is_identical_to(reference[600])
+    at_the_design_wavelength = straight_run_states(solver_class, project, [600])
+    assert not solver.get_state().is_identical_to(at_the_design_wavelength[600])
 
 
 def test_the_precompute_follows_the_plan_made_with_the_memory_there_is(solver_class):
@@ -248,7 +415,7 @@ def test_the_precompute_follows_the_plan_made_with_the_memory_there_is(solver_cl
             assert result.overlaps == ()
         simulation.seek(400)  # without any Checkpoint, from rest
         reference = straight_run_states(solver_class, project, [400])
-        assert simulation.solver.get_state().is_identical_to(reference[400])
+        assert simulation.waves.solvers[0].get_state().is_identical_to(reference[400])
     finally:
         simulation.close()
 
@@ -259,7 +426,7 @@ def test_the_gpu_memory_can_be_asked_for_while_the_grid_is_replaced(solver_class
     simulation = Simulation(solver_factory=solver_class, memory_limit=room_for_five)
     try:
         result = simulation.precompute(small_project())
-        simulation.solver.close()
+        simulation.waves.close()
         assert simulation.gpu_memory >= result.checkpoint_memory > 0
         assert simulation.memory_limit > 0
     finally:
@@ -280,18 +447,20 @@ def test_a_cancelled_precompute_keeps_what_it_computed(solver_class, small_simul
     assert result.checkpoint_count == result.last_step // 102
     reference = straight_run_states(solver_class, project, [result.last_step, 130])
     small_simulation.seek(130)
-    assert small_simulation.solver.get_state().is_identical_to(reference[130])
+    assert small_simulation.waves.solvers[0].get_state().is_identical_to(reference[130])
     small_simulation.seek(result.last_step)
-    assert small_simulation.solver.get_state().is_identical_to(reference[result.last_step])
+    assert (
+        small_simulation.waves.solvers[0].get_state().is_identical_to(reference[result.last_step])
+    )
     with pytest.raises(ValueError):
         small_simulation.seek(result.last_step + 1)
 
 
 def test_a_new_precompute_reuses_the_solver(small_simulation):
     small_simulation.precompute(small_project(duration_steps=50))
-    solver = small_simulation.solver
+    solver = small_simulation.waves
     small_simulation.precompute(small_project(duration_steps=60))
-    assert small_simulation.solver is solver
+    assert small_simulation.waves is solver
     assert small_simulation.result.last_step == 60
 
 
@@ -319,7 +488,7 @@ def check_a_failed_precompute(solver_class: type[Solver], monkeypatch, method: s
         assert simulation.precompute(project).completed
         simulation.seek(130)
         reference = straight_run_states(solver_class, project, [130])
-        assert simulation.solver.get_state().is_identical_to(reference[130])
+        assert simulation.waves.solvers[0].get_state().is_identical_to(reference[130])
     finally:
         simulation.close()
 
@@ -398,6 +567,22 @@ def scene_2048(cell_size: float = 25e-9) -> Scene:
     )
 
 
+RED, GREEN, BLUE = 630e-9, 532e-9, 467e-9  # [m]
+
+
+def in_colours(project: Project, wavelength_count: int) -> Project:
+    """The Project with each Source once for each of so many wavelengths [-], on the same grid. With
+    1 it stays as it is."""
+    if wavelength_count == 1:
+        return project
+    sources = tuple(
+        replace(source, wavelength=colour)
+        for source in project.scene.sources
+        for colour in (RED, GREEN, BLUE)[:wavelength_count]
+    )
+    return replace(project, scene=replace(project.scene, sources=sources))
+
+
 def project_2048(periods: float) -> Project:
     scene = scene_2048()
     period = scene.design_wavelength / 299_792_458.0  # [s]
@@ -417,9 +602,10 @@ def simulation_2048(cuda_gpu):
 
 
 @pytest.mark.performance
-def test_cancelling_stops_within_0_2_s(simulation_2048):
+@pytest.mark.parametrize("wavelength_count", [1, 3])
+def test_cancelling_stops_within_0_2_s(simulation_2048, wavelength_count):
     """Cancel from another thread at a random moment while stepping (also during Checkpoint
-    saves), and time until the Precompute returns."""
+    saves), and time until the Precompute returns. A chunk is one for all wavelengths together."""
     latencies = []
     for seed in range(5):
         stepping = threading.Event()
@@ -435,7 +621,7 @@ def test_cancelling_stops_within_0_2_s(simulation_2048):
         thread = threading.Thread(target=canceller)
         thread.start()
         result = simulation_2048.precompute(
-            project_2048(periods=2000),
+            in_colours(project_2048(periods=2000), wavelength_count),
             cancel,
             lambda done, total, stepping=stepping: stepping.set(),
         )
@@ -467,23 +653,25 @@ def test_the_precompute_time_and_checkpoint_memory_estimates_hold_at_2048(simula
 
 
 @pytest.mark.performance
-def test_seeking_takes_under_0_1_s_at_2048(simulation_2048):
+@pytest.mark.parametrize("wavelength_count", [1, 3])
+def test_seeking_takes_under_0_1_s_per_wavelength_at_2048(simulation_2048, wavelength_count):
     """Worst cases: each seek lands one step before a Checkpoint, coming from a later step, so
     it loads the Checkpoint before and recomputes interval − 1 steps."""
-    project = project_2048(periods=200)
+    project = in_colours(project_2048(periods=200), wavelength_count)
     result = simulation_2048.precompute(project)
     plan = result.estimate.checkpoint_plan
     seek_times = []
     for checkpoint_step in reversed(plan.checkpoint_steps[1:]):
         start = time.perf_counter()
         simulation_2048.seek(checkpoint_step - 1)
-        simulation_2048.solver.synchronize()
+        simulation_2048.waves.synchronize()
         seek_times.append(time.perf_counter() - start)
     print(
-        f"interval {plan.interval}: longest seek estimated {result.estimate.longest_seek_time:.3f}"
-        f" s, measured median {statistics.median(seek_times):.3f} s, max {max(seek_times):.3f} s"
+        f"{wavelength_count} wavelengths, interval {plan.interval}: longest seek estimated "
+        f"{result.estimate.longest_seek_time:.3f} s, measured median "
+        f"{statistics.median(seek_times):.3f} s, max {max(seek_times):.3f} s"
     )
-    assert max(seek_times) < LONGEST_SEEK
+    assert max(seek_times) < wavelength_count * LONGEST_SEEK
     assert result.estimate.longest_seek_time == pytest.approx(
         statistics.median(seek_times), rel=0.2
     )
@@ -513,16 +701,38 @@ def example_project(name: str, visible_cells: int | None) -> Project:
     + [("plano_convex_lens", 1500), ("concave_mirror", 3000)],
 )
 def test_the_precompute_time_estimate_holds_for_the_examples(simulation_2048, name, visible_cells):
-    """Within 10% (WP3.4). The first run raises the GPU's clocks and isn't counted: after a pause
-    of a few seconds it takes longer (studies/precompute_timing.py)."""
-    project = example_project(name, visible_cells)
+    """Within 10% (WP3.4)."""
+    size = f"{visible_cells}²" if visible_cells else "its own size"
+    check_the_time_estimate(simulation_2048, f"{name} at {size}", name, visible_cells)
+
+
+@pytest.mark.performance
+@pytest.mark.parametrize("wavelength_count", [2, 3])
+@pytest.mark.parametrize(
+    ("name", "visible_cells"),
+    [("plano_convex_lens", 1024), ("double_slit", 1024), ("concave_mirror", 1500)]
+    + [("plano_convex_lens", 2048), ("double_slit", 2048)],
+)
+def test_the_precompute_time_estimate_holds_for_several_wavelengths(
+    simulation_2048, name, visible_cells, wavelength_count
+):
+    """Within 10% too (WP4.4b)."""
+    label = f"{name} at {visible_cells}², {wavelength_count} wavelengths"
+    check_the_time_estimate(simulation_2048, label, name, visible_cells, wavelength_count)
+
+
+def check_the_time_estimate(
+    simulation_2048, label: str, name: str, visible_cells: int | None, wavelength_count: int = 1
+) -> None:
+    """Against the median of five runs. One more before them raises the GPU's clocks and isn't
+    counted: after a pause of a few seconds it takes longer (studies/precompute_timing.py)."""
+    project = in_colours(example_project(name, visible_cells), wavelength_count)
     estimate = simulation_2048.estimate(project)
     simulation_2048.precompute(project)
     times = [simulation_2048.precompute(project).elapsed_time for _ in range(5)]  # [s]
     measured = statistics.median(times)  # [s]
-    size = f"{visible_cells}²" if visible_cells else "its own size"
     print(
-        f"{name} at {size}, {estimate.total_steps} steps, "
+        f"{label}, {estimate.total_steps} steps, "
         f"{estimate.checkpoint_plan.checkpoint_count} Checkpoints: estimated "
         f"{estimate.precompute_time * 1e3:.0f} ms, measured {measured * 1e3:.0f} ms "
         f"({min(times) * 1e3:.0f} to {max(times) * 1e3:.0f}): "
@@ -532,9 +742,12 @@ def test_the_precompute_time_estimate_holds_for_the_examples(simulation_2048, na
 
 
 @pytest.mark.performance
-@pytest.mark.parametrize("visible_cells", [1024, 2048, 4096])
-def test_the_gpu_memory_estimate_holds(simulation_2048, visible_cells):
-    """All that the program takes, by NVML: the CUDA context, the solver and its Checkpoints."""
+@pytest.mark.parametrize(
+    ("visible_cells", "wavelength_count"), [(1024, 1), (2048, 1), (4096, 1), (1024, 3), (2048, 3)]
+)
+def test_the_gpu_memory_estimate_holds(simulation_2048, visible_cells, wavelength_count):
+    """All that the program takes, by NVML: the CUDA context, the solvers and their Checkpoints.
+    Within 5%, and with several wavelengths within 1 MiB for each."""
     simulation_2048.close()  # up to 5 GB. On a full GPU Windows moves memory out, unseen by NVML
     completed = subprocess.run(
         [
@@ -542,6 +755,7 @@ def test_the_gpu_memory_estimate_holds(simulation_2048, visible_cells):
             str(Path(__file__).with_name("app_scenarios.py")),
             "gpu-memory",
             str(visible_cells),
+            str(wavelength_count),
         ],
         capture_output=True,
         text=True,
@@ -551,12 +765,15 @@ def test_the_gpu_memory_estimate_holds(simulation_2048, visible_cells):
     report = json.loads(completed.stdout.strip().splitlines()[-1])
     estimate, measured = report["estimate"], report["measured"]  # [byte]
     print(
-        f"GPU memory at {visible_cells}²: estimated {estimate / 2**20:.0f} MiB, "
+        f"GPU memory at {visible_cells}² with {wavelength_count} wavelengths: estimated "
+        f"{estimate / 2**20:.0f} MiB, "
         f"{report['checkpoint_memory'] / 2**20:.0f} of them for {report['checkpoint_count']} "
         f"Checkpoints, measured {measured / 2**20:.0f} MiB: {estimate / measured - 1:+.1%}"
     )
     assert report["checkpoint_count"] > 0
     assert estimate == pytest.approx(measured, rel=0.05)
+    if wavelength_count > 1:
+        assert abs(estimate - measured) <= wavelength_count * 2**20
 
 
 @pytest.mark.performance

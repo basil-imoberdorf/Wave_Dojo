@@ -25,7 +25,7 @@ import numpy as np
 
 from wave_dojo.model import Probe, Scene
 from wave_dojo.raster.layout import grid_layout
-from wave_dojo.solver import Quantity, Solver
+from wave_dojo.solver import Quantity, Waves
 
 SAMPLES_PER_CELL = 2  # [-] the solver interpolates between cell centres, so more would show no more
 SMALLEST_SCALE = 1e-3  # [-] in units of A_max or A_max²
@@ -142,15 +142,15 @@ class ProbeSamples:
 
 
 def sample_probes(
-    solver: Solver, lines: Iterable[ProbeLine], quantities: Iterable[Quantity]
+    waves: Waves, lines: Iterable[ProbeLine], quantities: Iterable[Quantity]
 ) -> tuple[ProbeSamples, ...]:
-    """The waves along the Probes in the state that the solver is in. Runs on the worker thread."""
+    """The waves along the Probes in the state that they are in. Runs on the worker thread."""
     quantities = tuple(quantities)
     return tuple(
         ProbeSamples(
             line=line,
             values={
-                quantity: solver.sample_line(line.start, line.end, line.sample_count, quantity)
+                quantity: waves.sample_line(line.start, line.end, line.sample_count, quantity)
                 for quantity in quantities
             },
         )

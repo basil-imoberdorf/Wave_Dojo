@@ -257,7 +257,7 @@ def shown_positions(simulation, project, step_number):
 def test_a_plane_wave_of_a_tenth_at_gain_ten_fills_the_field_and_half_of_the_intensity(plane_wave):
     simulation, project = plane_wave
     last_period = steps_per_period(project)
-    end = project.simulation.duration / simulation.solver.time_step
+    end = project.simulation.duration / simulation.waves.time_step
     field_ends, intensity_means = [], []
     for fraction in (0.75, 0.5, 0.25, 0.0):  # over the last Period
         shown = shown_positions(simulation, project, int(end - fraction * last_period))
@@ -268,7 +268,7 @@ def test_a_plane_wave_of_a_tenth_at_gain_ten_fills_the_field_and_half_of_the_int
         assert value_range == pytest.approx((0.0, 0.09))
         intensity_means.append(positions.mean())
         # not clipped: the wave itself, not only its colours, reaches the end of the range
-        state = simulation.solver.get_state()
+        state = simulation.waves.solvers[0].get_state()
         assert np.abs(state.field).max() == pytest.approx(0.3, rel=0.05)
     print("Field view from", field_ends, "Intensity view mean", intensity_means)
     for low, high in field_ends:
@@ -280,7 +280,7 @@ def test_auto_scale_spans_what_each_view_shows(plane_wave):
     simulation, project = plane_wave
     display = with_scale_mode(replace(project.display, gain=1.0), FIELD, AUTO)
     project = replace(project, display=display)
-    end = int(project.simulation.duration / simulation.solver.time_step)
+    end = int(project.simulation.duration / simulation.waves.time_step)
     shown = shown_positions(simulation, project, end)
     positions, value_range = shown[FIELD]
     assert value_range == pytest.approx((-0.3, 0.3), rel=0.05)

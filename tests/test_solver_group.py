@@ -20,9 +20,9 @@ from wave_dojo.app import (
     colormap_table,
     indices_on_grid,
     probe_lines,
-    wavelength_runs,
 )
 from wave_dojo.app.playback import draw_frame
+from wave_dojo.app.wavelength_runs import load_runs, rasterize_runs
 from wave_dojo.model import (
     AbsorbingMaterial,
     BasicShape,
@@ -44,7 +44,7 @@ from wave_dojo.model import (
     period,
 )
 from wave_dojo.model.project_json import load_project
-from wave_dojo.raster import grid_layout, rasterize, rasterize_several
+from wave_dojo.raster import grid_layout, rasterize
 from wave_dojo.solver import Medium, Quantity, SolverGroup, SolverState
 from wave_dojo.solver.rendering import AutomaticRange
 
@@ -104,14 +104,8 @@ def scene_of(*sources: Source, glass: bool = True) -> Scene:
 
 
 def load(group: SolverGroup, scene: Scene) -> SolverGroup:
-    """Load the runs of a Scene, as the Precompute will."""
-    runs = wavelength_runs(scene)
-    rasterized = rasterize_several(scene, [run.refractive_indices for run in runs])
-    group.load(
-        [Medium.from_rasterized(one, scene.design_wavelength) for one in rasterized],
-        [run.sources for run in runs],
-        scene.design_wavelength,
-    )
+    """Load the runs of a Scene, as a Precompute does."""
+    load_runs(group, scene, rasterize_runs(scene))
     return group
 
 
@@ -119,7 +113,7 @@ def solver_alone(solver_class, scene: Scene, wavelength: float | None = None):
     """One solver for the whole Scene, with every n at one wavelength [m], default the Design
     Wavelength: what the program did before there were several runs."""
     rasterized = rasterize(scene, refractive_indices=indices_on_grid(scene, wavelength))
-    medium = Medium.from_rasterized(rasterized, scene.design_wavelength, scene.enabled_sources)
+    medium = Medium.from_rasterized(rasterized, scene.design_wavelength)
     solver = solver_class(medium)
     solver.load_sources(scene.enabled_sources, scene.design_wavelength)
     return solver

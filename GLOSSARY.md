@@ -31,7 +31,7 @@ The distance over which an absorbing Material reduces a wave's amplitude to 1/e 
 _Avoid_: Damping, sigma (in the UI), penetration depth
 
 **Design Wavelength**:
-The vacuum wavelength of a Scene at which every Material's refractive index is evaluated, and which every Source emits that has no wavelength of its own.
+The vacuum wavelength of a Scene that every Source emits that has no wavelength of its own. Focal points, focal lengths and the typed value of a Custom n hold for it. The light of another wavelength meets the refractive index that a Material has there.
 _Avoid_: Reference wavelength, lambda (in the UI)
 
 **Spectrum**:
@@ -148,11 +148,15 @@ _Avoid_: Scope (that is the window), sensor, detector
 ### Running
 
 **Precompute**:
-The single simulation run triggered by a Scene change, which produces the Checkpoints needed for playback.
+The simulation from rest to the end that a Scene change triggers, which produces the Checkpoints needed for playback. It consists of one Wavelength run for every wavelength that a Source emits.
 _Avoid_: Bake, render, solve
 
+**Wavelength run**:
+The part of a Precompute that computes the waves of one wavelength: those of all Sources that emit it, with every refractive index at this wavelength. All of them have the same grid and advance together, and the views show the sum of their waves.
+_Avoid_: Pass, channel, layer
+
 **Checkpoint**:
-A saved copy of the complete solver state at one time step, from which playback can recompute any later moment.
+A saved copy of the complete state of all Wavelength runs at one time step, from which playback can recompute any later moment.
 _Avoid_: Snapshot, keyframe, frame
 
 **Active region**:
@@ -235,7 +239,7 @@ The plot showing the instantaneous scalar wave value u over the Scene.
 _Avoid_: Field plot, wave plot
 
 **Intensity view**:
-The plot showing intensity, defined as the exponential moving average of u² with a time constant of two Periods, or up to ten where Continuous Waves of different wavelengths beat.
+The plot showing intensity, defined as the exponential moving average of u² with a time constant of two Periods. Every wavelength is averaged on its own, and their intensities are added up, so different wavelengths don't beat in it.
 _Avoid_: Intensity plot, energy plot, amplitude plot
 
 **Scene overlays**:

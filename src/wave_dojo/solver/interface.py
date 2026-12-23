@@ -143,21 +143,16 @@ class Medium:
         object.__setattr__(self, "origin", origin)
 
     @classmethod
-    def from_rasterized(
-        cls,
-        rasterized: RasterizedScene,
-        design_wavelength: float,
-        sources: Sequence[Source] = (),
-    ) -> Self:
-        """The Medium of a rasterized Scene, with the τ_I that suits its Design Wavelength [m] and
-        its Sources (``intensity_time_constant``): 2 Periods unless their wavelengths differ."""
+    def from_rasterized(cls, rasterized: RasterizedScene, design_wavelength: float) -> Self:
+        """The Medium of a rasterized Scene, with the τ_I that suits its Design Wavelength [m]
+        (``intensity_time_constant``)."""
         layout = rasterized.layout
         return cls(
             coefficient=rasterized.coefficient,
             damping=rasterized.damping,
             sponge_damping=rasterized.sponge_damping,
             cell_size=layout.cell_size,
-            intensity_time_constant=intensity_time_constant(design_wavelength, sources),
+            intensity_time_constant=intensity_time_constant(design_wavelength),
             origin=(
                 -layout.sponge_cells_left * layout.cell_size,
                 -layout.sponge_cells_bottom * layout.cell_size,

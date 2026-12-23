@@ -1,13 +1,13 @@
-"""Simulation: runs a Precompute and seeks within it, on one long-lived Solver (SPEC §4.1).
+"""Simulation: runs a Precompute and seeks within it, on long-lived solvers (SPEC §4.1).
 
 ``Simulation`` is synchronous and not thread-safe: every call must come from one thread. In the
 app, that is the ``SimulationWorker`` thread (``worker.py``). Tests call it directly on the main
 thread.
 
-**Precompute.** Rasterize the Scene, with every n corrected for the grid (``glass_on_grid``), load
-the Medium and Sources into the solver, and step from rest to the end of the simulated duration. A
-Checkpoint is saved at every step of the ``CheckpointPlan`` that ``estimate_precompute`` returns.
-Stepping goes in chunks of about 25 ms, each followed by ``synchronize``:
+**Precompute.** Rasterize the Scene, load a Medium and the Sources for every run, and step from rest
+to the end of the simulated duration. A Checkpoint is saved at every step of the ``CheckpointPlan``
+that ``estimate_precompute`` returns. Stepping goes in chunks of about 25 ms, each followed by
+``synchronize``:
 
 - cancelling takes effect after the current chunk. Rasterizing can't be interrupted (under 0.2 s
   at 2048²), but a Precompute that was cancelled before it began doesn't rasterize at all, so a
@@ -15,6 +15,11 @@ Stepping goes in chunks of about 25 ms, each followed by ``synchronize``:
 - progress is reported after each chunk, and a Preview is drawn if one is due,
 - chunks consist of whole launches (``STEPS_PER_LAUNCH``), because a launch of fewer steps takes
   about as long as a full one.
+
+**One run per wavelength** (ADR 0008, ``wavelength_runs.py``). The solvers of all runs are a
+``SolverGroup``, which acts like one solver, so nothing below distinguishes one run from several. A
+chunk advances every run by the same steps and takes 25 ms for all of them together. A Checkpoint
+holds the states of all of them at one step, and a Preview or a Frame shows the sum of their waves.
 
 **Previews** (``previews.py``) are drawn between two chunks, from the state the solver is in. One
 chunk ends exactly at the moment on screen, which costs at most one launch more. The Checkpoints
@@ -28,18 +33,18 @@ below the number of steps of the whole run: such a Precompute takes at most abou
 worst case is a moment just before the first Checkpoint. Late in the run hardly any are left.
 
 A cancelled Precompute keeps what it computed: seeks work up to its last step. One that fails
-(no memory left, a grid the solver refuses) leaves nothing behind, not even the solver, which may
-have lost its fields. The next Precompute then starts with a new one.
+(no memory left, a grid the solver refuses) leaves nothing behind, not even the solvers, which may
+have lost their fields. The next Precompute then starts with new ones.
 
 **Seek to step m.** Load the latest Checkpoint at or before m (or the state at rest), then step
 to m. If the solver is already between that Checkpoint and m (as in playback), it just steps
 on from where it is. Both give the same bits, because a step depends only on the state
 (SPEC §3.3, V6).
 
-**One solver for the whole session.** ``load_medium`` reuses the GPU memory when the grid shape is
-unchanged.
+**The same solvers for the whole session.** They reuse their GPU memory when the grid shape is
+unchanged. Those that a Scene with fewer wavelengths doesn't need give theirs back.
 
-**GPU memory.** The Checkpoints are in GPU memory, beside the solver (ADR 0007). A Precompute first
+**GPU memory.** The Checkpoints are in GPU memory, beside the solvers (ADR 0007). A Precompute first
 frees those of the previous run, and then asks once how much memory it may take
 (``gpu_memory.gpu_memory_limit``), because that changes with what other programs do. The plan made
 with this number is the one it follows, and the one in its result. An estimate made earlier may
@@ -54,12 +59,12 @@ from dataclasses import dataclass, replace
 from wave_dojo.app.calibration import MachineCalibration
 from wave_dojo.app.checkpoints import CheckpointStore
 from wave_dojo.app.estimates import PrecomputeEstimate, estimate_precompute, solver_gpu_memory
-from wave_dojo.app.glass_on_grid import indices_on_grid
 from wave_dojo.app.gpu_memory import gpu_memory_limit
 from wave_dojo.app.previews import Previews
+from wave_dojo.app.wavelength_runs import load_runs, rasterize_runs
 from wave_dojo.model import Project, Scene
-from wave_dojo.raster import Overlap, rasterize
-from wave_dojo.solver import Medium, Solver, stable_time_step
+from wave_dojo.raster import Overlap
+from wave_dojo.solver import Medium, Solver, SolverGroup, stable_time_step
 from wave_dojo.solver.cuda_kernels import STEPS_PER_LAUNCH
 
 CHUNK_TARGET_TIME = 0.025  # [s] wall-clock time of one stepping chunk between cancel checks
@@ -125,13 +130,13 @@ def _default_solver_factory(medium: Medium) -> Solver:
 
 
 class Simulation:
-    """Precompute and seek on one Solver. See the module docstring.
+    """Precompute and seek on one solver per wavelength. See the module docstring.
 
     Args:
         calibration: this machine's speeds, which set the shortest Checkpoint interval and the
             time estimates. None: the interval follows the memory alone. Can be set later.
         solver_factory: makes a Solver from a Medium; default ``CudaSolver``.
-        memory_limit: says how much GPU memory [byte] the next solver and its Checkpoints may
+        memory_limit: says how much GPU memory [byte] the next solvers and their Checkpoints may
             take, given what the present ones hold [byte]. Tests pass a fixed number.
     """
 
@@ -144,15 +149,15 @@ class Simulation:
         self.calibration = calibration
         self._solver_factory = solver_factory or _default_solver_factory
         self._memory_limit = memory_limit
-        self._solver: Solver | None = None
+        self._waves: SolverGroup | None = None
         self._store: CheckpointStore | None = None
         self._result: PrecomputeResult | None = None
 
     @property
-    def solver(self) -> Solver | None:
-        """The solver, for reading (``sample_line``, rendering). Don't step it or change its
-        state: seeks rely on the solver holding a state of the current run."""
-        return self._solver
+    def waves(self) -> SolverGroup | None:
+        """The waves of all runs, for reading (``sample_line``, ``render``). Don't step them or
+        change their state: seeks rely on them being in a state of the current Precompute."""
+        return self._waves
 
     @property
     def result(self) -> PrecomputeResult | None:
@@ -161,21 +166,21 @@ class Simulation:
 
     @property
     def step_number(self) -> int:
-        """The step [-] the solver is at."""
-        return 0 if self._solver is None else self._solver.step_number
+        """The step [-] the waves are at."""
+        return 0 if self._waves is None else self._waves.step_number
 
     @property
     def gpu_memory(self) -> int:
-        """GPU memory [byte] the solver and the Checkpoints hold now. The next Precompute frees or
+        """GPU memory [byte] the solvers and the Checkpoints hold now. The next Precompute frees or
         reuses it."""
-        solver, store = self._solver, self._store
+        waves, store = self._waves, self._store
         held = 0 if store is None else store.nbytes  # [byte]
-        if solver is not None:
+        for solver in () if waves is None else waves.solvers:
             try:
                 source_cells = sum(source.cell_count for source in solver.sources)  # [-]
                 held += solver_gpu_memory(solver.shape, source_cells)
             except RuntimeError:
-                # Asked from another thread while the solver is replacing its grid by one of
+                # Asked from another thread while this solver is replacing its grid by one of
                 # another size: it has freed the old one, and is closed for some ms.
                 pass
         return held
@@ -207,7 +212,7 @@ class Simulation:
         try:
             return self._precompute(project, cancel, progress, previews)
         except BaseException:
-            self._abandon_solver()
+            self._abandon_solvers()
             raise
 
     def _precompute(
@@ -241,16 +246,14 @@ class Simulation:
 
         if cancelled():  # before it began
             return finish(False, ())
-        rasterized = rasterize(scene, refractive_indices=indices_on_grid(scene))
+        rasterized = rasterize_runs(scene)
+        overlaps = rasterized[0].overlaps  # the same in every run
         if cancelled():
-            return finish(False, rasterized.overlaps)
-        medium = Medium.from_rasterized(rasterized, scene.design_wavelength, scene.enabled_sources)
-        if self._solver is None:
-            self._solver = self._solver_factory(medium)
-        else:
-            self._solver.load_medium(medium)  # resets to rest at step 0
-        solver = self._solver
-        solver.load_sources(scene.enabled_sources, scene.design_wavelength)
+            return finish(False, overlaps)
+        if self._waves is None:
+            self._waves = SolverGroup(self._solver_factory)
+        waves = self._waves
+        load_runs(waves, scene, rasterized)  # at rest at step 0
         store = CheckpointStore(plan)
         self._store = store
         checkpoint_steps = iter(plan.checkpoint_steps)
@@ -258,42 +261,42 @@ class Simulation:
         chunk_steps = STEPS_PER_LAUNCH  # [-] the speed isn't known yet, so it starts small
         if previews is not None:
             previews.begin(stable_time_step(scene.cell_size), plan.total_steps)
-            previews.draw_if_due(solver)  # the moment may be t = 0
-        while solver.step_number < plan.total_steps:
+            previews.draw_if_due(waves)  # the moment may be t = 0
+        while waves.step_number < plan.total_steps:
             if cancelled():
-                return finish(False, rasterized.overlaps)
+                return finish(False, overlaps)
             stop = plan.total_steps if next_checkpoint is None else next_checkpoint
-            if previews is not None and solver.step_number < previews.step_number:
+            if previews is not None and waves.step_number < previews.step_number:
                 stop = min(stop, previews.step_number)
-            count = min(chunk_steps, stop - solver.step_number)  # [-]
+            count = min(chunk_steps, stop - waves.step_number)  # [-]
             chunk_start = time.perf_counter()  # [s]
-            solver.step(count)
-            solver.synchronize()
+            waves.step(count)
+            waves.synchronize()
             chunk_time = time.perf_counter() - chunk_start  # [s]
             if count == chunk_steps:  # a full chunk: aim the next one at the target time
                 scale = CHUNK_TARGET_TIME / max(chunk_time, 1e-6)
                 launches = int(chunk_steps * min(scale, CHUNK_GROWTH_LIMIT)) // STEPS_PER_LAUNCH
                 chunk_steps = max(1, launches) * STEPS_PER_LAUNCH
-            if solver.step_number == next_checkpoint:
-                checkpoint = solver.save_state()
+            if waves.step_number == next_checkpoint:
+                checkpoint = waves.save_state()
                 store.add(checkpoint)
                 next_checkpoint = next(checkpoint_steps, None)
-                redraw = previews is not None and previews.redraw_wanted(solver.step_number)
+                redraw = previews is not None and previews.redraw_wanted(waves.step_number)
                 if redraw and not cancelled():
                     self._go_to(previews.step_number)
-                    previews.draw_the_moment(solver)
-                    solver.set_state(checkpoint)
+                    previews.draw_the_moment(waves)
+                    waves.set_state(checkpoint)
             if previews is not None and not cancelled():
-                previews.draw_if_due(solver, margin=CHUNK_TARGET_TIME / 2)
+                previews.draw_if_due(waves, margin=CHUNK_TARGET_TIME / 2)
             if progress is not None:
-                progress(solver.step_number, plan.total_steps)
-        return finish(True, rasterized.overlaps)
+                progress(waves.step_number, plan.total_steps)
+        return finish(True, overlaps)
 
     def seek(self, step_number: int) -> None:
-        """Bring the solver to a step [-] of the current Precompute, 0 ≤ step ≤ its last step.
+        """Bring the waves to a step [-] of the current Precompute, 0 ≤ step ≤ its last step.
 
         The state is the same, bit for bit, as running straight from rest to that step."""
-        if self._result is None or self._store is None or self._solver is None:
+        if self._result is None or self._store is None or self._waves is None:
             raise RuntimeError("nothing to seek in: run a Precompute first")
         last_step = self._result.last_step
         if not isinstance(step_number, int) or not 0 <= step_number <= last_step:
@@ -301,23 +304,23 @@ class Simulation:
         self._go_to(step_number)
 
     def _go_to(self, step_number: int) -> None:
-        """Bring the solver to a step [-] that the run has computed already."""
-        solver = self._solver
+        """Bring the waves to a step [-] that the Precompute has reached already."""
+        waves = self._waves
         checkpoint = self._store.at_or_before(step_number)
         checkpoint_step = 0 if checkpoint is None else checkpoint.step_number  # [-]
-        if not checkpoint_step <= solver.step_number <= step_number:
+        if not checkpoint_step <= waves.step_number <= step_number:
             if checkpoint is None:
-                solver.reset()
+                waves.reset()
             else:
-                solver.set_state(checkpoint)
-        solver.step(step_number - solver.step_number)
+                waves.set_state(checkpoint)
+        waves.step(step_number - waves.step_number)
 
-    def _abandon_solver(self) -> None:
+    def _abandon_solvers(self) -> None:
         """After a failure: free what can be freed, and let the next Precompute start afresh."""
         try:
             self.close()
         except Exception:  # the failure that led here is the one to report
-            self._solver = None
+            self._waves = None
 
     def _free_checkpoints(self) -> None:
         """Give the memory of all Checkpoints back. There is nothing to seek in afterwards."""
@@ -326,9 +329,9 @@ class Simulation:
             store.free()
 
     def close(self) -> None:
-        """Free the solver and the Checkpoints."""
+        """Free the solvers and the Checkpoints."""
         self._result = None
         self._free_checkpoints()
-        if self._solver is not None:
-            self._solver.close()
-            self._solver = None
+        if self._waves is not None:
+            self._waves.close()
+            self._waves = None

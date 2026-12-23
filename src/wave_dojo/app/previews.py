@@ -29,7 +29,7 @@ from dataclasses import dataclass
 
 from wave_dojo.app.playback import Frame, FrameRequest, ViewRequest, draw_frame, step_at
 from wave_dojo.app.probes import ProbeLine
-from wave_dojo.solver import Solver
+from wave_dojo.solver import Waves
 
 PREVIEW_DELAY = 0.2  # [s] from the edit until the waves on their way show (SPEC §4.1)
 PREVIEW_INTERVAL = 0.033  # [s] between two Previews of the waves on their way (SPEC §4.1)
@@ -87,31 +87,31 @@ class Previews:
             last_step: its last step [-], which is shown if the moment lies beyond."""
         self._step_number = step_at(self.moment, time_step, last_step)
 
-    def draw_if_due(self, solver: Solver, margin: float = 0.0) -> None:
-        """Deliver a Preview of the solver's state, if it is time for one.
+    def draw_if_due(self, waves: Waves, margin: float = 0.0) -> None:
+        """Deliver a Preview of the waves as they are, if it is time for one.
 
         Args:
-            solver: at the end of a chunk of steps.
+            waves: at the end of a chunk of steps.
             margin: how much [s] too early still counts, because the next chance comes later.
         """
         views = self.views
-        if solver.step_number == self._step_number:
-            self.draw_the_moment(solver)
-        elif solver.step_number < self._step_number and views.on_the_way:
+        if waves.step_number == self._step_number:
+            self.draw_the_moment(waves)
+        elif waves.step_number < self._step_number and views.on_the_way:
             now = self._clock()  # [s]
             if now >= max(self._on_the_way_from, self._last_drawn_at + PREVIEW_INTERVAL - margin):
                 self._last_drawn_at = now
-                self._draw(solver, FrameRequest(solver.step_number, views.on_the_way, views.probes))
+                self._draw(waves, FrameRequest(waves.step_number, views.on_the_way, views.probes))
 
-    def draw_the_moment(self, solver: Solver) -> None:
-        """Deliver a Preview of the moment, at which the solver must be."""
+    def draw_the_moment(self, waves: Waves) -> None:
+        """Deliver a Preview of the moment, at which the waves must be."""
         self._last_request = request = self._request_of_the_moment()
         if request.views:
-            self._draw(solver, request)
+            self._draw(waves, request)
 
     def redraw_wanted(self, step_number: int) -> bool:
         """Whether the views want to see the moment differently than it was drawn, now that the
-        solver is already at a later step [-]."""
+        waves are already at a later step [-]."""
         request = self._request_of_the_moment()
         return (
             step_number > self._step_number
@@ -123,5 +123,5 @@ class Previews:
         views = self.views
         return FrameRequest(self._step_number, views.at_the_moment, views.probes)
 
-    def _draw(self, solver: Solver, request: FrameRequest) -> None:
-        self._deliver(draw_frame(solver, request))
+    def _draw(self, waves: Waves, request: FrameRequest) -> None:
+        self._deliver(draw_frame(waves, request))

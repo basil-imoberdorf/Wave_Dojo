@@ -27,7 +27,7 @@ from wave_dojo.app.grid_cells import GridCells, cells_in_view
 from wave_dojo.app.probes import ProbeLine, ProbeSamples, sample_probes
 from wave_dojo.model import Project
 from wave_dojo.model.sources import period
-from wave_dojo.solver import Quantity, Solver
+from wave_dojo.solver import Quantity, Waves
 from wave_dojo.solver.rendering import RenderedImage, ValueRange, ViewRectangle
 from wave_dojo.solver.scheme import stable_time_step
 
@@ -221,22 +221,22 @@ def render_frame(simulation, request: FrameRequest) -> Frame:
     thread, with the ``Simulation`` the worker passes in (``SimulationWorker.submit``)."""
     start = time.perf_counter()  # [s]
     simulation.seek(request.step_number)
-    return draw_frame(simulation.solver, request, start)
+    return draw_frame(simulation.waves, request, start)
 
 
-def draw_frame(solver: Solver, request: FrameRequest, start: float | None = None) -> Frame:
-    """Render every view of the state that the solver is in, which must be the requested step, and
+def draw_frame(waves: Waves, request: FrameRequest, start: float | None = None) -> Frame:
+    """Render every view of the state that the waves are in, which must be the requested step, and
     sample the Probes in it. Runs on the worker thread.
 
     Args:
-        solver: its state stays as it is.
+        waves: their state stays as it is.
         request: what to render.
         start: when the work on this Frame began [s], default: now.
     """
     if start is None:
         start = time.perf_counter()  # [s]
     images = tuple(
-        solver.render(
+        waves.render(
             view.view,
             view.output_size,
             view.quantity,
@@ -246,9 +246,9 @@ def draw_frame(solver: Solver, request: FrameRequest, start: float | None = None
         )
         for view in request.views
     )
-    samples = sample_probes(solver, request.probes, (view.quantity for view in request.views))
+    samples = sample_probes(waves, request.probes, (view.quantity for view in request.views))
     cells = {
-        view.quantity: cells_in_view(solver.medium, view.view)
+        view.quantity: cells_in_view(waves.medium, view.view)
         for view in request.views
         if view.with_cells
     }

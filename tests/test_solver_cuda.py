@@ -259,7 +259,7 @@ def test_the_solver_takes_as_much_as_the_estimate_says(allocated):
     That the GPU hands out blocks is measured in ``test_app_simulation.py`` (WP3.4)."""
     project = load_project(EXAMPLES_FOLDER / "double_slit.json")
     scene = project.scene
-    medium = Medium.from_rasterized(rasterize(scene), scene.design_wavelength, scene.sources)
+    medium = Medium.from_rasterized(rasterize(scene), scene.design_wavelength)
     with CudaSolver(medium) as solver:
         solver.load_sources(scene.sources, scene.design_wavelength)
         cells = medium.shape[0] * medium.shape[1]  # [-]
@@ -290,11 +290,11 @@ def test_the_estimate_counts_the_tiles_that_the_solver_launches(cuda_gpu, monkey
 
     monkeypatch.setattr(cuda_solver, "touched_tiles", recording)
     scene = load_project(EXAMPLES_FOLDER / f"{name}.json").scene
-    medium = Medium.from_rasterized(rasterize(scene), scene.design_wavelength, scene.sources)
+    medium = Medium.from_rasterized(rasterize(scene), scene.design_wavelength)
     with CudaSolver(medium) as solver:
         solver.load_sources(scene.sources, scene.design_wavelength)
         solver.step(3000)
-    counts = active_tiles_per_launch(scene, grid_layout(scene), 3000)
+    counts = active_tiles_per_launch(scene.enabled_sources, grid_layout(scene), 3000)
     assert len(launched) == counts.size == 500
     assert np.all(counts >= launched)
     assert counts.sum() <= 1.01 * sum(launched)
@@ -389,7 +389,7 @@ def test_new_grids_and_cancelled_precomputes_leave_no_memory_behind(allocated):
 
     def held() -> int:
         """GPU memory [byte] beside the Checkpoints, which take 12 bytes per cell."""
-        cells_x, cells_y = simulation.solver.shape
+        cells_x, cells_y = simulation.waves.shape
         return sum(allocated.values()) - simulation.result.checkpoint_count * 12 * cells_x * cells_y
 
     after = []  # [byte]
@@ -454,7 +454,7 @@ def test_the_lens_examples_reach_40_g_cell_updates_per_second(cuda_gpu, name):
     """A visible Scene of 1024² and of 2048² cells, with its Source and the whole grid active: the
     Media that the prototype ran at 43 and 46 G cell-updates/s."""
     scene = load_project(EXAMPLES_FOLDER / f"{name}.json").scene
-    medium = Medium.from_rasterized(rasterize(scene), scene.design_wavelength, scene.sources)
+    medium = Medium.from_rasterized(rasterize(scene), scene.design_wavelength)
     rate = measured_rate(CudaSolver, medium, scene.sources, scene.design_wavelength)  # [1/s]
     assert rate >= REQUIRED_CELL_UPDATES_PER_SECOND
 

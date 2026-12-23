@@ -244,6 +244,43 @@ def test_the_waves_follow_an_edit_at_once(example, limits):
             assert not edit["grey"] or edit["first_new_waves"] > 0.2  # [s]
 
 
+def in_three_colours(tmp_path) -> str:
+    """The path of the Lens example at 2048² in red, green and blue light."""
+    from test_app_simulation import in_colours
+
+    path = tmp_path / "three_colours.json"
+    save_project(
+        in_colours(load_project(ROOT / "examples" / "plano_convex_lens_2048.json"), 3), path
+    )
+    return str(path)
+
+
+@pytest.mark.performance
+def test_three_wavelengths_play_at_60_frames_per_second_also_under_a_drag(tmp_path):
+    """WP4.4b's acceptance at 2048², offscreen: both views show the sum of three waves, while the
+    Lens is dragged by a mouse that reports 125 times per second."""
+    report = run_scenario(
+        "--project", in_three_colours(tmp_path), "--play-seconds", "3", "--drag", "8"
+    )
+    assert report["drag_left_the_project"] and report["drag_move_rate"] > 100
+    assert report["frame_rate"] >= 57.0
+    assert report["frame_interval_95th_percentile"] < 0.025  # [s] evenly, not in bursts
+    assert report["playback_speed"] == pytest.approx(report["set_speed"], rel=0.03)
+
+
+@pytest.mark.performance
+def test_three_waves_follow_an_edit(tmp_path):
+    """The first new waves show after 0.2 s as with one wavelength, and the moment itself after the
+    time that three runs take to reach it."""
+    report = run_scenario("--follow", "--project", in_three_colours(tmp_path), "--repeats", "5")
+    assert report["false_pictures"] == []
+    for series in report["series"].values():
+        assert series["longest_stall_max"] < 0.05  # [s]
+        for edit in series["edits"]:
+            assert edit["started"] == 1 and edit["first_new_waves"] < 0.4  # [s]
+    assert report["series"]["0.9"]["moment_painted_median"] < 3 * 0.65  # [s]
+
+
 @pytest.mark.performance
 def test_the_window_does_not_stall_when_an_edit_changes_the_grid():
     project = str(ROOT / "examples" / "plano_convex_lens_2048.json")

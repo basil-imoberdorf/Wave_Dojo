@@ -105,7 +105,7 @@ def test_no_sample_lies_outside_the_grid_whatever_the_size_of_the_scene(solver_c
         simulation.precompute(project)
         for angle in (0.0, 0.7, ALONG_X, 3.0):
             line = line_of(40, 20, angle, 1000, scene)
-            values = simulation.solver.sample_line(line.start, line.end, line.sample_count)
+            values = simulation.waves.sample_line(line.start, line.end, line.sample_count)
             assert len(values) == line.sample_count
     finally:
         simulation.close()
@@ -154,8 +154,8 @@ def test_a_frame_brings_the_waves_along_each_probe_in_the_step_of_its_images(
     small_simulation.precompute(project)
     views = make_previews(project, step_number)[0].views.at_the_moment
     frame = render_frame(small_simulation, FrameRequest(step_number, views, lines_in(project)))
-    assert small_simulation.solver.step_number == step_number and len(frame.samples) == 2
-    assert_same_samples(frame, small_simulation.solver)
+    assert small_simulation.waves.step_number == step_number and len(frame.samples) == 2
+    assert_same_samples(frame, small_simulation.waves)
     assert step_number < 100 or np.abs(frame.samples[1].values[Quantity.FIELD]).max() > 0.01
 
 
@@ -189,12 +189,12 @@ def test_previews_bring_the_same_curves_and_change_no_bit(small_simulation, solv
         assert len({frame.request.probes for frame in at_the_moment}) == len(at_the_moment)
         for frame in frames:
             plain.seek(frame.request.step_number)
-            assert_same_samples(frame, plain.solver)
+            assert_same_samples(frame, plain.waves)
         for step_number in (600, 510, 306):
             small_simulation.seek(step_number)
             plain.seek(step_number)
-            state = small_simulation.solver.get_state()
-            assert state.is_identical_to(plain.solver.get_state())
+            state = small_simulation.waves.solvers[0].get_state()
+            assert state.is_identical_to(plain.waves.solvers[0].get_state())
     finally:
         plain.close()
 

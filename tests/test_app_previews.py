@@ -14,8 +14,10 @@ from dataclasses import replace
 import numpy as np
 import pytest
 from test_app_simulation import (
+    colourful_project,
     example_project,
     room_for_five,
+    room_for_five_of_three,
     small_project,
 )
 
@@ -173,9 +175,30 @@ def test_previews_change_neither_the_checkpoints_nor_the_bits(
     solver_class, small_simulation, step_number
 ):
     """With a Preview after every chunk on the way, and another zoom after every one of them, so
-    that the solver goes back to the moment at every Checkpoint after it."""
-    project = small_project()
-    plain = Simulation(solver_factory=solver_class, memory_limit=room_for_five)
+    that the waves go back to the moment at every Checkpoint after it."""
+    check_that_previews_change_nothing(
+        small_simulation,
+        Simulation(solver_factory=solver_class, memory_limit=room_for_five),
+        small_project(),
+        step_number,
+    )
+
+
+def test_previews_change_nothing_in_the_runs_of_several_wavelengths(solver_class):
+    """All of them go back together, and on together."""
+    with_previews, plain = (
+        Simulation(solver_factory=solver_class, memory_limit=room_for_five_of_three)
+        for _ in range(2)
+    )
+    try:
+        check_that_previews_change_nothing(with_previews, plain, colourful_project(), 305)
+        assert len(with_previews.waves.solvers) == 3
+    finally:
+        with_previews.close()
+
+
+def check_that_previews_change_nothing(small_simulation, plain, project, step_number):
+    """Against ``plain``, another Simulation, which gets no Previews and is closed at the end."""
     try:
         expected = plain.precompute(project)
         previews, frames = make_previews(project, step_number, on_the_way_from=ALWAYS)
@@ -194,11 +217,13 @@ def test_previews_change_neither_the_checkpoints_nor_the_bits(
         assert small_simulation.gpu_memory == plain.gpu_memory
         # the end first: the solver is still there, so it hasn't been sought
         for target in (600, *expected.estimate.checkpoint_plan.checkpoint_steps):
-            assert small_simulation.solver.step_number == 600 or target != 600
+            assert small_simulation.waves.step_number == 600 or target != 600
             for run in (small_simulation, plain):
                 run.seek(target)
-            state = small_simulation.solver.get_state()
-            assert state.is_identical_to(plain.solver.get_state()), f"step {target}"
+            for solver, reference in zip(
+                small_simulation.waves.solvers, plain.waves.solvers, strict=True
+            ):
+                assert solver.get_state().is_identical_to(reference.get_state()), f"step {target}"
     finally:
         plain.close()
 
@@ -239,7 +264,7 @@ def test_a_precompute_cancelled_at_a_checkpoint_does_not_go_back_first(
     """The next Precompute would have to wait for as long as a seek takes."""
     project = small_project()
     small_simulation.precompute(project)
-    solver = small_simulation.solver
+    solver = small_simulation.waves
     previews, frames = make_previews(project, 40)
     cancel = threading.Event()
     save_state = solver.save_state
@@ -258,7 +283,7 @@ def test_a_precompute_cancelled_at_a_checkpoint_does_not_go_back_first(
 def test_a_precompute_cancelled_before_it_began_does_no_work(small_simulation, monkeypatch):
     """Quick edits may cancel several Precomputes before the worker gets to them."""
     calls = []
-    monkeypatch.setattr(simulation, "rasterize", lambda scene: calls.append(scene))
+    monkeypatch.setattr(simulation, "rasterize_runs", lambda scene: calls.append(scene))
     cancel = threading.Event()
     cancel.set()
     previews, frames = make_previews(small_project(), 0, on_the_way_from=ALWAYS)
