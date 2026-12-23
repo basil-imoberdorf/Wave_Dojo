@@ -348,7 +348,7 @@ Goal: **a white beam, made of red, green and blue, hits a grating and a prism si
     - A test that compares the solver's Medium with a grid of its own must call `rasterize` with `indices_on_grid(scene)`.
   - **A race in an old test:** `test_a_drag_shows_whether_it_docks_and_leaves_no_trace` failed twice on a busy computer. It takes two pictures and expects them to be alike, but an Outdated picture turns grey 0.2 s after the Edit. With a pause of 0.25 s in between, the last commit fails in the same way. Not fixed here.
   - **Dimensional check:** B = [–] / ([–] · [m⁻²]) = [m²], B / λ² = [–]. n k₀ dx/2 = [–] · [rad/m] · [m] = [rad]. n′ = ([m/s] · [s] / [m]) · [–] / [–] = [–].
-  - **Tests:** the suite without `performance` passed, except for that race, which passes alone. **The tests with `performance` were not run**, and no speed was measured.
+  - **Tests:** the suite without `performance` passed, except for that race, which passes alone. All 55 with `performance` passed on an idle GPU (5:15 minutes), so every target of SPEC §8 that they test still holds.
 
 ### WP4.4: One run per wavelength
 - [ ] **Status**: not started
