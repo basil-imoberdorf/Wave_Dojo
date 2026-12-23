@@ -180,7 +180,7 @@ Goal: **a white beam, made of red, green and blue, hits a grating and a prism si
 
 | Package | Status | Content |
 |---|---|---|
-| WP4.1 Study: do grating and prism convince? | not started | Pictures and numbers with today's solver. The user decides |
+| WP4.1 Study: do grating and prism convince? | waiting for the user's go | Pictures and numbers with today's solver. The user decides |
 | WP4.2 The diffraction grating | not started | A Basic Shape with any Material, rays of its orders |
 | WP4.3 Glass for several wavelengths | not started | Abbe number, ends of the valid range, n corrected for the grid |
 | WP4.4 One run per wavelength | not started | Precompute, Checkpoints, Previews, playback, estimates |
@@ -233,7 +233,7 @@ Goal: **a white beam, made of red, green and blue, hits a grating and a prism si
 *What it costs:* three wavelengths at 12 cells per 467 nm take 8.5 times as long as one of 550 nm at 10 cells, with 2.0 times the cells, and each run has its own copy of the waves. Estimated: about 0.7 s for the Lens at what is 1024² today, 4.6 s at 2048². There, a Checkpoint of all three waves takes 0.33 GB, which leaves room for about 16 and seeks of about 0.3 s. A Scene of 150 × 100 µm with a light path of 225 µm, enough for prism and grating side by side: 10.6 million cells, 9,900 steps, at most 7 s.
 
 ### WP4.1: Do grating and prism convince?
-- [ ] **Status**: not started
+- [ ] **Status**: built, waiting for the user's go
 - **Depends on:** –
 - **Why first:** the table above comes from formulas for ideal beams. The solver adds the finite prism and grating, reflections, and the grid. If the picture doesn't convince, the setup changes before anything is built for it. No change of the program is needed.
 - **Deliverables:**
@@ -251,6 +251,26 @@ Goal: **a white beam, made of red, green and blue, hits a grating and a prism si
   - The orders of the grating leave within 0.5° of sin θ = m λ/d, and the prism deviates each wavelength by what Snell's law gives for the true n, within 0.5°, with the corrected n.
   - The measured error of the splitting agrees with the table above, or the notes explain why not.
   - **The user has seen the pictures and says go.**
+- **Notes (2026-12-23). Built and measured. The decision of the user is still missing, so the package isn't ticked.**
+  - **Built:** `studies/white_light.py` with the parts `grid`, `prisms`, `gratings` and `setup`, and four pictures in `docs/images/white_light/`. How it measures and what it showed is in its docstring. The program is unchanged, so the test suite wasn't run.
+  - **Proposal:** focused beams, a prism of Custom n = 1.7 with V = 10, and a grating with d = 0.8 µm and reflective bars (`setup_1.jpg`). `setup_2.jpg` shows the alternatives, V = 5 and glass bars. Any combination is possible, because an absorbing wall separates the two halves.
+
+    | 100 µm behind the prism / 70 µm behind the grating | Separation red to green / green to blue | Estimated time, three wavelengths |
+    |---|---|---|
+    | N-SF11, focused (w₀ = 11.5 µm, sides of 100 µm) | 0.60 / 0.84 | 17.6 s |
+    | V = 10, collimated / focused (w₀ = 8 µm, sides of 55 µm) | 0.41 / 0.53, 0.93 / 1.33 | 9.6 / 9.0 s |
+    | V = 5, collimated / focused | 0.77 / 1.22, 1.77 / 2.59 | 10.7 / 9.9 s |
+    | Grating 1 µm, collimated / focused (reflective, order +1) | 0.67 / 0.38, 1.77 / 1.23 | 3.7 s |
+    | Grating 0.8 µm, collimated / focused (reflective, order +1) | 1.07 / 0.58, 2.23 / 1.52 | 3.7 s |
+
+  - **The setup for WP4.8** (`both_setups`, all numbers for the proposal): 208 × 80 µm, 12 cells per 467 nm, Design Wavelength 550 nm, 741 fs, 11.8 million cells, 9,817 steps, 0.81 GB for three waves without Checkpoints. **Estimated 8.4 s**, not measured, and without what WP4.4 adds. Prism: sides of 55 µm, middle at (54, 51) µm, base below and level. Its beam has w₀ = 8 µm, starts 30 µm in front of it, arrives at +28.7° and has the green focus 62 µm behind it. Grating: at (156, 40) µm, 50 slits of 0.4 µm, 0.55 µm thick, its beam starts 12 µm in front of it, green order ±1 has its focus 46 µm behind it. Wall: at x = 137 µm, 6 µm thick, absorption length 1.1 µm. Expected angles, red / green / blue: prism −24.8° / −28.7° / −33.2°, grating ±52.0° / ±41.7° / ±35.7°. If 8.4 s is too close to the limit: 607 fs take 6.9 s, but then light still goes round in the prism, and the beam reflected at its front changes its colour while one watches.
+  - **Directions:** all orders of the collimated gratings within 0.18° of sin θ = m λ/d. All prisms within 0.48° of Snell's law for the true n, with the corrected n and the light along an axis. Blue has the largest error every time (0.45° for V = 5), so **the limit of 0.5° (V8) holds, but with little to spare, and at 10 cells per 467 nm it doesn't** (0.90°).
+  - **The splitting on the grid** (N-SF11, 630 to 467 nm, light along the axis / at 45°): +38% / +6% at 10 cells and +18% / +3% at 12, with n corrected +15% / −14% and +7% / −7%. The table above says +30% / +8% and +15% / +4%, and ±11% and ±5%. It took only the glass into account. Around the prism the light runs at ±34° to it, and the grid treats vacuum differently there, too. A calculation with both agrees with the simulation within 1%. The corrected n of the plan is confirmed: 1.7777, 1.7924 and 1.8085.
+  - **The separations are smaller than in the table above** for the focused prisms (V = 10: 0.93 / 1.33 instead of 1.5 / 2.0). The table put the focus 100 µm behind the Source. In the Scene it is 140 µm away, because the Source has to stand 34 µm in front of the slanted face, so the spots are larger.
+  - **For WP4.2:** d = 1 µm with reflective bars is a good default at 550 nm. With 467 nm it has a second order at 69°, faint with reflective bars and bright with glass ones. At 0.9 µm a focused beam still has a part of it. Reflective bars send 12% of the light into each first order, and glass bars 27 to 44%.
+  - **For WP4.7 and WP4.8, a trap:** the brightest point of a *focused* beam behind a prism or in an order of a grating lies up to 1.4° aside of the calculated direction, where the light is bent more. That is coma, not an error: an ideal grating without any solver gives 0.7° for red in the proposed setup. Their criteria of 0.5° for peaks need a collimated beam, or the mean over plane waves (`mean_direction`). Even that mean is up to 0.9° off for a focused beam on glass bars, because their strength depends on the angle.
+  - **For WP4.6:** the conversion for the screen (sRGB) shows 1% of the light at 10% of the brightness. So weak light, for example reflections at the wall, is much easier to see than with the colormaps of today. A white beam at Gain 1.4 is saturated, which looks right.
+  - **What the picture also shows,** for the help: a prism reflects 23% (n = 1.7) to 31% (N-SF11) at its front, so there are two more beams, one upwards and one through the base. The upper one is tinted, because it interferes with light that went round in the prism.
 
 ### WP4.2: The diffraction grating
 - [ ] **Status**: not started
