@@ -70,6 +70,7 @@ What you drag jumps to places nearby. A green line or ring shows it, and the sta
 
 - the middle of the Scene's height, and the line of an Optical Axis,
 - focal points: a Point Source or a Probe jumps to a focal point of a Lens or mirror (crosshair or dot), and a Lens to where its focal point meets a Point Source or that of another Lens. On an Optical Axis, the Lenses in front count as one. That is how a telescope is focused: drag the first Lens of the eyepiece with Shift,
+- the place where two Optical Axes cross: a Lens or curved mirror on one of them jumps there with its focal point (crosshair), and a Source or Probe with its middle. That is how a Newtonian telescope is focused: drag the main mirror and the eyepiece until each has its focus on the crossing. The flat mirror goes there with Alt held down, because without Alt it attaches to an axis and turns to its direction,
 - the x and the y of other items.
 
 If two of them are too close together to choose, zoom in. Alt switches all of it off.

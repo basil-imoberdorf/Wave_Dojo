@@ -468,12 +468,12 @@ class MovingOutline:
         ]
 
     def _snap_rings(self) -> list[np.ndarray]:
-        """Where the focal points of the dragged node meet others [m]."""
+        """Where the focal points of the dragged node meet others, or two axes cross [m]."""
         _, placement, _ = self._moving
         return [
             np.array([snap.point])
             for snap in placement.snaps
-            if snap.kind is Attraction.FOCAL_POINT
+            if snap.kind in (Attraction.FOCAL_POINT, Attraction.CROSSING)
         ]
 
     def paint(self, painter: QPainter, viewport: Viewport) -> None:

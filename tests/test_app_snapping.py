@@ -776,3 +776,95 @@ def test_the_reach_follows_the_zoom():
             target = (30.03 * UM + pixels * pixel_size, 25 * UM)
             placement, _ = moved(project, SOURCE, target, pixel_size=pixel_size)
             assert bool(placement.snaps) is near
+
+
+# ============================================
+# WHERE TWO OPTICAL AXES CROSS (WP3.19)
+# ============================================
+
+
+def folded(tilt=0.0, turned=-90.0) -> tuple[Project, tuple[float, float]]:
+    """An axis with a Lens, a second one that crosses it 40 µm behind its origin and has a Lens
+    20 µm before the crossing, and the crossing [m]."""
+    first = rail(tilt, (10, lens(0, 12)))
+    crossing = at(first, 40 * UM)
+    angle = first.pose.angle + math.radians(turned)
+    x, y = (crossing[0] - 30.0 * UM * math.cos(angle), crossing[1] - 30.0 * UM * math.sin(angle))
+    second = replace(rail(0, (8, lens(0, 15))), name="Eyepiece", pose=Pose(x, y, angle))
+    return project_with(first, second), crossing
+
+
+def common_foci(project, path) -> list[tuple[float, float]]:
+    """The crosshairs of an attached element [m]."""
+    return [
+        (mark.x, mark.y)
+        for mark in focal_marks(placed(project, path), path, WAVELENGTH)
+        if mark.kind in (MarkKind.FOCAL_POINT, MarkKind.VIRTUAL_FOCAL_POINT)
+    ]
+
+
+def slide_focus_to(project, path, point, pixels=0.0, **options):
+    """A drag that would bring the nearer crosshair of an attached element so many px beside a
+    point [m] of its axis."""
+    axis = node_at(project, replace(path, attached_index=None))
+    pose = placed(project, path).pose
+    goal, _ = axis.pose.to_local(*point)  # [m]
+    way = min(
+        (goal - axis.pose.to_local(*focus)[0] for focus in common_foci(project, path)), key=abs
+    )
+    target = replace(axis.pose, x=pose.x, y=pose.y).to_scene(way + pixels * PIXEL, 0.0)
+    return moved(project, path, target, **options)
+
+
+@TILTS
+@pytest.mark.parametrize("turned", [-90.0, 90.0, 50.0])
+@pytest.mark.parametrize("shift", [False, True])
+def test_a_focal_point_snaps_to_where_two_axes_cross(tilt, turned, shift):
+    project, crossing = folded(tilt, turned)
+    for path, name in ((on_axis(0), "Eyepiece"), (replace(SECOND, attached_index=0), "Rail")):
+        for pixels in (-5.9, 0.3, 5.9):
+            placement, edit = slide_focus_to(project, path, crossing, pixels, straight=shift)
+            assert [snap.kind for snap in placement.snaps] == [Attraction.CROSSING]
+            assert f"focal point at the crossing with {name}" in placement.text
+            assert placement.snaps[0].point == pytest.approx(crossing, **EXACT)
+            nearest = min(math.dist(focus, crossing) for focus in common_foci(edit.project, path))
+            assert nearest < 1e-12
+        placement, _ = slide_focus_to(project, path, crossing, 6.5, straight=shift)
+        assert Attraction.CROSSING not in [snap.kind for snap in placement.snaps]
+
+
+def test_what_stands_on_the_line_snaps_to_the_crossing():
+    project, crossing = folded()
+    for kind in (POINT, BuilderItem.LINE_SOURCE, BuilderItem.PROBE):
+        new = NewNodeDrag(project, kind)
+        placement = new.placed_at(*off(crossing, 4, 3), PIXEL, view=EVERYTHING)
+        assert "at the crossing with" in placement.text
+        pose = placement.node.pose
+        assert (pose.x, pose.y) == pytest.approx(crossing, **EXACT)
+
+
+def test_crossings_that_do_not_attract():
+    project, crossing = folded()
+    eyepiece = replace(SECOND, attached_index=0)
+
+    def kinds(changed, **options):
+        placement, _ = slide_focus_to(changed, eyepiece, crossing, 2, **options)
+        return [snap.kind for snap in placement.snaps]
+
+    assert kinds(project) == [Attraction.CROSSING]
+    assert kinds(project, exact=True) == []
+    assert Attraction.CROSSING not in kinds(switch_node(project, FIRST).project)
+    assert Attraction.CROSSING not in kinds(project, view=(-1.0, crossing[1] + 1 * UM, 1.0, 1.0))
+    # an axis begins at its origin
+    late = replace(node_at(project, FIRST), pose=Pose(crossing[0] + 1 * UM, crossing[1], 0.0))
+    assert Attraction.CROSSING not in kinds(replace_node(project, FIRST, late, "").project)
+    # parallel ones never cross
+    beside = replace(node_at(project, FIRST), pose=node_at(project, SECOND).pose)
+    assert Attraction.CROSSING not in kinds(replace_node(project, FIRST, beside, "").project)
+    # another Lens between the dragged one and the crossing
+    axis = node_at(project, SECOND)
+    more = replace(
+        axis,
+        entries=(*axis.entries, AxisEntry(gap=4 * UM, element=replace(lens(0, 30), pose=None))),
+    )
+    assert Attraction.CROSSING not in kinds(replace_node(project, SECOND, more, "").project)

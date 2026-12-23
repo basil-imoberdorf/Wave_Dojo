@@ -1023,6 +1023,31 @@ def test_a_point_source_snaps_to_a_mark_with_a_ring_around_it(window):
     assert pose_of(window, edit.selection).x != pytest.approx(mark.x, rel=0, abs=1e-7)
 
 
+def test_a_ring_shows_where_two_axes_cross(window):
+    """A Probe on the line of one axis, near where the second one crosses it."""
+    view = window.views.field_view
+    add_rail(window)
+    upright = OpticalAxis(name="Upright", pose=Pose(76.03e-6, 25e-6, -math.pi / 2), entries=())
+    project = add_node(window.document.project, upright).project
+    probe = builder_node(BuilderItem.PROBE, project.scene, 85e-6, 20e-6)
+    edit = add_node(project, probe)
+    window.document.apply(edit)
+    settle()
+    start, crossing = pixel(view, 85, 20), pixel(view, 76.03, 5)
+    press(view, start)
+    move(view, start + QPointF(0, 20))
+    move(view, crossing + QPointF(3, -3))
+    settle()
+    assert window.statusBar().currentMessage().endswith("at the crossing with Upright")
+    _, beyond, picture = painted_beyond(window, view)
+    assert not beyond
+    for way in (QPointF(0, SNAP_RING_RADIUS), QPointF(0, -SNAP_RING_RADIUS)):
+        assert is_green(picture, crossing + way)
+    release(view, crossing + QPointF(3, -3))
+    pose = pose_of(window, edit.selection)
+    assert (pose.x, pose.y) == pytest.approx((76.03e-6, 5e-6), rel=0, abs=1e-12)
+
+
 def test_a_line_leads_to_the_node_with_the_same_x(window):
     view = window.views.field_view
     window.document.apply(place_node(window.document.project, CIRCLE_PATH, Pose(60.03e-6, 6e-6)))

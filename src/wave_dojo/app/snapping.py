@@ -40,6 +40,14 @@ collide at the rims. Contact attracts in each case, and the user sees what is to
 like a focal point, so between the two the cursor decides, and each can always be reached from its
 own side. If one came first, it would hide the other as long as both are within reach.
 
+**Crossings.** Where another Optical Axis crosses the one that a node is on, there is mostly a flat
+mirror that folds the light from one onto the other, as in a Newtonian telescope. An element on the
+axis snaps there with one of its focal points (crosshairs), whatever way the light goes, because the
+mirror turns it. With Shift it is a common one of all that is dragged. A Source or Probe on the line
+snaps there itself. The flat mirror doesn't: near an axis it attaches and turns to its direction, so
+it is put there with Alt. A crossing ranks like a focal point. The focus of the *other* axis
+doesn't attract: only if it lies in the crossing does it stay where it is when it is folded.
+
 **What doesn't attract:**
 
 - what is Switched off. Its marks aren't drawn either,
@@ -89,6 +97,7 @@ SAME_PLACE = 1e-12  # [m] what moves by less than this has stayed where it was
 SNAP_PRECISION = 1e-15  # [m] what snaps is only freed from float noise
 PRESS = 1e-14  # [m] contact lies this far inside the neighbour: a drag stops there at exactly 0
 OPPOSITE = -1e-9  # [-] cosine between two directions: below this they are opposed
+PARALLEL = 0.02  # [-] sine between two Optical Axes: below this (about 1°) they don't cross
 
 
 class Attraction(Enum):
@@ -96,11 +105,17 @@ class Attraction(Enum):
 
     FOCAL_POINT = auto()  # two focal points meet, or one and a Point Source
     CONTACT = auto()  # it touches its neighbour on an Optical Axis
+    CROSSING = auto()  # it, or its focal point, is where two Optical Axes cross
     POSITION = auto()  # the node has the x or y of another one, or is beside it on an axis
 
 
 # [-] the lowest one wins, however far away. Of the same rank the nearest does
-RANKS = {Attraction.FOCAL_POINT: 0, Attraction.CONTACT: 0, Attraction.POSITION: 1}
+RANKS = {
+    Attraction.FOCAL_POINT: 0,
+    Attraction.CONTACT: 0,
+    Attraction.CROSSING: 0,
+    Attraction.POSITION: 1,
+}
 
 
 # ============================================
@@ -169,7 +184,7 @@ class Snap:
     """What a node has snapped to, for the user."""
 
     kind: Attraction
-    point: Point  # [m] where the focal points meet, or the position of the other node
+    point: Point  # [m] where the focal points meet or the axes cross, or where the other node is
     text: str  # "at the focal point of Lens 1". "" for contact, of which ``contacts.py`` tells
     met: Focus | None = None  # the focal point of the other node
 
@@ -510,6 +525,26 @@ class Surroundings:
         snapped_x, snapped_y = (None if each is None else each.place for each in best_in)
         return snapped_x, snapped_y, tuple(each.snap for each in best_in if each is not None)
 
+    def _crossings(
+        self, axis_path: NodePath, axis: OpticalAxis, view: View
+    ) -> Iterator[tuple[float, Point, str]]:
+        """Where other Optical Axes that are on cross this one, if the view shows it: how far along
+        this one [m], the place in the Scene [m], and the name of the other one."""
+        for path, other in self._axes:
+            if path == axis_path or not (axis.enabled and other.enabled):
+                continue
+            turned = other.pose.angle - axis.pose.angle  # [rad]
+            if abs(math.sin(turned)) < PARALLEL:
+                continue
+            along, across = axis.pose.to_local(other.pose.x, other.pose.y)  # [m]
+            along_other = -across / math.sin(turned)  # [m] from the origin of the other one
+            along += along_other * math.cos(turned)
+            if min(along, along_other) < -SAME_PLACE:
+                continue  # an axis begins at its origin
+            point = axis.pose.to_scene(along, 0.0)  # [m]
+            if _shows(view, point):
+                yield along, point, display_name(other)
+
     def _along(
         self,
         axis: OpticalAxis,
@@ -561,7 +596,19 @@ class Surroundings:
         ``in_slot``."""
         meetings = self._meetings(own, self._others_for(own), view)
         positions = [each for each in self._positions if each.axis_path != axis_path]
-        return self._along(axis, meetings, positions, along, reach, view)
+        crossings = [
+            Attractor(
+                distance=abs(place - along),
+                place=place,
+                snap=Snap(
+                    kind=Attraction.CROSSING, point=point, text=f"at the crossing with {name}"
+                ),
+                aside=math.inf,  # a focal point at the same place tells more
+            )
+            for place, point, name in self._crossings(axis_path, axis, view)
+        ]
+        found = self._along(axis, meetings, positions, along, reach, view)
+        return ranked((*found, *crossings), reach)
 
     def in_slot(
         self,
@@ -601,7 +648,26 @@ class Surroundings:
         ]
         meetings = self._meetings(own, (*slot.foci, *others), view)
         positions = [each for each in self._positions if each.axis_path != axis_path]
+        crossings = []
+        for crossing, point, name in self._crossings(axis_path, axis, view):
+            if not slot.contains(crossing):
+                continue  # another element is in between
+            for focus in own:
+                if focus.kind is FocusKind.FOCAL_POINT:
+                    place = crossing - math.sumprod(
+                        (focus.x, focus.y), (math.cos(axis.pose.angle), math.sin(axis.pose.angle))
+                    )  # [m]
+                    text = f"{focus.label} at the crossing with {name}"
+                    crossings.append(
+                        Attractor(
+                            distance=abs(place - along),
+                            place=place,
+                            snap=Snap(kind=Attraction.CROSSING, point=point, text=text),
+                            aside=math.inf,
+                        )
+                    )
         found = self._along(axis, meetings, positions, along, reach, view)
+        found = ranked((*found, *crossings), reach)
         if extent is None:
             return found
         places = []  # [m] a little too far, as the drag is stopped where the Gap is exactly 0

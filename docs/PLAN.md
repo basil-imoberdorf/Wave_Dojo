@@ -112,7 +112,7 @@ The package in brackets has the details in `docs/plan/M2.md`.
 
 **First part: the waves follow an edit at once.** Goal: from an edit to the new waves in about 0.1 to 0.15 s at 1024² and 0.13 to 0.6 s at 2048², instead of 0.85 and 1.9 s. A native CUDA solver replaces Taichi ([ADR 0007](adr/0007-native-cuda-solver-replaces-taichi.md)). Planned with the user on 2026-12-22, **done 2026-12-23** (WP3.1 to WP3.6).
 
-**Second part: optical design** (WP3.7 to WP3.18, below). Goal: build a real optical instrument with the mouse.
+**Second part: optical design** (WP3.7 to WP3.19, below). Goal: build a real optical instrument with the mouse.
 
 **Decided with the user**
 - **Checkpoints stay in GPU memory, and only there.** Solver and Checkpoints may take what is free, except 1 GB, which stays free (until WP3.3 also at most 5 GB, see its notes). If that isn't enough there are fewer Checkpoints, never some in host RAM.
@@ -1370,6 +1370,22 @@ Goal: build a real optical instrument with the mouse, and see what each of its p
     - Do the marks of both sides help while dragging, or are they in the way when no telescope is being built?
     - Are the four colours easy to tell apart on your screen? (`GROUP_COLOURS`)
   - **Dimensional check:** sign: share [–] · half height [m] or [px] · zoom [m/px] = [m]. Contact: difference of two places along the axis, [m] − [m]. Reach: [px] · [m/px] = [m]. Marks come from `lens_system` in [m]. No new physical quantity.
+
+### WP3.19: Focal points snap to where two Optical Axes cross
+- [x] **Status**: done (2026-12-23).
+- **Depends on:** WP3.13, WP3.18
+- **Wished by the user on 2026-12-23** while building a Newtonian telescope (`projects/newtwon_telescope.json`): "i would like that the focus of a lense can snap to the intersection of two optical axis".
+- **Notes:**
+  - **Why it didn't snap:** the elements on another axis don't attract, and two focal points only met if their light came from opposite sides. In that telescope the flat mirror turns the light by 90° between the two axes. The tidy step left the eyepiece's focal point 0.02 µm beside the crossing.
+  - **Built:** the attraction `CROSSING` in `app/snapping.py`, with the ring of the focal points. How it behaves is in SPEC §6 (*Snapping to other nodes*).
+  - **Acceptance:** on tilted axes, crossing at 90° and 50°, with and without Shift, a crosshair of the dragged element ends within 10⁻¹² m of the crossing (`test_a_focal_point_snaps_to_where_two_axes_cross`). In the user's file the eyepiece snaps at a Gap of 5.322 µm (tried by script, the file is unchanged).
+  - **Decided here:** only crosshairs snap, not the dots of the Expected focus. A Source or Probe on the line snaps to the crossing too. A crossing ranks like a focal point, and at the same place the focal point gives the text.
+  - **Limits, not decided:**
+    - Only a flat mirror *in* the focus is helped. In a real Newtonian it stands in front of it, and the focus lies beside the tube. That needs focal points that are mirrored in flat mirrors.
+    - The light turns at the mirror's front surface, which is half its thickness beside the crossing if its middle is there. For the user's 0.4 µm this moves the folded focus by 0.28 µm in x and in y.
+    - A flat mirror that is dragged to an axis attaches and turns to its direction, so it can only be put on the crossing at 45° with Alt.
+  - **Not tested:** real mouse, speed of a drag (a move of the mouse costs a few more comparisons for each axis).
+  - **Dimensional check:** [m] − [–] · [m] = [m] along the axis. No new physical quantity.
 
 ## M4: Colour and accuracy upgrades (outline)
 
