@@ -23,6 +23,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from wave_dojo.app.colormaps import Colormap, colormap_table
+from wave_dojo.app.probes import ProbeLine, ProbeSamples, sample_probes
 from wave_dojo.model import Project
 from wave_dojo.model.sources import period
 from wave_dojo.solver import Quantity, Solver
@@ -191,33 +192,35 @@ class ViewRequest:
 
 @dataclass(frozen=True)
 class FrameRequest:
-    """A Frame to compute: the step and the views."""
+    """A Frame to compute: the step, the views, and the Probes to sample in the same step."""
 
     step_number: int  # [-]
     views: tuple[ViewRequest, ...]
+    probes: tuple[ProbeLine, ...] = ()
 
 
 @dataclass(frozen=True, eq=False)
 class Frame:
     """A computed Frame: per view its image with the value range it was coloured with
-    (``Solver.render``)."""
+    (``Solver.render``), and per Probe the waves along it, of the quantities that the views show."""
 
     request: FrameRequest
     images: tuple[RenderedImage, ...]
     compute_time: float  # [s] seek and render on the worker
+    samples: tuple[ProbeSamples, ...] = ()
 
 
 def render_frame(simulation, request: FrameRequest) -> Frame:
-    """Seek to the requested step and render every view. Runs on the worker thread, with the
-    ``Simulation`` the worker passes in (``SimulationWorker.submit``)."""
+    """Seek to the requested step, render every view and sample the Probes. Runs on the worker
+    thread, with the ``Simulation`` the worker passes in (``SimulationWorker.submit``)."""
     start = time.perf_counter()  # [s]
     simulation.seek(request.step_number)
     return draw_frame(simulation.solver, request, start)
 
 
 def draw_frame(solver: Solver, request: FrameRequest, start: float | None = None) -> Frame:
-    """Render every view of the state that the solver is in, which must be the requested step.
-    Runs on the worker thread.
+    """Render every view of the state that the solver is in, which must be the requested step, and
+    sample the Probes in it. Runs on the worker thread.
 
     Args:
         solver: its state stays as it is.
@@ -236,7 +239,9 @@ def draw_frame(solver: Solver, request: FrameRequest, start: float | None = None
         )
         for view in request.views
     )
-    return Frame(request=request, images=images, compute_time=time.perf_counter() - start)
+    samples = sample_probes(solver, request.probes, (view.quantity for view in request.views))
+    compute_time = time.perf_counter() - start  # [s]
+    return Frame(request=request, images=images, compute_time=compute_time, samples=samples)
 
 
 class FramePipeline:

@@ -3,8 +3,8 @@ which size follows from dragging one.
 
 **One handle per size** (``ShapeHandle``): the radius of a Circle, width and height, both semi-axes,
 every vertex of a Polygon, the clear aperture, thickness and radii of a Lens or Curved Mirror, the
-length of a Line Source, the waist of a Gaussian Beam. The Pose never changes, so what is centred on
-it grows evenly to both sides, twice as fast as the cursor moves.
+length of a Line Source or Probe, the waist of a Gaussian Beam. The Pose never changes, so what is
+centred on it grows evenly to both sides, twice as fast as the cursor moves.
 
 **A radius is changed by bending its surface.** The handle sits on the surface at a height h off the
 axis and moves along the node's x axis, while the vertex and the conic constant K stay. The surface
@@ -54,6 +54,7 @@ from wave_dojo.model import (
     Lens,
     LineSource,
     Polygon,
+    Probe,
     ProjectError,
     Rectangle,
     Source,
@@ -184,7 +185,7 @@ def _places(node: ListedNode, pixel_size: float) -> list[list[tuple[ShapeHandle,
             ]
         case Polygon(vertices=vertices):
             return [[(at("vertices", i, 1.0, x, y, None),)] for i, (x, y) in enumerate(vertices)]
-        case LineSource(length=length):
+        case LineSource(length=length) | Probe(length=length):
             return [along_y("length", length / 2, 2.0)]
         case GaussianBeam(waist=waist):  # where the amplitude is 1/e, not at the end of the line
             return [along_y("waist", waist, 1.0)]
@@ -214,6 +215,8 @@ def _longer_side(node: ListedNode) -> float:
     """The longer side [m] of the box around a node."""
     if isinstance(node, Source):
         return node.shape.length
+    if isinstance(node, Probe):
+        return node.length
     x_min, x_max, y_min, y_max = local_bounds(node)
     return max(x_max - x_min, y_max - y_min)
 

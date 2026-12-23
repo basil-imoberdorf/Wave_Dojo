@@ -7,9 +7,15 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from wave_dojo.app import Frame, MachineCalibration, PrecomputeResult, estimate_precompute
+from wave_dojo.app import (
+    Frame,
+    MachineCalibration,
+    PrecomputeResult,
+    ProbeSamples,
+    estimate_precompute,
+)
 from wave_dojo.gui.dialogs import RecoveryChoice, SaveChoice
-from wave_dojo.solver import stable_time_step
+from wave_dojo.solver import Quantity, stable_time_step
 from wave_dojo.solver.rendering import AutomaticRange, RenderedImage
 
 # the speeds of the machine that Wave Dojo is developed on, rounded
@@ -84,13 +90,16 @@ class FakeWorker:
         job = self.jobs[index]
         last_step = estimate_precompute(job.project).total_steps
         job.previews.begin(stable_time_step(job.project.scene.cell_size), last_step)
-        solver = SimpleNamespace(render=None)
+        solver = SimpleNamespace(render=None, sample_line=None)
         solver.step_number = job.previews.step_number if step_number is None else step_number
 
         def render(view, output_size, quantity, colormap, value_range) -> RenderedImage:
             return self.render(solver.step_number, output_size, value_range)
 
-        solver.render = render
+        def sample_line(start, end, sample_count, quantity) -> np.ndarray:
+            return self.samples(solver.step_number, start, end, sample_count, quantity)
+
+        solver.render, solver.sample_line = render, sample_line
         job.previews.draw_if_due(solver)
 
     @staticmethod
@@ -105,9 +114,29 @@ class FakeWorker:
             self.render(request.step_number, view.output_size, view.value_range)
             for view in request.views
         )
+        samples = tuple(
+            ProbeSamples(
+                line,
+                {
+                    view.quantity: self.samples(
+                        request.step_number, line.start, line.end, line.sample_count, view.quantity
+                    )
+                    for view in request.views
+                },
+            )
+            for line in request.probes
+        )
         future: Future = Future()
-        future.set_result(Frame(request=request, images=images, compute_time=0.0))
+        future.set_result(Frame(request, images, compute_time=0.0, samples=samples))
         return future
+
+    @staticmethod
+    def samples(step_number: int, start, end, sample_count: int, quantity) -> np.ndarray:
+        """A made-up wave along a line of the Scene, which grows with the step: u = 0.001 · step ·
+        exp(−((y − 16.5 µm)/3 µm)²) at the height y, and I = u²."""
+        y = np.linspace(start[1], end[1], sample_count)  # [m]
+        field = 0.001 * step_number * np.exp(-(((y - 16.5e-6) / 3e-6) ** 2))  # [u]
+        return (field if quantity is Quantity.FIELD else field**2).astype(np.float32)
 
     def render(self, step_number: int, output_size, value_range) -> RenderedImage:
         """A white image of a step."""

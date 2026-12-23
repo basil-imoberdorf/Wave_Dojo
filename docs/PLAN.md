@@ -821,7 +821,7 @@ Goal: build a real optical instrument with the mouse, and see what each of its p
   - **Dimensional check:** sag: [m²] / ([m] · [–]) = [m], with (1 + K) h² / R² = [m²] / [m²] = [–]. R = ([m²] + [–] · [m²]) / [m] = [m]. |dR/ds| = [m²] / [m²] = [–]. Rays: c h = [1/m] · [m] = [–], the constant term c h² = [m], the quadratic one c (1 + K dx²) = [1/m], so the path is [m] / [–] = [m]. w = [m²] / [m] for the points on a surface. The Expected focus scales with all lengths, tested.
 
 ### WP3.10: Probes and the Scope
-- [ ] **Status**: open
+- [x] **Status**: done (2026-12-23). The user's trial by hand is still to come
 - **Depends on:** WP3.8
 - **Deliverables:**
   1. **Builder item** with default length 0.6 H, upright. Rotation handle, and a shape handle for the length as on a Line Source.
@@ -840,6 +840,54 @@ Goal: build a real optical instrument with the mouse, and see what each of its p
   - Closing a view removes its plot from the Scope, opening it brings the plot back.
   - 60 Frames per second at 2048² with both views, the Scope and four Probes, also while one is dragged (measured in WP3.14).
 - **Then the user tries it by hand**, with WP3.8 and WP3.9.
+- **Notes:**
+  - **Built:** all four deliverables. How it behaves is in SPEC §6, why in the docstrings of `app/probes.py` (what is sampled, the numbers, the scale; no Qt), `gui/scope.py` (the window) and `gui/scope_plot.py` (plots and table).
+  - **Acceptance:**
+    - **The curves are what `sample_line` gives**, bit for bit, in the step of the images, for Frames and Previews: `test_app_probes.py`. The numbers of made-up Gaussian profiles are right within 1%, and there is no width without a fall to half the peak on both sides.
+    - **No Probe edit starts a Precompute.** Probes are no part of `simulation_inputs`, and in the window no job starts while a Probe is dragged or at the release (`test_gui_scope.py`). Sampling changes no bit of the waves (`test_previews_bring_the_same_curves_and_change_no_bit`).
+    - **Closing a view removes its plot, opening it brings it back:** `test_it_shows_what_the_views_show`.
+    - **60 Frames per second** is for WP3.14. A first measurement is below.
+  - **Measured** on the idle GPU, plano-convex Lens at 2048²:
+    - Computing one Frame for two views of 1200 × 1200 px takes 4.2 ms without Probes and 5.5 ms with four (2459 to 5326 samples each). So the solver was left as it is.
+    - The whole window at 1800 × 1000 px with five Probes, one along the whole Scene and one diagonally across it: **62.6 Frames/s**, 95% of the intervals under 17.1 ms, and 17.3 ms while a Probe is dragged. One run each. The views were only 1046 × 385 px, so this says nothing about fullscreen.
+  - **Tests:** the affected files only, 1379 passed, without the `performance` tests. The solver's own tests were not run, because nothing in `solver/` changed.
+    - **Three existing fixtures changed**, because an example with a Probe now opens the Scope. Offscreen, Qt makes every window that opens the active one, whatever its flags. So `test_gui_switching.py` and `test_gui_properties.py` activate the main window after the start, and `test_gui_builder.py` closes the Scope, which would cover the views. No check was loosened.
+  - **Tried in the real window** with `tests/gui_scenarios.py --scope`, with settings of its own: opening, rolling up, coming back, places outside the screen, the keyboard, and a drag during which the Scope closes and opens. Nothing on stderr. This is the only proof that the Scope leaves the keyboard alone, since offscreen it can't be tested. It needs a real screen, so pytest doesn't run it.
+  - **Not tested:**
+    - Two monitors, and screens with different scaling. A place on a missing screen was only made up.
+    - Fullscreen with the Scope in front.
+    - The speed on a slower screen or with more than five Probes.
+  - **Decided here:**
+    - **The Scope never takes the keyboard, not even when it is clicked.** So no shortcut has to be repeated in it. In return it can't be used by keyboard, and it has a title bar of its own instead of that of Windows. It doesn't snap to the borders of the screen.
+    - **It opens whenever there is a Probe more than before**, so also for a duplicate, an undo, and a file with Probes. Closed, it stays closed until then or until a click on a Probe. There is no entry in the View menu.
+    - It stays open while all Probes are switched off. Whether it was rolled up isn't remembered.
+    - **Five colours, then they repeat:** orange, blue, red, sea green, plum. Checked with a validator: at least ΔE 18 between two of them, and 10 with red-green colour blindness. With the rare blue-yellow blindness it is only 5, but the table names every curve in the same order as the tree. They are `PROBE_COLOURS` in `gui/overlays.py`.
+    - **Moving a Probe up or down in the tree changes its colour**, as the colour follows from the place.
+    - Two samples per cell, and only of what the open views show. The Probes are sampled while the Scope is closed, too.
+    - The numbers are there only while the Intensity view is open.
+    - The horizontal axis is as long as the longest Probe, also where that reaches beyond the Scene.
+    - The scale starts at 0.001 at least, so that rounding noise doesn't fill the plot.
+    - If there are no waves to sample any more (a cancelled Precompute without a run), a dragged Probe's curve can't follow. It is greyed out then.
+  - **For WP3.11:**
+    - A Probe that snaps onto an axis needs nothing in the Scope: `NodeDragging.dragged` gives the dragged node, and the views sample it from there.
+    - The length handle of a Probe is that of a Line Source, in `app/shape_handles.py`.
+  - **For WP3.12:** `ProjectTree.node_clicked` tells of a click also when the entry is selected already. The Scope hangs on it. Dragging in the tree must not fire it.
+  - **For WP3.13:** snapping changes only the dragged node, so the curves follow.
+  - **For WP3.14:**
+    - Measure fullscreen: `gui_scenarios.py --project … --probes 4 --fullscreen`, and again with `--drag 8`, which then drags the first Probe. Run `--scope` once too.
+    - The examples with a Probe open the Scope at the start. It covers the lower right corner of the views, also in new pictures for the README.
+    - F1: the numbers are indicative. **The width is meant for a single peak**, such as a focus. Along a beam with ripples it is that of one ripple (0.21 µm in the measurement above).
+  - **For WP3.15:** nothing.
+  - **For the trial by hand:**
+    - Put a Probe across the focus of a Lens, then drag it along the beam, paused and playing. Does the curve follow at once, and do the numbers help to find the focus?
+    - Turn a Probe along the beam. Does the curve of the Field look right, as a filled band?
+    - Press Space, H, Ctrl+Z and the arrow keys right after a click on the Scope. They should all work as before.
+    - Move the Scope to another monitor, close the program and start it again. Then the same with that monitor switched off.
+    - Is it annoying that the Scope opens with a file that has a Probe? Is its first place, the lower right corner of the views, a good one?
+    - Close the Scope. Is it found again without help, by a click on a Probe?
+    - Four or five Probes at once: can the colours be told apart, on Wildfire, Red-White-Blue and Magma?
+    - Does the scale, which only grows, help or disturb? A double-click on a plot resets it.
+  - **Dimensional check:** position along a Probe: [m], shown in µm. Samples: length / (cell size / 2) = [m] / [m] = [–]. Field: [u] / A_max [u] = [–]. Intensity: [u²] / A_max² [u²] = [–]. Width: a difference of two interpolated positions, [m] + [–] · [m] = [m].
 
 ### WP3.11: The Optical Axis by mouse
 - [ ] **Status**: open

@@ -99,6 +99,7 @@ def open_window(application, tmp_path, monkeypatch):
         window.resize(1500, 900)
         window.show()
         window.start()
+        window.scope.close()  # the examples have a Probe, and the Scope would cover the views
         settle()
         show_views_on_screen(window)
         return window

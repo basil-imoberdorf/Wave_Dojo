@@ -58,13 +58,23 @@ from wave_dojo.app import (
 )
 from wave_dojo.model import Project, Scene
 
+# Of the Probes in the order of the tree, here and in the Scope. The sixth has that of the first
+# again. ΔE (OKLab ×100) between two of them is at least 18, and 10 for people with red-green colour
+# blindness. To everything else that is drawn it is at least 15 (blue to the violet of absorbers).
+PROBE_COLOURS = (
+    QColor(255, 150, 0),  # orange
+    QColor(79, 125, 255),  # blue
+    QColor(232, 64, 44),  # red
+    QColor(0, 160, 120),  # sea green, far darker than the guide line
+    QColor(150, 90, 150),  # plum, far greyer than the violet of absorbers
+)
 LINE_COLOURS = {
     OverlayStyle.TRANSPARENT: QColor(205, 205, 205),
     OverlayStyle.REFLECTIVE: QColor(255, 255, 255),
     OverlayStyle.ABSORBING: QColor(190, 125, 255),
     OverlayStyle.PERIODIC: QColor(255, 220, 0),
     OverlayStyle.SOURCE: QColor(0, 230, 255),
-    OverlayStyle.PROBE: QColor(255, 150, 0),
+    OverlayStyle.PROBE: PROBE_COLOURS[0],
     OverlayStyle.OPTICAL_AXIS: QColor(190, 190, 190),
 }
 HALO_COLOUR = QColor(0, 0, 0, 200)
@@ -333,6 +343,11 @@ class MovingOutline:
         return areas
 
 
+def probe_colour(index: int) -> QColor:
+    """The colour of a Probe, from its place among the Scene's Probes."""
+    return PROBE_COLOURS[index % len(PROBE_COLOURS)]
+
+
 def _centre_line(scene: Scene) -> np.ndarray:
     """The two ends [m] of the Scene's horizontal centre line."""
     return np.array([(0.0, scene.height / 2), (scene.width, scene.height / 2)])
@@ -450,6 +465,7 @@ class _Paths:
     """An Outline as a painter needs it."""
 
     style: OverlayStyle
+    line_colour: QColor  # as long as it is on
     switched_off: bool
     lines: tuple[QPainterPath, ...]  # the visible parts
     dash_starts: tuple[float, ...]  # [px] of each part along its line: dashes stay while panning
@@ -464,10 +480,9 @@ class _Paths:
 
     @property
     def colour(self) -> QColor:
-        colour = LINE_COLOURS[self.style]
         if not self.switched_off:
-            return colour
-        return QColor(*((part + PALE_GREY) // 2 for part in colour.toTuple()[:3]))
+            return self.line_colour
+        return QColor(*((part + PALE_GREY) // 2 for part in self.line_colour.toTuple()[:3]))
 
 
 def _paths(outline: Outline, viewport: Viewport) -> _Paths:
@@ -484,7 +499,12 @@ def _paths(outline: Outline, viewport: Viewport) -> _Paths:
                 path.closeSubpath()
             lines.append(path)
             dash_starts.append(piece.start / viewport.pixel_size)
-    return _Paths(outline.style, outline.switched_off, tuple(lines), tuple(dash_starts), filled)
+    colour = LINE_COLOURS[outline.style]
+    if outline.style is OverlayStyle.PROBE:
+        colour = probe_colour(outline.path.index)
+    return _Paths(
+        outline.style, colour, outline.switched_off, tuple(lines), tuple(dash_starts), filled
+    )
 
 
 def _pen(colour: QColor, width: float) -> QPen:

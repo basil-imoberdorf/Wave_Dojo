@@ -90,8 +90,8 @@ def hands(application, tmp_path, monkeypatch):
     window = EditorWindow(FakeWorker(), tmp_path, scene_with_every_kind(), None, dialogs)
     window.resize(1500, 900)
     window.show()
-    window.activateWindow()
     window.start()
+    window.activateWindow()  # offscreen, a window that opens is always the active one: the Scope
     window.worker.finish()
     settle()
     window.player.pause()

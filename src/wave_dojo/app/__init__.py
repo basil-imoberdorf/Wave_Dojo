@@ -18,6 +18,8 @@ they start.
   (``gpu_memory``).
 - ``PlaybackClock``, ``FramePipeline``, ``FrameRequest`` and ``render_frame``: which step to show,
   and the Frames the worker computes for the views (``playback``).
+- ``probe_lines``, ``curve_numbers`` and ``curve_points``: what a Frame samples along the Probes,
+  and what the Scope makes of it (``probes``).
 - ``colormap_table``: the RGBA lookup tables of the colormaps (``colormaps``).
 - ``value_range_of``, ``with_gain`` and others: the Gain, scale mode and colormap of each view, and
   the value range that follows from them (``display_scale``).
@@ -186,6 +188,19 @@ from wave_dojo.app.precompute_controller import (
     WaveOrigin,
 )
 from wave_dojo.app.previews import PREVIEW_DELAY, PREVIEW_INTERVAL, Previews, PreviewViews
+from wave_dojo.app.probes import (
+    CurveNumbers,
+    CurveScale,
+    ProbeLine,
+    ProbeSamples,
+    curve_numbers,
+    curve_points,
+    enabled_probes,
+    followed,
+    probe_line,
+    probe_lines,
+    value_at,
+)
 from wave_dojo.app.project_files import ProjectFiles
 from wave_dojo.app.project_tree import (
     TreeEntry,
@@ -348,4 +363,15 @@ __all__ = [
     "with_gain",
     "with_linked_views",
     "with_scale_mode",
+    "CurveNumbers",
+    "CurveScale",
+    "ProbeLine",
+    "ProbeSamples",
+    "curve_numbers",
+    "curve_points",
+    "enabled_probes",
+    "followed",
+    "probe_line",
+    "probe_lines",
+    "value_at",
 ]

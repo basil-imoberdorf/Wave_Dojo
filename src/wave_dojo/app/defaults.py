@@ -5,7 +5,7 @@ makes the node that dropping a Builder item at (x, y) adds. Its sizes follow the
 are rounded to the tidy step. A Preset only sets starting values, so all six Lens Presets give
 plain Lenses, also the Aspheric Lens, and the Parabolic Mirror is a plain Curved Mirror.
 
-The Builder's Optical Axis and Probe come in M3 and have no defaults yet.
+The Builder's Optical Axis comes later in M3 and has no defaults yet.
 """
 
 import math
@@ -34,6 +34,7 @@ from wave_dojo.model import (
     PointSource,
     Polygon,
     Pose,
+    Probe,
     Project,
     ProjectError,
     Rectangle,
@@ -132,6 +133,7 @@ class BuilderItem(StrEnum):
     POINT_SOURCE = "Point Source"
     LINE_SOURCE = "Line Source"
     GAUSSIAN_BEAM = "Gaussian Beam"
+    PROBE = "Probe"
 
 
 LENS_PRESETS = (
@@ -158,6 +160,7 @@ SOURCES = (BuilderItem.POINT_SOURCE, BuilderItem.LINE_SOURCE, BuilderItem.GAUSSI
 BUILDER_GROUPS: dict[str, tuple[BuilderItem, ...]] = {
     "Optical Elements": (*LENS_PRESETS, *CURVED_MIRRORS, *BASIC_SHAPES),
     "Sources": SOURCES,
+    "Probes": (BuilderItem.PROBE,),
 }
 
 # all in Scene heights H [-]
@@ -175,6 +178,7 @@ ELLIPSE_SEMI_AXES = (0.1, 0.2)  # along x and y
 PRISM_SIDE = 0.5
 LINE_SOURCE_LENGTH = 0.6
 GAUSSIAN_BEAM_WAIST = 0.1
+PROBE_LENGTH = 0.6
 
 MINIMUM_THICKNESS = 2.0  # [Design Wavelengths] of a Lens at its thinnest place, and of a mirror
 SOURCE_AMPLITUDE = 1.0  # [u]
@@ -314,6 +318,8 @@ def builder_node(item: BuilderItem, scene: Scene, x: float, y: float) -> ListedN
     pose = Pose(x, y)
     if item in SOURCES:
         node = _source(item, scene, pose, lengths)
+    elif item is BuilderItem.PROBE:
+        node = Probe(pose=pose, length=lengths.heights(PROBE_LENGTH))
     elif item in CURVED_MIRRORS:
         node = _curved_mirror(item, lengths)
     elif item in BASIC_SHAPES:

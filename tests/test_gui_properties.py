@@ -88,8 +88,8 @@ def make_hands(application, tmp_path):
         window = EditorWindow(worker or FakeWorker(), tmp_path / "user", project, None, dialogs)
         window.resize(1400, 900)
         window.show()
-        window.activateWindow()
         window.start()
+        window.activateWindow()  # offscreen, every window that opens is the active one: the Scope
         settle()
         windows.append((window, dialogs))
         return Hands(window, dialogs)

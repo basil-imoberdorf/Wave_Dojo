@@ -43,14 +43,18 @@ from wave_dojo.app import (
     Frame,
     FrameRequest,
     NewNodeDrag,
+    NodeGroup,
     NodePath,
     PreviewViews,
+    ProbeLine,
     SimulationInputs,
     ViewRequest,
     WaveOrigin,
     colormap_of,
+    enabled_probes,
     held_range,
     middle_of_view,
+    probe_lines,
     scale_unit,
     value_range_of,
 )
@@ -59,7 +63,7 @@ from wave_dojo.gui.node_dragging import NodeDragging
 from wave_dojo.gui.overlays import SceneOverlays
 from wave_dojo.gui.scene_plot import ScenePlot
 from wave_dojo.gui.view_header import ViewHeader
-from wave_dojo.model import DisplaySettings, Project
+from wave_dojo.model import DisplaySettings, Probe, Project, Scene
 from wave_dojo.solver import Quantity
 from wave_dojo.solver.rendering import AutomaticRange, RenderedImage
 
@@ -390,9 +394,15 @@ class LinkedViews(QSplitter):
 
     **Dragging.** ``dragging`` reports what the user does with the selected node, or with a new one
     from the Builder (``begin_adding``, ``carry_to``). Its outline moves in both views.
+
+    **Probes.** Every request names the lines along the Probes, too, those of the present Scene with
+    the dragged one where it is now. ``frame_shown`` hands the Frame on to the Scope.
     """
 
     clicked = Signal(float, float, float)  # x and y [m] in the Scene, and the zoom [m per pixel]
+    frame_shown = Signal(object, object)  # a Frame, and its WaveOrigin or None
+    outdated_changed = Signal()  # an image was greyed out, or got its colours back
+    cleared = Signal()  # there are no Frames any more
     left_pressed = Signal()  # the left button, before anything follows from it
     arrow_pressed = Signal(int, int)  # an arrow key, as tidy steps along x and y
 
@@ -503,7 +513,10 @@ class LinkedViews(QSplitter):
                 The value range follows from its Sources, with the present Display settings.
         """
         views = self._view_requests(computed_project)
-        return FrameRequest(step_number=step_number, views=views) if views else None
+        if not views:
+            return None
+        probes = self._probe_lines(computed_project)
+        return FrameRequest(step_number=step_number, views=views, probes=probes)
 
     def preview_views(self, computed_project: Project) -> PreviewViews:
         """What the visible views need of a running Precompute of a Project, as they are on screen
@@ -511,7 +524,26 @@ class LinkedViews(QSplitter):
         return PreviewViews(
             at_the_moment=self._view_requests(computed_project),
             on_the_way=self._view_requests(computed_project, on_the_way=True),
+            probes=self._probe_lines(computed_project),
         )
+
+    @property
+    def scene_shown(self) -> Scene:
+        """The present Scene."""
+        return self._project.scene
+
+    def probes_shown(self) -> dict[int, Probe]:
+        """The Probes that are switched on, by their place among all Probes. One that is being
+        dragged is as a drop would leave it now, also a new one that isn't in the Scene yet."""
+        probes = dict(enumerate(self._project.scene.probes))
+        dragged = self.dragging.dragged
+        if dragged is not None and dragged[0].group is NodeGroup.PROBES:
+            probes[dragged[0].index] = dragged[1]
+        return enabled_probes(probes)
+
+    def _probe_lines(self, computed_project: Project | None) -> tuple[ProbeLine, ...]:
+        """What to sample along the Probes in the waves of a Project, default: the one shown."""
+        return probe_lines(self.probes_shown(), (computed_project or self._project).scene)
 
     def _view_requests(
         self, computed_project: Project | None, on_the_way: bool = False
@@ -532,6 +564,7 @@ class LinkedViews(QSplitter):
             view_of[request.quantity].show_frame(image, request, origin)
         self._grey_out()
         self.dragging.follow_frame()
+        self.frame_shown.emit(frame, origin)
 
     def set_valid_inputs(self, inputs: SimulationInputs | None, waves_expected: bool) -> None:
         """Say what an image must have been computed from to show the present Scene's waves. All
@@ -549,6 +582,7 @@ class LinkedViews(QSplitter):
         """Grey out the Outdated images whose time in colour is over, and come back for the
         others."""
         now = time.perf_counter()  # [s]
+        before = [view.frame_item.is_outdated for view in self.views]
         times_left = []  # [s]
         for view in self.views:
             if view.frame_item.is_empty or view.computed_from(self._valid_inputs):
@@ -567,6 +601,8 @@ class LinkedViews(QSplitter):
             self._grey_timer.start(math.ceil(1000 * min(times_left)))  # [ms]
         else:
             self._grey_timer.stop()
+        if before != [view.frame_item.is_outdated for view in self.views]:
+            self.outdated_changed.emit()
 
     def clear(self) -> None:
         """Remove the Frames, leaving the empty Scene."""
@@ -574,6 +610,7 @@ class LinkedViews(QSplitter):
             view.clear()
             view.show_display(self._project.display)
         self._grey_out()
+        self.cleared.emit()
 
     def show_hint(self, hint: tuple[str, str] | None) -> None:
         """Show a title and a text in both views, or nothing."""

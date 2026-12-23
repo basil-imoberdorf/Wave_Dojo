@@ -132,6 +132,7 @@ class ProjectTree(QTreeWidget):
     """
 
     node_selected = Signal(object)  # a NodePath, or None for a line that isn't a node
+    node_clicked = Signal(object)  # the NodePath of a line that was clicked, selected before or not
     node_renamed = Signal(object, str)  # a NodePath and its new name
     node_switched = Signal(object)  # the NodePath whose eye was clicked
 
@@ -162,6 +163,7 @@ class ProjectTree(QTreeWidget):
         self.addTopLevelItem(self.root)
         self.root.setExpanded(True)
         self.currentItemChanged.connect(lambda item, _: self._on_current_item(item))
+        self.itemClicked.connect(self._on_clicked_item)
 
     # ============================================
     # Showing
@@ -244,6 +246,11 @@ class ProjectTree(QTreeWidget):
 
     def _on_current_item(self, item: QTreeWidgetItem | None) -> None:
         self.node_selected.emit(None if item is None else item.data(0, ENTRY_ROLE).path)
+
+    def _on_clicked_item(self, item: QTreeWidgetItem) -> None:
+        path = item.data(0, ENTRY_ROLE).path
+        if path is not None:
+            self.node_clicked.emit(path)
 
     def rename_selected(self) -> None:
         """Type a new name for the selected node in place."""

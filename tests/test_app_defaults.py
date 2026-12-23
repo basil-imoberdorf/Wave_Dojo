@@ -22,6 +22,7 @@ from wave_dojo.model import (
     Lens,
     LibraryMaterial,
     Pose,
+    Probe,
     Scene,
     period,
 )
@@ -208,3 +209,12 @@ def test_new_items_get_the_lowest_free_number():
     assert add(BuilderItem.PARABOLIC_MIRROR) == "Curved Mirror 2"
     assert add(BuilderItem.CIRCLE) == "Circle 1"
     assert add(BuilderItem.GAUSSIAN_BEAM) == "Gaussian Beam 1"
+
+
+def test_a_new_probe_is_upright_and_0_6_of_the_scene_long():
+    for height in (34, 60, 133):
+        scene = scene_of_height(height)
+        probe = builder_node(BuilderItem.PROBE, scene, 1e-6, 2e-6)
+        assert isinstance(probe, Probe) and probe.enabled
+        assert probe.pose == Pose(1e-6, 2e-6, 0.0)
+        assert probe.length / scene.height == pytest.approx(0.6, abs=0.005)

@@ -7,7 +7,8 @@ on the last line of stdout. The settings and recovery copies go to a temporary f
 Usage:
     python tests/gui_scenarios.py [--project PATH] [--play-seconds SECONDS] [--screenshot PNG]
                                   [--size WIDTH HEIGHT] [--fullscreen] [--scale-mode MODE]
-                                  [--drag INTERVAL [--reshape SIZE]] [--offscreen]
+                                  [--drag INTERVAL [--reshape SIZE]] [--probes COUNT]
+                                  [--offscreen]
     python tests/gui_scenarios.py --application [--offscreen]
     python tests/gui_scenarios.py --edits [--offscreen]
     python tests/gui_scenarios.py --follow [--project PATH] [--pause SECONDS] [--repeats COUNT]
@@ -15,6 +16,7 @@ Usage:
     python tests/gui_scenarios.py --quick-edits [--project PATH] [--offscreen]
     python tests/gui_scenarios.py --previews [--project PATH] [--offscreen]
     python tests/gui_scenarios.py --new-machine [--offscreen]
+    python tests/gui_scenarios.py --scope [--pictures FOLDER]
 
 Arguments:
     --project       Project file to open (str), default examples/plano_convex_lens.json
@@ -27,6 +29,8 @@ Arguments:
                     every so many milliseconds [ms] (int): 8 is a usual mouse, 1 a gaming mouse
     --reshape       with --drag: drag the handle for this size instead (str), such as radius_1 or
                     clear_aperture, up to its limits and back
+    --probes        add so many Probes (int), with the Scope open: upright ones, one along the beam
+                    and one across the whole Scene. --drag then drags the first Probe
     --offscreen     use Qt's offscreen platform: no window appears
     --application   run the application itself instead of measuring (see below)
     --edits         edit during and after Precomputes instead (see below)
@@ -40,6 +44,8 @@ Arguments:
     --quick-edits   many edits in quick succession instead (see below)
     --previews      compare Previews with the Frames that follow instead (see below)
     --new-machine   start without a machine calibration instead (see below)
+    --scope         try the Scope's window instead (see below)
+    --pictures      with --scope: save pictures of the windows there (str, path of a folder)
 
 Measures the acceptance criteria of WP1.10, which WP2.2 keeps:
     - the longest stall of the GUI event loop during the Precompute (a 5 ms timer's late ticks),
@@ -72,6 +78,10 @@ GPU memory is taken before and after (from NVML), and how soon the last edit's w
 Frame of the finished Precompute, bit for bit, on the same grid, on another one, and after a zoom
 during the Precompute. It uses made-up speeds, so that it never measures the machine.
 
+``--scope`` needs a real screen, as what it tries is up to the window system: whether the Scope ever
+takes the keyboard, and whether it stays in front. It opens windows on the screen but never moves
+the real mouse.
+
 ``--new-machine`` opens the same Project with a calibration path that doesn't exist yet.
 """
 
@@ -102,6 +112,7 @@ def main() -> None:
     parser.add_argument("--scale-mode", choices=("fixed", "auto"), default=None)
     parser.add_argument("--drag", type=int, default=None)
     parser.add_argument("--reshape", default=None)
+    parser.add_argument("--probes", type=int, default=0)
     parser.add_argument("--offscreen", action="store_true")
     parser.add_argument("--application", action="store_true")
     parser.add_argument("--edits", action="store_true")
@@ -113,6 +124,8 @@ def main() -> None:
     parser.add_argument("--resize", action="store_true")
     parser.add_argument("--quick-edits", action="store_true")
     parser.add_argument("--previews", action="store_true")
+    parser.add_argument("--scope", action="store_true")
+    parser.add_argument("--pictures", type=Path, default=None)
     arguments = parser.parse_args()
     if arguments.offscreen:
         os.environ["QT_QPA_PLATFORM"] = "offscreen"
@@ -127,6 +140,8 @@ def main() -> None:
             report = edit_quickly(Path(folder), arguments.project)
         elif arguments.previews:
             report = compare_previews(Path(folder), arguments.project)
+        elif arguments.scope:
+            report = try_scope(Path(folder), arguments.pictures)
         elif arguments.new_machine:
             report = start_on_a_new_machine(Path(folder))
         else:
@@ -134,24 +149,44 @@ def main() -> None:
     print(json.dumps(report))
 
 
-def start_drag(window, interval: int, size: str | None):
-    """Drag the first Optical Element in a circle about its place, across the Scene's centre line,
-    or its handle for a size, such as "radius_1", with a mouse move every interval [ms]. Returns a
-    function that cancels the drag and says how many moves there were."""
+def with_probes(project, count: int):
+    """The Project with so many Probes: every third one along the beam, every fourth one across the
+    whole Scene and beyond, and the others upright."""
+    from wave_dojo.app import add_node
+    from wave_dojo.model import Pose, Probe
+
+    width, height = project.scene.width, project.scene.height  # [m]
+    for index in range(count):
+        x = (0.35 + 0.15 * index) % 1.0 * width  # [m]
+        pose, length = Pose(x, height / 2), 0.6 * height  # [m]
+        if index % 4 == 2:
+            pose, length = Pose(width / 2, height / 2, -np.pi / 2), 0.98 * width
+        elif index % 4 == 3:
+            pose, length = Pose(width / 2, height / 2, 0.8), 2.0 * width
+        probe = Probe(name=f"Probe {index + 1}", pose=pose, length=length)
+        project = add_node(project, probe).project
+    return project
+
+
+def start_drag(window, interval: int, size: str | None, path=None):
+    """Drag a node, by default the first Optical Element, in a circle about its place, across the
+    Scene's centre line, or its handle for a size, such as "radius_1", with a mouse move every
+    interval [ms]. Returns a function that cancels the drag and says how many moves there were."""
     from gui_mouse import LENS_PATH, move, position, press, release, settle
     from PySide6.QtCore import QPointF, Qt, QTimer
 
-    from wave_dojo.app import handles
+    from wave_dojo.app import handles, node_at
 
     view = window.views.field_view
-    window.document.select(LENS_PATH)
+    path = path or LENS_PATH
+    window.document.select(path)
     settle()
-    pose = window.document.project.scene.optical_elements[0].pose
+    pose = node_at(window.document.project, path).pose
     start, radius = position(view, pose.x, pose.y), 120  # [px]
     if size is not None:
         viewport = view.plot_widget._viewport()[0]
         _, shapes = handles(
-            window.document.project, LENS_PATH, viewport.rectangle(0.0), viewport.pixel_size
+            window.document.project, path, viewport.rectangle(0.0), viewport.pixel_size
         )
         handle = next(handle for handle in shapes if handle.quantity == size)
         start, radius = position(view, handle.x, handle.y), 60  # [px]
@@ -186,7 +221,14 @@ def measure(arguments: argparse.Namespace, user_folder: Path) -> dict:
     from PySide6.QtCore import QEventLoop, Qt, QTimer
     from PySide6.QtWidgets import QApplication
 
-    from wave_dojo.app import SCENE_PATH, SimulationWorker, render_frame, steps_per_period
+    from wave_dojo.app import (
+        SCENE_PATH,
+        NodeGroup,
+        NodePath,
+        SimulationWorker,
+        render_frame,
+        steps_per_period,
+    )
     from wave_dojo.gui.editor_window import EditorWindow
     from wave_dojo.gui.theme import apply_dark_theme
     from wave_dojo.gui.view_header import format_number
@@ -224,6 +266,7 @@ def measure(arguments: argparse.Namespace, user_folder: Path) -> dict:
         if arguments.scale_mode is not None:
             display = replace(project.display, scale_mode=ScaleMode(arguments.scale_mode))
             project = replace(project, display=display)
+        project = with_probes(project, arguments.probes)
         window = EditorWindow(worker, user_folder, project, arguments.project)
         player = window.player
         window.resize(*arguments.size)
@@ -255,7 +298,8 @@ def measure(arguments: argparse.Namespace, user_folder: Path) -> dict:
         wait_until(lambda: player.frames_shown > 0, 5)
         wait_until(lambda: False, 0.5)  # past the first Frames
         if arguments.drag is not None:
-            stop_drag = start_drag(window, arguments.drag, arguments.reshape)
+            path = NodePath(NodeGroup.PROBES, 0) if arguments.probes else None
+            stop_drag = start_drag(window, arguments.drag, arguments.reshape, path)
             wait_until(lambda: window.views.dragging.active, 5)
         frames_before = player.frames_shown
         paints_before = window.views.field_view.frame_item.paint_count
@@ -290,6 +334,9 @@ def measure(arguments: argparse.Namespace, user_folder: Path) -> dict:
         steps_played = player.clock.step_number - step_before
         if arguments.screenshot is not None:
             window.grab().save(str(arguments.screenshot))
+            if arguments.probes:
+                name = f"{arguments.screenshot.stem}_scope.png"
+                window.scope.grab().save(str(arguments.screenshot.with_name(name)))
         if arguments.drag is not None:
             report["drag_move_rate"] = stop_drag() / play_elapsed  # [1/s]
             report["drag_left_the_project"] = window.document.project.scene is project.scene
@@ -1131,6 +1178,200 @@ def start_on_a_new_machine(user_folder: Path) -> dict:
         report["precomputes"] = len(desk.started)
         report["calibration_saved"] = calibration_path.exists()
         report["status"] = "ok"
+    finally:
+        desk.close()
+    return report
+
+
+# ============================================
+# THE SCOPE (WP3.10)
+# ============================================
+
+
+def try_scope(user_folder: Path, pictures: Path | None) -> dict:
+    """The Scope's window as the window system treats it. Returns the report: what was checked, and
+    whether it was so."""
+    import ctypes
+
+    from gui_mouse import drag, move, position, press, release, settle
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+
+    from wave_dojo.app import BuilderItem, NodeGroup, NodePath, UserSettings
+    from wave_dojo.gui.editor_window import EditorWindow
+    from wave_dojo.solver import Quantity
+
+    windows = ctypes.windll.user32
+    owner, activate, no_activate = 4, 0x0021, 3  # GW_OWNER, WM_MOUSEACTIVATE, MA_NOACTIVATE
+    for function in (windows.GetForegroundWindow, windows.GetWindow, windows.SendMessageW):
+        function.restype = ctypes.c_ssize_t
+    desk = EditingDesk(user_folder, copied_calibration(user_folder))
+    window, scope, document = desk.window, desk.window.scope, desk.window.document
+    checks: dict[str, bool] = {}
+    report: dict = {"status": "failed", "checks": checks}
+    path = NodePath(NodeGroup.PROBES, 0)
+    field_plot = scope.plots[Quantity.FIELD]
+
+    def handle(widget) -> ctypes.c_void_p:
+        return ctypes.c_void_p(int(widget.winId()))
+
+    def has_keyboard(widget) -> bool:
+        return (
+            windows.GetForegroundWindow() == int(window.winId())
+            and QApplication.activeWindow() is window
+            and QApplication.focusWidget() is widget
+        )
+
+    def picture(name: str) -> None:
+        """The main window with the Scope where it is in front of it, and the Scope alone."""
+        if pictures is None:
+            return
+        from PySide6.QtGui import QPainter
+
+        pictures.mkdir(parents=True, exist_ok=True)
+        both, alone = window.grab(), scope.grab()
+        alone.save(str(pictures / f"{name}_scope.png"))
+        if scope.isVisible():
+            painter = QPainter(both)
+            painter.drawPixmap(scope.pos() - window.geometry().topLeft(), alone)
+            painter.end()
+        both.save(str(pictures / f"{name}.png"))
+
+    try:
+        window.start()
+        window.activateWindow()
+        desk.wait_until(desk.shows_the_present_scene)
+        field = window.views.field_view
+        plot = field.plot_widget
+        checks["closed without a Probe"] = not scope.isVisible()
+        started = len(desk.started)
+
+        window._add_in_the_middle(BuilderItem.PROBE)
+        desk.wait(0.5)
+        report["this program was in front"] = windows.GetForegroundWindow() == int(window.winId())
+        checks["opens when a Probe is added"] = scope.isVisible() and not scope.rolled_up
+        checks["the view keeps the keyboard"] = has_keyboard(plot)
+        above = windows.GetWindow(handle(scope), owner)
+        checks["stays in front of the main window"] = above == int(window.winId())
+        answer = windows.SendMessageW(handle(scope), activate, handle(window), 0x02010001)
+        checks["a click on it doesn't activate it"] = answer == no_activate
+        checks["has curves"] = all(len(each.curves) == 1 for each in scope.plots.values())
+        report["default place"] = list(scope.geometry().getRect())
+
+        # ---- a drag goes on while the Scope opens, closes and changes ----
+        window.player.pause()
+        window.player.seek(window.result.last_step)
+        desk.wait(0.3)
+        probe = document.project.scene.probes[0]
+        start = position(field, probe.pose.x, probe.pose.y + 3e-6)
+        before = field_plot.curves[0].values
+        press(field, start)
+        move(field, start + QPointF(60, 0))
+        scope.close()
+        desk.wait(0.1)
+        scope.bring_back()
+        desk.wait(0.2)
+        checks["opening doesn't cancel a drag"] = window.views.dragging.active
+        after = field_plot.curves[0].values
+        checks["the curve follows while paused"] = not np.array_equal(before, after)
+        checks["no Edit before the release"] = document.project.scene.probes[0] == probe
+        picture("dragging")
+        release(field, start + QPointF(60, 0))
+        desk.wait(0.2)
+        checks["an Edit at the release"] = document.project.scene.probes[0] != probe
+        checks["no Precompute"] = len(desk.started) == started and window.result is not None
+
+        # ---- the keyboard, after clicks into the Scope ----
+        for widget in (field_plot, scope.title_bar):
+            QTest.mouseClick(widget, Qt.MouseButton.LeftButton)
+        desk.wait(0.1)
+        checks["the view keeps the keyboard after clicks"] = has_keyboard(plot)
+        playing = window.player.playing
+        QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_Space)
+        settle()
+        checks["Space works"] = window.player.playing is not playing
+        QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_H)
+        desk.wait(0.2)
+        checks["H works"] = not document.project.scene.probes[0].enabled
+        checks["a Probe that is off has no curve"] = field_plot.curves == ()
+        picture("switched_off")
+        QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_H)
+        desk.wait(0.2)
+
+        # ---- rolling up, coming back, closing ----
+        place = scope.geometry()
+        QTest.mouseClick(scope.title_bar.roll_button, Qt.MouseButton.LeftButton)
+        desk.wait(0.2)
+        report["height rolled up"] = scope.height()
+        checks["rolls up to its title bar"] = (
+            scope.isVisible() and scope.height() < 50 and scope.pos() == place.topLeft()
+        )
+        picture("rolled_up")
+        probe = document.project.scene.probes[0]
+        drag(field, position(field, probe.pose.x, probe.pose.y))  # a click on it, selected already
+        desk.wait(0.2)
+        checks["a click on the Probe brings it back"] = scope.geometry() == place
+        QTest.mouseClick(scope.title_bar.close_button, Qt.MouseButton.LeftButton)
+        desk.wait(0.2)
+        checks["closes"] = not scope.isVisible() and window.isVisible()
+        item = window.tree.item_at(path)
+        QTest.mouseClick(
+            window.tree.viewport(),
+            Qt.MouseButton.LeftButton,
+            pos=window.tree.visualItemRect(item).center(),
+        )
+        desk.wait(0.2)
+        checks["a click in the tree brings it back"] = scope.geometry() == place
+
+        # ---- several Probes, moved and resized with the mouse ----
+        document.open(with_probes(desk.lens_project(), 4))
+        desk.wait_until(desk.shows_the_present_scene)
+        scope.setGeometry(window.x() + 500, window.y() + 300, 700, 620)
+        window.player.pause()
+        window.player.seek(window.result.last_step)
+        desk.wait(0.3)
+        point = QPointF(field_plot.plot_area().center().x() + 40, 0)  # [px]
+        curve = field_plot.curves[0]
+        point.setY(float(field_plot.to_pixels(0.0, curve.values[len(curve.values) // 2])[1]))
+        where, no_button = QPointF(field_plot.mapToGlobal(point)), Qt.MouseButton.NoButton
+        no_key = Qt.KeyboardModifier.NoModifier
+        kind = QEvent.Type.MouseMove
+        event = QMouseEvent(kind, point, where, no_button, no_button, no_key)
+        QApplication.sendEvent(field_plot, event)
+        checks["shows the value under the cursor"] = field_plot.value_text() != ""
+        picture("several")
+        checks["keyboard still in the main window"] = QApplication.activeWindow() is window
+
+        # ---- the place is remembered, unless no screen shows it ----
+        place = scope.geometry()
+        desk.window.document.mark_saved()
+        window.close()
+        settle()
+        checks["closes with the main window"] = not scope.isVisible()
+        settings = UserSettings(user_folder)
+        checks["the place is stored"] = settings.read("scope") == list(place.getRect())
+        for name, stored, expected in (
+            ("comes back where it was", list(place.getRect()), place),
+            ("a place outside all screens isn't used", [90_000, 90_000, 500, 400], None),
+            ("a place above the screen isn't used", [300, -80, 500, 400], None),
+        ):
+            settings.write("scope", stored)
+            second = EditorWindow(None, user_folder, document.project)
+            second.resize(1400, 900)
+            second.show()
+            second.scope.show_project(document.project, opened=True)
+            settle()
+            found = second.scope.geometry()
+            if expected is None:
+                visible = second.screen().availableGeometry().contains(found)
+                checks[name] = visible and list(found.getRect())[2:] != stored[2:]
+            else:
+                checks[name] = found == expected
+            second.close()
+            settle()
+        report["status"] = "ok" if all(checks.values()) else "some checks failed"
     finally:
         desk.close()
     return report

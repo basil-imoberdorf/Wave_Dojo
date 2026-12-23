@@ -360,18 +360,20 @@ Dark theme throughout: the window background, panels, menus, dialogs and control
 - **Colour bar:** a small horizontal bar in each view's header with the range now shown, in units of A_max (Field view) and A_max² (Intensity view). It belongs to the Frame on screen, not to the controls. Without a Frame it shows the colormap without numbers.
 - **Zoom** with the mouse wheel, centred on the cursor. The two views are linked: zooming or panning one does the same to the other. When a view changes size, it keeps its centre and zoom, or keeps the whole Scene fitted if the user hasn't zoomed or panned since the last *Fit Scene*.
 
-**The Scope** *(planned, WP3.10)*: a small window of its own that plots all Probes at the current moment.
-- **Window.** It stays in front of the main window, can be moved anywhere, also to another monitor, and resized. Its size and place are remembered per computer. Minimising rolls it up to its title bar. It opens when a Probe is added, and a click on a Probe in the tree or a view brings it back, also when that Probe is selected already. Without Probes it closes. It never takes the keyboard by itself.
-- **What it shows follows the views:** u above and intensity below, or only the one whose view is open. Every Probe is a curve in both, in the colour of its line in the views. The horizontal axis is the position along the Probe in µm, 0 at its middle and positive toward its local +y, so widths can be compared.
-- **Scale:** in units of A_max and A_max², like the colour bars. It grows to the largest value seen and never shrinks by itself. The first waves of a new Precompute and a double-click reset it. Gain and scale mode of the views don't matter.
-- **Numbers** for the intensity of each Probe: its peak, the peak's position, and the width at half the peak, if it falls that far on both sides. Pointing at a curve shows the value there. All are indicative only (ADR 0003).
-- **Live:** the curves belong to the Frame on screen, and are greyed out with it. While a Probe is dragged they follow it, because a Probe doesn't change the waves. The Edit happens at the release, as always.
-- A Probe is sampled only inside the visible Scene.
+**The Scope**: a small window of its own that plots all Probes at the current moment.
+- **Window.** It stays in front of the main window, can be moved anywhere, also to another monitor, and resized at its borders. Its size and place are remembered per computer. A place where its title bar can't be reached on any screen isn't used. The first place is the lower right corner of the views. The minimise button, or a double-click on the title bar, rolls it up to its title bar.
+- **It opens** when there is a Probe more than before: from the Builder, a duplicate, an undo, or a file with Probes. A click on a Probe in the tree or a view brings it back, also when that Probe is selected already. Without Probes it closes. If all of them are switched off, it stays open and says so.
+- **It never takes the keyboard**, not even when it is clicked. All keys stay with the main window, so every shortcut works while the Scope is used.
+- **What it shows follows the views:** u above and intensity below, or only the one whose view is open. Every Probe that is on is a curve in both, in the colour of its line in the views. The horizontal axis is the position along the Probe in µm, 0 at its middle and positive toward its local +y, so widths can be compared. It is as long as the longest Probe. Where a curve has more than two samples per pixel, each pixel column shows the smallest and the largest one, so no false slow waves appear. Long Probes are drawn below short ones.
+- **Scale:** in units of A_max and A_max², like the colour bars. It grows to a round number above the largest value seen, at least 0.001, and never shrinks by itself. The first waves of a new Precompute and a double-click reset it. The end of a Precompute whose Previews were shown doesn't, as its waves are the same. Gain and scale mode of the views don't matter.
+- **Numbers** for the intensity of each Probe, while the Intensity view is open: its peak, the peak's position, and the width at half the peak, if it falls that far on both sides. The width reaches from the peak to the nearest place on each side where the curve falls to half. Pointing at a curve shows the value there. All are indicative only (ADR 0003).
+- **Live:** the curves belong to the Frame or Preview on screen, come from the same step, and are greyed out with it. While a Probe is dragged they follow it, playing or paused, because a Probe doesn't change the waves. The Edit happens at the release, as always.
+- **A Probe is sampled only inside the visible Scene**, at two points per cell. Its curve ends at the Edge.
 
 **Right section: the Builder**, with three groups whose items are dragged onto a view:
 1. **Optical Elements:** Lens presets (biconvex, plano-convex, biconcave, plano-concave, meniscus, aspheric), Curved Mirror (concave, convex, parabolic), and Basic Shapes (rectangle, circle, ellipse, polygon), plus an Optical Axis *(planned, WP3.11)*.
 2. **Sources:** Point Source, Line Source, Gaussian Beam.
-3. **Probes** *(planned, WP3.10)*.
+3. **Probes:** Probe.
 
 An item's outline follows the cursor at its real size. Dropping adds and selects it.
 
@@ -392,7 +394,7 @@ The defaults follow the Scene height H and are rounded to the tidy step (see *Ed
 | Curved Mirrors | clear aperture 0.6 H, focal length H (radius 2 H), 2 λ thick |
 | Aspheric Lens | flat front, clear aperture 0.6 H, focal length f = 0.6 H, R₂ = −(n − 1) f and K₂ = −n² (rounded to 4 decimals), which focuses parallel light that arrives on the flat side in one point, at f behind the rear vertex. Strongly curved, because a weak one can't be told from a circle. K₂ belongs to this n: it stays as it is when the glass or the Design Wavelength changes |
 | Parabolic Mirror | clear aperture 0.8 H, focal length 0.35 H, K = −1. A circle would be about one wavelength off at the rim |
-| Probe *(planned, WP3.10)* | length 0.6 H, upright |
+| Probe | length 0.6 H, upright |
 | Optical Axis *(planned, WP3.11)* | horizontal, from the left Edge. Dropping it sets only the height, a double-click puts it on the centre line |
 | Rectangle, circle, ellipse, polygon | rectangle 0.2 × 0.6 H, circle of radius 0.15 H, ellipse with semi-axes 0.1 and 0.2 H, equilateral triangle (a prism) with side 0.5 H |
 | Line Source, Gaussian Beam | length 0.6 H, or waist 0.1 H and collimated. One-sided (§3.5) |
@@ -408,8 +410,7 @@ A new item is named after its type with the lowest free number ("Lens 1").
 | Edges | reflective white, absorbing violet, periodic yellow |
 | Optical Element outlines | reflective white, absorbing violet, transparent light grey |
 | Sources | cyan: a dot (Point Source), or a line with arrows in the emitting directions (Line Source and Gaussian Beam): one arrow toward local +x if it is one-sided, one each way if it is two-sided |
-| Probes | orange line |
-| Probes, several colours *(planned, WP3.10)* | a line in the Probe's own colour, that of its curve in the Scope, instead of orange. The colour follows from its place in the tree |
+| Probes | a line in the Probe's own colour, that of its curve in the Scope: orange, blue, red, sea green, plum, then orange again. The colour follows from its place in the tree. What is switched off counts |
 | Switched off | a paler, dashed outline, below all that is on. No focal points, and what is filled otherwise is hollow |
 | Optical Axis | thin dashed grey line |
 | Focal point | pink crosshair, open in the middle. A virtual one is paler and has broken arms |
@@ -460,13 +461,13 @@ A new item is named after its type with the lowest free number ("Lens 1").
   | Polygon | every vertex |
   | Lens | clear aperture in the middle of the rim, centre thickness at the rear vertex, R₁ and R₂ on their surfaces |
   | Curved Mirror | clear aperture, thickness and R, as on a Lens |
-  | Line Source, Gaussian Beam | length at the end of the line. Waist at w₀ from the middle, where the amplitude is 1/e, not at the end of the line |
+  | Line Source, Probe, Gaussian Beam | length at the end of the line. Waist at w₀ from the middle, where the amplitude is 1/e, not at the end of the line |
 
   - The size changes by what the cursor has moved since the press, so nothing jumps. A centred length grows twice as fast, and its handle stays under the cursor. Movement across a handle's direction does nothing.
   - **A radius is changed by bending its surface.** The handle sits at h = 0.7 of half the aperture (R₁ above the axis, R₂ below it) and moves along the node's x axis, while the vertex and the conic constant stay: R = (h² + (1 + K) s²) / (2 s) with the sag s at the handle. The conic constant has no handle. Within 3 px of s = 0 the surface becomes flat (R = ∞), and beyond that it curves the other way.
   - **Limits stop the drag:** a size stays at its last valid value, and the status bar adds "(limit)". Lengths are at least one tidy step, |R| at least √(1 + K) times half the aperture (half the aperture for a circle, one tidy step for K ≤ −1), and the surfaces of a Lens don't cross. A vertex stops before an edge would cross another one, but may be dragged past it to where nothing crosses.
   - **They don't get in the way.** A node whose longer side is under 40 px has none. Every other one can be moved by its middle: handles keep 16 px away from it, so that of a thinner node floats beside it with a short line. Handles keep 20 px away from each other. Where that is impossible at the first place, or this is outside the view, the opposite side of the node is used, and otherwise the handle is missing until the user zooms in. R₁ and R₂ are left out together. The handle that bends a surface doesn't float: where a deep mirror passes too close by its own middle, it is missing until the user zooms in. Both views can differ in this.
-  - A click on a handle does nothing. Elements on an Optical Axis, the axis itself, Probes and Point Sources have none.
+  - A click on a handle does nothing. Elements on an Optical Axis, the axis itself and Point Sources have none.
 - Shift keeps a move horizontal or vertical, and a rotation at multiples of 15°. In a move, the other coordinate stays exactly as it was, also off the tidy step. The same holds for a vertex, along the node's own axes. Other shape handles ignore Shift. Shift, Alt and Esc can be pressed at any time during the drag.
 - Delete deletes, Ctrl+D duplicates, and the arrow keys move the selected node by one tidy step. The arrow keys do so only while a view has the keyboard: in the tree they walk through the entries, and in a text field they belong to the text. They add a step to the present position without rounding it.
 - While dragging, only the outline moves. The edit happens on release. The node stays visible as a thin outline where the waves still see it, and the status bar shows the new position, angle or size, a size with its name from the Properties panel.
@@ -516,7 +517,7 @@ These automated tests must pass before M1 is complete. Scenes are built in code,
 - **From an edit to the new waves** at the moment on screen (WP3.5), with that moment at 5% / 90% of the run: under 0.12 / 0.2 s at 1024² and under 0.17 / 0.65 s at 2048². Measured with the Lens, for edits in quick succession: 0.08 / 0.15 s and 0.12 / 0.55 s. **Not met after a pause of 10 s,** because of the GPU's clocks (§4.2): 0.11 / 0.40 s and 0.26 / 0.94 s.
 - **Playback:** 60 Frames per second at 2048² and default speed, with the Scene overlays shown. 4096² is the stretch goal. Measured (WP2.9) with the whole editor fullscreen on 2560 × 1440, both views, all panels and a selected Lens: 62 Frames/s with the fixed and the auto scale, 95% of the intervals below 17.3 ms, the longest 48 ms. While a Lens with its focal points is reshaped (WP2.11, offscreen window of 1800 × 1000): 62 Frames/s. The interface may stand still for at most 0.05 s during a Precompute at 2048² (0.1 s until WP3.5). Measured (WP3.5): 9 ms after opening a Project, and 25 ms from an edit until the Precompute has ended. Nothing compiles any more, also not on a new grid.
 - **Rasterization:** under 0.2 s at 2048² and under 1 s at 4096² for any Scene, warm (WP1.11). The first call in a process takes about 0.5 s more (importing Numba, loading its cached kernel), which the worker does when it starts.
-- **Scope** *(planned, WP3.10)*: playback stays at 60 Frames per second at 2048² with both views, the Scope and four Probes, also while a Probe is dragged.
+- **Scope:** playback stays at 60 Frames per second at 2048² with both views, the Scope and four Probes, also while a Probe is dragged. A first short measurement (WP3.10) in an 1800 × 1000 px window with five Probes, one along the whole beam and one across the whole Scene: 62.6 Frames/s in both cases, 95% of the intervals under 17.4 ms. WP3.14 checks it.
 - **Precompute:** the Lens example under 0.1 s at 1024² and under 0.55 s at 2048². Measured (WP3.3): 0.078 s, and 0.54 s (median of 30 runs, 0.51 to 0.59 s). That is with the GPU at work: after a pause of 2 s or more it takes 0.2 to 0.4 s longer (§4.2). At 4096² the examples take 3.8 to 5.6 s.
 - **Seeking:** the longest under 0.1 s at 1024² and 2048², and under 0.35 s for the examples at 4096². Measured (WP3.3): 0.016 s, 0.058 s and 0.23 s (concave mirror), and at most 0.06 s from the time slider to the new Frame at 2048². With little GPU memory free there are fewer Checkpoints and seeks take longer: 0.58 s for the Lens at 4096² beside a program that takes 4 GB.
 

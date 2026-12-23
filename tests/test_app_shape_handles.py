@@ -46,6 +46,7 @@ UM = 1e-6  # [m]
 FAR, NEAR = 0.055e-6, 0.005e-6  # [m per px] the whole Scene in the view, and 11 times closer
 ELEMENT = NodePath(NodeGroup.OPTICAL_ELEMENTS, 0)
 SOURCE = NodePath(NodeGroup.SOURCES, 0)
+PROBE = NodePath(NodeGroup.PROBES, 0)
 GLASS = CustomIndexMaterial(refractive_index=1.5)
 EVERYTHING = (-1.0, -1.0, 1.0, 1.0)  # [m] a view that hides nothing
 X, Y = 49.5 * UM, 16.5 * UM
@@ -57,6 +58,8 @@ def project_with(node):
 
 
 def path_in(project):
+    if project.scene.probes:
+        return PROBE
     return ELEMENT if project.scene.optical_elements else SOURCE
 
 
@@ -136,6 +139,7 @@ SIZES = [
     (BuilderItem.CONCAVE_MIRROR, "clear_aperture", (0, 1), 19.8, 2, "Clear aperture"),
     (BuilderItem.CONCAVE_MIRROR, "thickness", (1, 0), 1.1, 2, "Thickness"),
     (BuilderItem.LINE_SOURCE, "length", (0, 1), 19.8, 2, "Length"),
+    (BuilderItem.PROBE, "length", (0, 1), 19.8, 2, "Length"),
     (BuilderItem.GAUSSIAN_BEAM, "waist", (0, 1), 3.3, 1, "Waist radius w₀"),
 ]
 

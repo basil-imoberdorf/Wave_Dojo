@@ -7,6 +7,7 @@
 - ``ProjectTree`` and ``PropertiesPanel``: the nodes, and what the selected one is made of,
 - ``LinkedViews``: the Field view and Intensity view, showing the Project with its overlays, each
   below a ``ViewHeader`` with its display controls,
+- ``Scope``: a window of its own with the waves along the Probes,
 - ``Builder``: the items that are dragged into the Scene,
 - ``PrecomputeController`` (``wave_dojo.app``): when to Precompute, and which run is current,
   with its ``PrecomputeBar`` in the status bar,
@@ -62,6 +63,7 @@ from wave_dojo.app import (
     Document,
     Edit,
     FrameRequest,
+    NodeGroup,
     NodePath,
     PrecomputeController,
     PrecomputeEstimate,
@@ -101,6 +103,7 @@ from wave_dojo.gui.player import Player
 from wave_dojo.gui.precompute_bar import PrecomputeBar, status_texts
 from wave_dojo.gui.project_tree import ProjectTree
 from wave_dojo.gui.properties_panel import PropertiesPanel
+from wave_dojo.gui.scope import Scope
 from wave_dojo.gui.transport import TransportBar
 from wave_dojo.gui.view_header import ViewHeader
 from wave_dojo.gui.views import LinkedViews
@@ -163,6 +166,7 @@ class EditorWindow(QMainWindow):
         self.precomputes = PrecomputeController(
             worker, QtEventLoop(self), self._show_precompute, self.player
         )
+        self.scope = Scope(self.views, self._settings, self)
         self.transport = TransportBar()
         self._calculated_from: object = None  # the run and the calibration of the values shown
         self._build_middle()
@@ -326,6 +330,7 @@ class EditorWindow(QMainWindow):
         self.tree.node_selected.connect(self.document.select)
         self.tree.node_renamed.connect(self._rename)
         self.tree.node_switched.connect(self._switch)
+        self.tree.node_clicked.connect(self._bring_scope_back)
         for widget in (self.tree, *(view.plot_widget for view in self.views.views)):
             widget.addAction(self.switch_action)  # H works where the keyboard is in one of them
         self.properties.draft_changed.connect(self._show_history)
@@ -437,7 +442,14 @@ class EditorWindow(QMainWindow):
         """Select the topmost node at a point [m] in a view, or nothing."""
         self.finish_typing()  # the values typed belong to the node selected until now
         if self.views.overlays.visible:  # what can't be seen can't be meant
-            self.document.select(node_at_point(self.document.project, x, y, pixel_size))
+            path = node_at_point(self.document.project, x, y, pixel_size)
+            self.document.select(path)
+            self._bring_scope_back(path)
+
+    def _bring_scope_back(self, path: NodePath | None) -> None:
+        """A node was clicked, in a view or in the tree. If it is a Probe, show its curve."""
+        if path is not None and path.group is NodeGroup.PROBES:
+            self.scope.bring_back()
 
     def _deselect(self) -> None:
         self.document.select(None)
@@ -523,6 +535,8 @@ class EditorWindow(QMainWindow):
             self._show_status(self._status)  # it also says if the recovery copy failed
         if change & (Change.OPENED | Change.SCENE | Change.SIMULATION):
             self._show_hint()
+        if self._started and change & (Change.OPENED | Change.SCENE | Change.DISPLAY):
+            self.scope.show_project(self.document.project, opened=bool(change & Change.OPENED))
         if change & (Change.OPENED | Change.SCENE | Change.SELECTION):
             self._show_nodes()
             self.views.show_selection(self.document.selection)
@@ -607,6 +621,7 @@ class EditorWindow(QMainWindow):
         self.file_menu.offer_recovery()
         self._started = True
         self._start_over()
+        self.scope.show_project(self.document.project, opened=True)
 
     def _start_over(self) -> None:
         """Another Project is open: play it from t = 0 as soon as it is Precomputed."""
@@ -692,6 +707,8 @@ class EditorWindow(QMainWindow):
             return
         self._closed = True
         self._save_layout()
+        self.scope.save_place()
+        self.scope.hide()
         self.precomputes.close()
         self.player.start_over()  # no more Frames
         self.files.close()

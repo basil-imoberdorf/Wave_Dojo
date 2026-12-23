@@ -4,7 +4,8 @@ They show what an item does to light that comes from the left, where a new Sourc
 through a Lens meet or spread, and so do those that a mirror sends back. The two items with a conic
 surface have more rays, which all meet in one point, as they really do. The outlines come from the
 model and ``raster/geometry.py``, like those in the views, but far more curved than the real items,
-whose surfaces look almost flat at this size. The colours are those of the Scene overlays.
+whose surfaces look almost flat at this size. A Probe is shown with the curve that it gives. The
+colours are those of the Scene overlays.
 
 Lengths are in icon units: an icon is ``HEIGHT`` units high, and (0, 0) is its middle, with y up.
 """
@@ -40,6 +41,7 @@ GLASS_LINE = LINE_COLOURS[OverlayStyle.TRANSPARENT]
 GLASS_FILL = QColor(150, 185, 215, 120)
 MIRROR = LINE_COLOURS[OverlayStyle.REFLECTIVE]
 LIGHT = LINE_COLOURS[OverlayStyle.SOURCE]
+PROBE = LINE_COLOURS[OverlayStyle.PROBE]
 RAY = QColor(LIGHT.red(), LIGHT.green(), LIGHT.blue(), 190)
 
 _GLASS = CustomIndexMaterial(refractive_index=1.5)
@@ -116,6 +118,8 @@ def builder_icon(item: BuilderItem, pixel_ratio: float) -> QIcon:
             _draw_mirror(painter, mirror)
         case BasicShape() as shape:
             _draw_outline(painter, shape, GLASS_LINE, GLASS_FILL)
+        case None if item is BuilderItem.PROBE:
+            _draw_probe(painter)
         case None:
             _draw_source(painter, item)
     painter.end()
@@ -238,6 +242,20 @@ def _draw_source(painter: QPainter, item: BuilderItem) -> None:
     painter.setPen(_pen(LIGHT, LINE_WIDTH))
     _draw_line(painter, (line_x, 0.0), (1.2, 0.0))
     _draw_arrow_head(painter, (1.4, 0.0), 0.0, size=0.34)
+
+
+def _draw_probe(painter: QPainter) -> None:
+    """The line, and the light along it as a curve: bright in the middle, with a weaker ring."""
+    line_x = -0.55  # [units]
+    painter.setPen(_pen(QColor(150, 150, 150), RAY_WIDTH))
+    _draw_line(painter, (line_x + 0.25, -0.85), (line_x + 0.25, 0.85))
+    heights = np.linspace(-0.85, 0.85, 80)  # [units]
+    waves = np.sinc(heights / 0.38) ** 2  # [-]
+    painter.setPen(_pen(PROBE, LINE_WIDTH))
+    curve = np.column_stack([line_x + 0.25 + 1.2 * waves, heights]).tolist()
+    _draw_line(painter, *(tuple(point) for point in curve))
+    painter.setPen(_pen(PROBE, 2 * LINE_WIDTH))
+    _draw_line(painter, (line_x, -0.85), (line_x, 0.85))
 
 
 def _faded(strength: float) -> QColor:

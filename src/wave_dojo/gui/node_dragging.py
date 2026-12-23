@@ -4,7 +4,8 @@ selected node, or of a new one that comes from the Builder.
 ``ScenePlot`` and the ``Builder`` turn mouse and key events into calls of this class,
 ``app/node_dragging.py`` knows what becomes of the node, and ``MovingOutline`` draws it. Only the
 outline moves. The Project stays as it is until ``drop``, so nothing is computed or redrawn on the
-way, and a cancelled drag leaves no trace.
+way, and a cancelled drag leaves no trace. A dragged Probe is the exception: it changes no waves, so
+the views ask for the waves along it at every place (``dragged``).
 
 **Not at every mouse move.** A mouse reports up to 1000 moves per second, and painting the outline
 for each made the Frames come unevenly (up to 60 ms apart). During playback the outline moves
@@ -33,6 +34,7 @@ from wave_dojo.app import (
     ShapeHandle,
     grip_at,
 )
+from wave_dojo.app.edits import ListedNode
 from wave_dojo.gui.overlays import MovingOutline, SceneOverlays, Viewport
 from wave_dojo.model import Project
 
@@ -73,6 +75,14 @@ class NodeDragging(QObject):
     def active(self) -> bool:
         """Whether a node is being dragged."""
         return self._drag is not None
+
+    @property
+    def dragged(self) -> tuple[NodePath, ListedNode] | None:
+        """The node as a drop would leave it now, with its place in the Project, which a new one
+        doesn't have yet. None: nothing is dragged, or a new node isn't over a view."""
+        if self._drag is None or self._placement is None:
+            return None
+        return self._drag.path, self._placement.node
 
     def show_project(self, project: Project) -> None:
         """Take over a changed Project."""

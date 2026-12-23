@@ -87,6 +87,10 @@ DESCRIPTIONS = {
         "Sends a narrow beam to the right, like a laser: strongest in the middle, fading towards "
         "its sides."
     ),
+    BuilderItem.PROBE: (
+        "Measures the waves along a line and changes nothing in them. The Scope shows them as "
+        "curves, with the peak of the intensity and its width."
+    ),
 }
 
 
