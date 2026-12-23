@@ -28,13 +28,17 @@ from wave_dojo.gui.node_dragging import NodeDragging  # noqa: E402
 from wave_dojo.gui.overlays import SceneOverlays  # noqa: E402
 from wave_dojo.gui.views import LinkedViews, WaveView  # noqa: E402
 from wave_dojo.model import (  # noqa: E402
+    BasicShape,
+    DiffractionGrating,
     FieldColormap,
+    Pose,
     Project,
+    ReflectiveMaterial,
     ScaleMode,
     Scene,
     SimulationSettings,
 )
-from wave_dojo.model.project_json import load_project  # noqa: E402
+from wave_dojo.model.project_json import load_project, save_project  # noqa: E402
 from wave_dojo.solver import Quantity  # noqa: E402
 
 ROOT = Path(__file__).parents[1]
@@ -260,6 +264,29 @@ def test_edits_in_quick_succession_leave_the_last_waves_and_nothing_else():
         assert series["longest_queue"] <= 3  # [-] cancelled ones that wait, and the newest
         assert abs(series["memory_change"]) < 16 * 2**20  # [byte]
         assert series["longest_stall"] < 0.05  # [s]
+
+
+@pytest.mark.performance
+@pytest.mark.parametrize(("spacing", "slit_count"), [(1.6e-6, 100), (6e-6, 6)])
+def test_dragging_a_grating_with_its_rays_keeps_60_frames_per_second(tmp_path, spacing, slit_count):
+    """The same with a tilted Diffraction grating instead of the Lens (WP4.2): one with many bars,
+    and one with 10 orders on each side, whose 42 rays go to the border of the Scene."""
+    project = load_project(ROOT / "examples" / "plano_convex_lens_2048.json")
+    scene = project.scene
+    grating = BasicShape(
+        pose=Pose(0.45 * scene.width, 0.5 * scene.height, 1.2),  # most bars are in the view
+        geometry=DiffractionGrating(
+            spacing=spacing, slit_width=spacing / 2, slit_count=slit_count, thickness=0.55e-6
+        ),
+        material=ReflectiveMaterial(),
+    )
+    path = tmp_path / "grating.json"
+    save_project(replace(project, scene=replace(scene, optical_elements=(grating,))), path)
+    report = run_scenario("--project", str(path), "--play-seconds", "3", "--drag", "8")
+    assert report["drag_left_the_project"] and report["drag_move_rate"] > 50
+    assert report["frame_rate"] >= 57.0
+    assert report["frame_interval_95th_percentile"] < 0.025  # [s] evenly, not in bursts
+    assert report["playback_speed"] == pytest.approx(report["set_speed"], rel=0.03)
 
 
 @pytest.mark.performance

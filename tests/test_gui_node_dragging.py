@@ -912,7 +912,8 @@ def test_a_drag_shows_whether_it_docks_and_leaves_no_trace(window, tilt, bent):
 
 @pytest.mark.parametrize("angle", [0.0, 0.7])
 def test_the_rays_of_a_grating_follow_a_drag_and_leave_no_trace(window, angle):
-    """What is painted lies in the areas that are painted again. At rest, a tooltip names a ray."""
+    """What is painted lies in the area that is painted again, which is the whole view: hundreds of
+    small ones along the rays made the drag slow. At rest, a tooltip names a ray."""
     view = window.views.field_view
     project = window.document.project
     node = builder_node(BuilderItem.DIFFRACTION_GRATING, project.scene, 0.0, 0.0)
@@ -952,7 +953,7 @@ def test_the_rays_of_a_grating_follow_a_drag_and_leave_no_trace(window, angle):
     for area in view.plot_widget._moving_areas:
         area = area.translated(shown.topLeft())
         covered[area.top() : area.bottom() + 1, area.left() : area.right() + 1] = True
-    assert covered.mean() < 0.5  # a small part of the view, though the rays cross it
+    assert len(view.plot_widget._moving_areas) <= 2  # where it was, and where it is
     dragging = window.views.dragging
     dragging.outline = type(outline)()
     changed = np.any(pixels(view) != during, axis=2)

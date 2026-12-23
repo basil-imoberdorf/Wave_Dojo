@@ -36,6 +36,7 @@ from wave_dojo.model import (
 )
 from wave_dojo.raster import SAMPLES_PER_CELL_AXIS, grid_layout, rasterize, rasterize_reference
 from wave_dojo.raster.geometry import boundary_points, contains
+from wave_dojo.raster.rasterize import _mark_by_shifting, _mark_by_widening
 
 CELL_SIZE = 100e-9  # [m]
 SAMPLE_SPACING = CELL_SIZE / SAMPLES_PER_CELL_AXIS  # [m]
@@ -508,3 +509,25 @@ def test_boundary_points_are_at_most_the_spacing_apart(element):
         case _:
             pieces = 1
     assert np.count_nonzero(~within) <= pieces - 1
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_both_ways_of_marking_the_band_give_the_same(seed):
+    """At random cells, some of them up to two beside the Scene, as clipping leaves them. Which one
+    is used depends on the number of points alone."""
+    rng = np.random.default_rng(seed)
+    shape = tuple(int(size) for size in rng.integers(1, 60, 2))
+    count = int(rng.integers(1, 200))
+    low = rng.integers(-2, np.array(shape) + 1)  # so that some boxes are small or outside
+    cell_x, cell_y = (
+        rng.integers(start, size + 2, count) for start, size in zip(low, shape, strict=True)
+    )
+    band = rng.random(shape) < 0.05  # what other elements have marked stays
+    bands = band.copy(), band.copy()
+    _mark_by_shifting(bands[0], cell_x, cell_y)
+    _mark_by_widening(bands[1], cell_x, cell_y)
+    np.testing.assert_array_equal(*bands)
+    expected = band.copy()
+    for x, y in zip(cell_x, cell_y, strict=True):
+        expected[max(x - 1, 0) : max(x + 2, 0), max(y - 1, 0) : max(y + 2, 0)] = True
+    np.testing.assert_array_equal(bands[0], expected)

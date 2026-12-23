@@ -75,6 +75,8 @@ STAIRCASE_COVERAGE = 0.5  # [-] fraction of a cell that must be covered to count
 _SAMPLES_PER_BLOCK = 4_000_000  # [-] bounds the memory of one block of samples (about 100 MB)
 _BOUNDS_MARGIN_SAMPLES = 1  # [-] widens bounding boxes against rounding at their edges
 BOUNDARY_POINT_SPACING = 0.5  # [cells] largest distance between boundary points (_boundary_band)
+# [-] marking a point with its neighbours takes as long (0.16 µs) as widening this many cells
+CELLS_WIDENED_PER_POINT = 100
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -355,15 +357,42 @@ def _boundary_band(located, layout: GridLayout) -> np.ndarray:
         # clipping first keeps far-away points from overflowing the integer conversion
         cell_x = np.floor(np.clip(scene_x / cell_size, -2.0, cells_x + 1.0)).astype(np.int64)
         cell_y = np.floor(np.clip(scene_y / cell_size, -2.0, cells_y + 1.0)).astype(np.int64)
-        for shift_x in (-1, 0, 1):
-            for shift_y in (-1, 0, 1):
-                marked_x = cell_x + shift_x
-                marked_y = cell_y + shift_y
-                valid = (
-                    (marked_x >= 0) & (marked_x < cells_x) & (marked_y >= 0) & (marked_y < cells_y)
-                )
-                band[marked_x[valid], marked_y[valid]] = True
+        box_cells = np.ptp(cell_x) * np.ptp(cell_y)  # [-]
+        if box_cells > CELLS_WIDENED_PER_POINT * cell_x.size:
+            _mark_by_shifting(band, cell_x, cell_y)
+        else:
+            _mark_by_widening(band, cell_x, cell_y)
     return band
+
+
+def _mark_by_shifting(band: np.ndarray, cell_x: np.ndarray, cell_y: np.ndarray) -> None:
+    """Set the band to True at the given cells, which may lie outside it, and at the eight around
+    each. The time goes with the number of points."""
+    cells_x, cells_y = band.shape
+    for shift_x in (-1, 0, 1):
+        for shift_y in (-1, 0, 1):
+            marked_x = cell_x + shift_x
+            marked_y = cell_y + shift_y
+            valid = (marked_x >= 0) & (marked_x < cells_x) & (marked_y >= 0) & (marked_y < cells_y)
+            band[marked_x[valid], marked_y[valid]] = True
+
+
+def _mark_by_widening(band: np.ndarray, cell_x: np.ndarray, cell_y: np.ndarray) -> None:
+    """The same as ``_mark_by_shifting``, but the time goes mostly with the size of the box around
+    the cells: 3 times faster for the million points of a thick Diffraction grating."""
+    first_x, first_y = int(cell_x.min()) - 2, int(cell_y.min()) - 2
+    marked = np.zeros(
+        (int(cell_x.max()) + 3 - first_x, int(cell_y.max()) + 3 - first_y), dtype=bool
+    )  # two cells of margin on each side
+    marked[cell_x - first_x, cell_y - first_y] = True
+    widened = marked[:, :-2] | marked[:, 1:-1]
+    widened |= marked[:, 2:]
+    box = widened[:-2] | widened[1:-1]
+    box |= widened[2:]  # its first cell is (first_x + 1, first_y + 1)
+    low_x, low_y = max(first_x + 1, 0), max(first_y + 1, 0)
+    inside = box[low_x - first_x - 1 :, low_y - first_y - 1 :]
+    target = band[low_x : low_x + inside.shape[0], low_y : low_y + inside.shape[1]]
+    target |= inside[: target.shape[0], : target.shape[1]]
 
 
 def _kernel_elements(located) -> dict[str, np.ndarray]:

@@ -57,12 +57,13 @@ through them. Only ``texts_at`` knows them, and the signs and focal marks, for t
 """
 
 import math
-from collections.abc import Iterable
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from functools import lru_cache
+from itertools import accumulate
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt
+from PySide6.QtCore import QLineF, QPointF, QRect, QRectF, QSize, Qt
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -97,7 +98,6 @@ from wave_dojo.app import (
     node_outlines,
     order_rays,
     overlap_texts,
-    pieces_within,
     placed_signs,
     scene_contacts,
     scene_focal_marks,
@@ -105,7 +105,7 @@ from wave_dojo.app import (
     selected_focal_marks,
     selected_order_rays,
 )
-from wave_dojo.app.overlays import Line
+from wave_dojo.app.overlays import Line, all_pieces_within
 from wave_dojo.app.snapping import Attraction, reflected_focal_marks
 from wave_dojo.model import OpticalAxis, Project, Scene
 from wave_dojo.raster import OverlapPlace, overlap_places
@@ -179,7 +179,6 @@ PINK_LABEL_COLOUR = QColor(255, 150, 215)  # lighter than the marks, to be read 
 RAY_COLOUR = QColor(0, 230, 255, 200)  # that of light, a little fainter than a Source
 RAY_HALO_COLOUR = QColor(0, 0, 0, 110)
 RAY_WIDTH = 1.2  # [px]
-RAY_AREAS = 16  # [-] boxes that cover a ray, as for a guide line
 RAY_REACH = 5.0  # [px] the tooltip of a ray appears from this far away
 RAY_ROOM = 30.0  # [px] but not this close to the grating, where all of them meet
 SIGN_LENGTH = 11.0  # [px] of the bars of "="
@@ -368,9 +367,20 @@ class Viewport:
 
     def to_pixels(self, points: np.ndarray) -> QPolygonF:
         """Points [m] in logical pixels from the top left corner."""
+        return self.all_to_pixels([points])[0]
+
+    def all_to_pixels(self, lines: list[np.ndarray]) -> list[QPolygonF]:
+        """``to_pixels`` for the points [m] of many lines, faster than one after the other."""
+        if not lines:
+            return []
+        points = np.concatenate(lines)  # [m]
         x = (points[:, 0] - self.left) / self.pixel_size
         y = (self.top - points[:, 1]) / self.pixel_size
-        return QPolygonF([QPointF(*point) for point in zip(x.tolist(), y.tolist(), strict=True)])
+        corners = [QPointF(*point) for point in zip(x.tolist(), y.tolist(), strict=True)]
+        ends = accumulate(len(line) for line in lines)
+        return [
+            QPolygonF(corners[end - len(line) : end]) for line, end in zip(lines, ends, strict=True)
+        ]
 
     def bounds(self, points: np.ndarray, margin: float) -> QRect:
         """The box around points [m], widened by a margin [px], in whole pixels. It is cut off far
@@ -380,27 +390,6 @@ class Viewport:
         left, right = np.clip([x.min() - margin, x.max() + margin], -1e6, 1e6).tolist()
         top, bottom = np.clip([y.min() - margin, y.max() + margin], -1e6, 1e6).tolist()
         return QRectF(left, top, right - left, bottom - top).toAlignedRect()
-
-    def areas_along(self, lines: list[np.ndarray], count: int, margin: float) -> list[QRect]:
-        """The boxes [px] around a number of equal pieces of each line, those that the picture
-        shows, widened by a margin [px] and cut off at its borders. A single box around a long
-        slanted line would be as large as the picture.
-
-        Args:
-            lines: the two ends [m] of each.
-            count: of pieces per line.
-        """
-        if not lines:
-            return []
-        ends = (np.array(lines) - (self.left, self.top)) / (self.pixel_size, -self.pixel_size)
-        fractions = np.linspace(0.0, 1.0, count + 1)[:, None]  # [-]
-        points = ends[:, None, 0] + fractions * (ends[:, None, 1] - ends[:, None, 0])  # [px]
-        low = np.floor(np.minimum(points[:, :-1], points[:, 1:]) - margin).reshape(-1, 2)
-        high = np.ceil(np.maximum(points[:, :-1], points[:, 1:]) + margin).reshape(-1, 2)
-        low, high = np.maximum(low, 0.0), np.minimum(high, self.size)
-        shown = (low < high).all(axis=1)
-        boxes = np.hstack([low, high - low])[shown].astype(int).tolist()
-        return [QRect(*box) for box in boxes]
 
 
 class OverlayImage:
@@ -573,6 +562,11 @@ class MovingOutline:
         """The parts of a view [px] that ``paint`` draws in."""
         if self._moving is None:
             return []
+        everything = QRect(0, 0, *viewport.size)
+        if self._order_rays:
+            # They cross all of it. Painting only in boxes along them (16 per ray) made a drag
+            # uneven: up to 43 ms between two Frames instead of 18 (95th percentile)
+            return [everything]
         _, placement, _ = self._moving
         outlines, others = self._outlines_at(viewport.pixel_size)
         groups = [np.concatenate([line.points for each in outlines for line in each.lines])]
@@ -587,7 +581,6 @@ class MovingOutline:
             groups.append(np.array([(handle.x, handle.y), handle.foot]))
         if placement.rotation_handle is not None:
             groups.append(np.array([placement.rotation_handle]))
-        everything = QRect(0, 0, *viewport.size)
         areas = [viewport.bounds(points, MOVING_MARGIN) & everything for points in groups]
         for mark in _marks_in(self._marks, viewport):
             areas.append(viewport.bounds(np.array([(mark.x, mark.y)]), MARK_MARGIN) & everything)
@@ -595,8 +588,7 @@ class MovingOutline:
             areas.append(label.area.toAlignedRect() & everything)
         for _, x, y in placed_signs(self._contacts, viewport.pixel_size):
             areas.append(viewport.bounds(np.array([(x, y)]), SIGN_MARGIN) & everything)
-        rays = [np.array([ray.start, ray.end]) for ray in self._order_rays]  # [m]
-        return areas + viewport.areas_along(rays, RAY_AREAS, RAY_WIDTH / 2 + HALO_WIDTH + 1)
+        return areas
 
 
 class MovingEdges:
@@ -865,13 +857,20 @@ def draw_focal_marks(
 def draw_order_rays(painter: QPainter, rays: tuple[OrderRay, ...], viewport: Viewport) -> None:
     """Draw the rays of a Diffraction grating's orders. The painter's coordinates are those of
     ``draw_outlines``."""
-    path = QPainterPath()
-    for ray in rays:
-        line = Line(np.array([ray.start, ray.end]))
-        for piece in pieces_within(line, viewport.rectangle(CLIP_MARGIN)):
-            path.addPolygon(viewport.to_pixels(piece.points))
-    painter.strokePath(path, _pen(RAY_HALO_COLOUR, RAY_WIDTH + 2 * HALO_WIDTH))
-    painter.strokePath(path, _pen(RAY_COLOUR, RAY_WIDTH))
+    lines = [Line(np.array([ray.start, ray.end])) for ray in rays]  # [m]
+    pieces = all_pieces_within(lines, viewport.rectangle(CLIP_MARGIN))
+    polygons = viewport.all_to_pixels([piece.points for piece in pieces])
+    # Not as one path: Qt looks for every crossing in it, which took 24 ms for 42 rays that all
+    # meet in one point
+    segments = [QLineF(polygon.at(0), polygon.at(1)) for polygon in polygons]
+    for colour, width in (
+        (RAY_HALO_COLOUR, RAY_WIDTH + 2 * HALO_WIDTH),
+        (RAY_COLOUR, RAY_WIDTH),
+    ):
+        pen = _pen(colour, width)
+        pen.setCapStyle(Qt.PenCapStyle.FlatCap)
+        painter.setPen(pen)
+        painter.drawLines(segments)
 
 
 def _draw_overlap_icons(
@@ -984,6 +983,7 @@ class _Paths:
     switched_off: bool
     lines: tuple[QPainterPath, ...]  # the visible parts
     dash_starts: tuple[float, ...]  # [px] of each part along its line: dashes stay while panning
+    closed: tuple[bool, ...]  # whether each part is a whole outline, which touches no other part
     filled: QPainterPath
 
     @property
@@ -992,6 +992,18 @@ class _Paths:
         if self.switched_off:
             return SWITCHED_OFF_DASHES
         return DASHES if self.style is OverlayStyle.OPTICAL_AXIS else None
+
+    def strokes(self, with_filled: bool = False) -> Iterator[QPainterPath]:
+        """What to stroke for solid lines. Parts that may touch are joined: a halo that is stroked
+        at once is equally dark where they meet. But for the bars of a Diffraction grating, one
+        after the other is three times faster."""
+        touching = QPainterPath(self.filled) if with_filled else QPainterPath()
+        for path, closed in zip(self.lines, self.closed, strict=True):
+            if closed:
+                yield path
+            else:
+                touching.addPath(path)
+        yield touching
 
     @property
     def colour(self) -> QColor:
@@ -1007,19 +1019,27 @@ def _paths(outline: Outline, viewport: Viewport, colour: QColor | None = None) -
         if line.filled:  # as small as a dot, so there is nothing to cut off
             filled.addPolygon(viewport.to_pixels(line.points))
             filled.closeSubpath()
-            continue
-        for piece in pieces_within(line, viewport.rectangle(CLIP_MARGIN)):
-            path = QPainterPath()
-            path.addPolygon(viewport.to_pixels(piece.points))
-            if piece.closed:
-                path.closeSubpath()
-            lines.append(path)
-            dash_starts.append(piece.start / viewport.pixel_size)
+    solid = [line for line in outline.lines if not line.filled]
+    pieces = all_pieces_within(solid, viewport.rectangle(CLIP_MARGIN))
+    polygons = viewport.all_to_pixels([piece.points for piece in pieces])
+    for piece, polygon in zip(pieces, polygons, strict=True):
+        path = QPainterPath()
+        path.addPolygon(polygon)
+        if piece.closed:
+            path.closeSubpath()
+        lines.append(path)
+        dash_starts.append(piece.start / viewport.pixel_size)
     colour = colour or LINE_COLOURS[outline.style]
     if outline.style is OverlayStyle.PROBE:
         colour = probe_colour(outline.path.index)
     return _Paths(
-        outline.style, colour, outline.switched_off, tuple(lines), tuple(dash_starts), filled
+        style=outline.style,
+        line_colour=colour,
+        switched_off=outline.switched_off,
+        lines=tuple(lines),
+        dash_starts=tuple(dash_starts),
+        closed=tuple(piece.closed for piece in pieces),
+        filled=filled,
     )
 
 
@@ -1052,14 +1072,16 @@ def draw_outlines(
                 painter.strokePath(paths.filled, halo)
                 _stroke_dashed(painter, paths, halo)
             else:
-                painter.strokePath(_joined((*paths.lines, paths.filled)), halo)
+                for path in paths.strokes(with_filled=True):
+                    painter.strokePath(path, halo)
         for paths, width in zip(group, widths, strict=True):
             pen = _pen(paths.colour, width)
             if not paths.switched_off:
                 painter.fillPath(paths.filled, pen.color())
             painter.strokePath(paths.filled, pen)
             if paths.dashes is None:
-                painter.strokePath(_joined(paths.lines), pen)
+                for path in paths.strokes():
+                    painter.strokePath(path, pen)
             else:
                 _stroke_dashed(painter, paths, pen)
 
@@ -1079,14 +1101,6 @@ def _line_width(style: OverlayStyle, selected: bool) -> float:
     """The width [px] of a line, without its halo."""
     single = style in (OverlayStyle.SOURCE, OverlayStyle.PROBE)
     return (SINGLE_LINE_WIDTH if single else LINE_WIDTH) + SELECTED_EXTRA_WIDTH * selected
-
-
-def _joined(paths: Iterable[QPainterPath]) -> QPainterPath:
-    """Everything in one path: a halo stroked at once is equally dark where its parts meet."""
-    joined = QPainterPath()
-    for path in paths:
-        joined.addPath(path)
-    return joined
 
 
 def _tiles_in_use(image: QImage) -> list[QRect]:

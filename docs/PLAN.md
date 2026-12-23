@@ -181,7 +181,7 @@ Goal: **a white beam, made of red, green and blue, hits a grating and a prism si
 | Package | Status | Content |
 |---|---|---|
 | WP4.1 Study: do grating and prism convince? | done | Go: focused beams, a prism with V = 10, a reflective grating with d = 0.8 µm |
-| WP4.2 The diffraction grating | built, timing open | A Basic Shape with any Material, rays of its orders, V7 |
+| WP4.2 The diffraction grating | done | A Basic Shape with any Material, rays of its orders, V7 |
 | WP4.3 Glass for several wavelengths | not started | Abbe number, ends of the valid range, n corrected for the grid |
 | WP4.4 One run per wavelength | not started | Precompute, Checkpoints, Previews, playback, estimates |
 | WP4.5 The Spectrum | not started | The wavelengths of the Scene, their colours, the choice on the Source |
@@ -274,7 +274,7 @@ Goal: **a white beam, made of red, green and blue, hits a grating and a prism si
   - **What the picture also shows,** for the help: a prism reflects 23% (n = 1.7) to 31% (N-SF11) at its front, so there are two more beams, one upwards and one through the base. The upper one is tinted, because it interferes with light that went round in the prism.
 
 ### WP4.2: The diffraction grating
-- [ ] **Status**: built, all criteria pass except the timing, which waits for an idle GPU (see Notes)
+- [x] **Status**: done (2026-12-23)
 - **Depends on:** WP4.1 (spacing and Material of a new one)
 - **Why now:** it needs neither colour nor dispersion, and is useful with a single wavelength at once.
 - **Deliverables:**
@@ -300,10 +300,13 @@ Goal: **a white beam, made of red, green and blue, hits a grating and a prism si
   - **Suggestions that were taken:** both shape handles, 4 cells as the limit of the warning, rays also in front of reflective bars. Rays of order 0 are drawn, too.
   - **Beyond the plan:** at most 2,000 slits, so that a slip of the keyboard can't freeze the program. At most 10 orders on each side are listed and drawn. Bars closer than 8 px are drawn as one rectangle. A click in a slit hits the grating.
   - **For the user to judge:** the rays hold for light along the grating's own axis (decided in the plan). If only the grating is tilted, they point beside the real beams: the panel and the help say so.
-  - **For WP4.7:** `order_rays` takes the wavelength from the Scene. It needs to take one instead, and `OrderRay.wavelength` is there already. `RAY_COLOUR` in `gui/overlays.py` becomes the colour of the light. `MovingOutline.areas` has 16 boxes per ray (`Viewport.areas_along`), so 3 wavelengths and 6 rays make 288. Measure the Frame rate of a drag then.
+  - **For WP4.7:** `order_rays` takes the wavelength from the Scene. It needs to take one instead, and `OrderRay.wavelength` is there already. `RAY_COLOUR` in `gui/overlays.py` becomes the colour of the light. Measure the Frame rate of a drag with the rays of three wavelengths (`test_dragging_a_grating_with_its_rays_keeps_60_frames_per_second`).
   - **For WP4.8:** the help has a section on Diffraction gratings.
   - `raster/geometry.py` has `outlines` (several closed lines) instead of `outline_points`, and `covers` for what the user can take hold of, next to `contains` for the grid.
-  - **Not tested yet:** no timing test was run. Open are `tests/test_raster_speed.py` with its new case (100 slits, rotated, over the whole Scene, at 2048² and 4096²), the Frame rate while a grating with its rays is dragged, the full suite, and `-m performance`. Run were all tests of model, raster, app and GUI modules that the package touches, V7 and the glass grating. The performance scenarios with a window were not run.
+  - **Timing, and what it changed** (idle GPU). The first version missed two targets:
+    - *Rasterization:* 0.27 s at 2048² for a tilted grating of 100 slits as thick as the Scene. Most of it was marking the cells around a million boundary points. `_boundary_band` now has a second way for so many points, with the same result bit for bit, and takes 0.16 s in all (0.39 s at 4096²). A Lens takes the other way and is as fast as before.
+    - *Dragging during playback:* 34 Frames per second with 100 slits, and 5 with 10 orders on each side. Three causes, all in `gui/overlays.py`: (1) the plan's advice to put the rays into `MovingOutline.areas` in pieces. Hundreds of small boxes make Qt slow, so with rays the whole view is one area. (2) Rays that cross, stroked as one path (24 ms). They are separate lines now. (3) Bars that were clipped, converted and joined one by one. Now all cases have 62 Frames per second, 18 ms between two at the 95th percentile, also at 2048² with many bars and with many orders.
+  - **Tests:** all 3,574 tests without `performance` passed (eight parallel groups, 2:15 minutes with `test_gui_*` split into three), and all 53 with `performance` (5:04 minutes). After the changes for the drag, those of the interface and the rasterizer ran again: 20 passed, with two new ones that drag a grating.
 
 ### WP4.3: Glass for several wavelengths
 - [ ] **Status**: not started

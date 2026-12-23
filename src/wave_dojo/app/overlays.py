@@ -147,10 +147,12 @@ def _element_lines(element: PlacedElement, pixel_size: float) -> tuple[Line, ...
     if isinstance(geometry, DiffractionGrating) and geometry.spacing < FINEST_SPACING * pixel_size:
         whole = Rectangle(width=geometry.thickness, height=geometry.height)
         element = replace(element, geometry=whole)
-    return tuple(
-        _line(element.pose, local_x, local_y, closed=True)
-        for local_x, local_y in outlines(element, CURVE_TOLERANCE * pixel_size)  # [m]
-    )
+    lines = outlines(element, CURVE_TOLERANCE * pixel_size)  # [m]
+    # all at once: a grating can have a hundred bars, and this runs at every step of a drag
+    local_x, local_y = (np.concatenate(each) for each in zip(*lines, strict=True))  # [m]
+    points = _line(element.pose, local_x, local_y).points  # [m]
+    ends = np.cumsum([len(each) for each, _ in lines])  # [-]
+    return tuple(Line(part, closed=True) for part in np.split(points, ends[:-1]))
 
 
 def _source_lines(source: Source, pixel_size: float) -> tuple[Line, ...]:
@@ -338,12 +340,9 @@ def pieces_within(line: Line, rectangle: tuple[float, float, float, float]) -> I
     """
     low, high = np.array(rectangle[:2]), np.array(rectangle[2:])  # [m]
     points = line.points
-    lowest, highest = points.min(axis=0), points.max(axis=0)  # [m]
-    if np.all(lowest >= low) and np.all(highest <= high):
+    if np.all(points >= low) and np.all(points <= high):
         yield Piece(points, line.closed, 0.0)
         return
-    if np.any(highest < low) or np.any(lowest > high):
-        return  # most bars of a large Diffraction grating, after zooming in
     if line.closed:
         points = np.concatenate([points, points[:1]])
     starts, along = points[:-1], np.diff(points, axis=0)  # [m]
@@ -376,3 +375,27 @@ def pieces_within(line: Line, rectangle: tuple[float, float, float, float]) -> I
             closed=False,
             start=float(distances[begin] + first[begin] * lengths[begin]),
         )
+
+
+def all_pieces_within(
+    lines: Sequence[Line], rectangle: tuple[float, float, float, float]
+) -> list[Piece]:
+    """``pieces_within`` for many Lines, such as the bars of a Diffraction grating. Those that lie
+    wholly inside or wholly beside the rectangle, which are most of them, are told apart at once."""
+    if not lines:
+        return []
+    points = np.concatenate([line.points for line in lines])  # [m]
+    counts = [len(line.points) for line in lines]  # [-]
+    firsts = np.cumsum([0, *counts[:-1]])  # [-] index of each Line's first point
+    lowest = np.minimum.reduceat(points, firsts)  # [m] the corners of each Line's box
+    highest = np.maximum.reduceat(points, firsts)  # [m]
+    low, high = np.array(rectangle[:2]), np.array(rectangle[2:])  # [m]
+    inside = ((lowest >= low) & (highest <= high)).all(axis=1).tolist()
+    beside = ((highest < low) | (lowest > high)).any(axis=1).tolist()
+    pieces = []
+    for line, is_inside, is_beside in zip(lines, inside, beside, strict=True):
+        if is_inside:
+            pieces.append(Piece(line.points, line.closed, 0.0))
+        elif not is_beside:
+            pieces.extend(pieces_within(line, rectangle))
+    return pieces
