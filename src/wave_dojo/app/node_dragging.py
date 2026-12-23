@@ -44,6 +44,17 @@ from the line is free for the rest of the drag, and can be attached anywhere lik
 the only thing that a drag remembers. Without it, an element could never get past its neighbour.
 With ``straight`` it stays on its axis, however far the cursor is.
 
+**Docking.** While an element is on an Optical Axis, its ``Placement`` says at which of its ends it
+would touch a neighbour, and how: cemented, with surfaces that don't match, or overlapping
+(``contacts``, by the rules of ``contacts.py``). Contact attracts (``snapping.py``). With
+``straight`` only the front end counts, as nothing changes between the elements that move together.
+
+**Focal marks.** An element that moves along an axis brings the focal points that can meet others:
+its own, or with ``straight`` those of all that moves, taken together. The ``Placement`` has them
+and the ones on both sides that they can meet (``marks``). So a cemented Lens that is dragged out of
+its group shows its own at once. While a size is changed, nothing moves apart, and the marks are
+those that the selected element will have.
+
 **A new node.** A ``NewNodeDrag`` brings a Builder item into the Scene, by the same rule and with
 the same methods. The cursor holds it at its Pose's position. ``middle_of_view`` is where an item
 goes that is added without dragging it. Other nodes don't attract it then, because nothing shows
@@ -64,6 +75,7 @@ from enum import Enum, auto
 
 import numpy as np
 
+from wave_dojo.app.contacts import Contact, axis_contacts, contact_texts
 from wave_dojo.app.conversions import round_to_step, tidy_step
 from wave_dojo.app.defaults import BuilderItem, builder_node
 from wave_dojo.app.edits import (
@@ -83,6 +95,7 @@ from wave_dojo.app.edits import (
     replace_node,
     with_element,
 )
+from wave_dojo.app.focal_points import FocalMark, attached_focal_marks
 from wave_dojo.app.number_text import MICROMETRE, field_text
 from wave_dojo.app.overlays import HIT_DISTANCE, Outline, node_outlines, pieces_within
 from wave_dojo.app.shape_handles import (
@@ -376,6 +389,8 @@ class Placement:
     others: tuple[ListedNode, ...] = ()  # what else moves on that axis, with the new Poses
     guide_axis: OpticalAxis | None = None  # the axis that the node is on or snaps to, to show it
     snaps: tuple[Snap, ...] = ()  # the other nodes that it has snapped to, to show them
+    contacts: tuple[Contact, ...] = ()  # the signs to show on Optical Axes
+    marks: tuple[FocalMark, ...] | None = None  # the focal marks to show. None: the node's own
     rotation_handle: Point | None = None  # [m] while it rotates
     shape_handle: ShapeHandle | None = None  # the one that is being dragged
     text: str  # the new values for the user, "x = 12.3 µm, y = 16.5 µm"
@@ -383,30 +398,63 @@ class Placement:
 
 def _with_snaps(text: str, snaps: tuple[Snap, ...]) -> str:
     """The new values, and what the node has snapped to."""
-    return ", ".join((text, *(snap.text for snap in snaps)))
+    return ", ".join((text, *(snap.text for snap in snaps if snap.text)))
 
 
-def _placement_on(place: AxisPlace, without: OpticalAxis, text: str = "", **others) -> Placement:
+def _moved_others(place: AxisPlace, without: OpticalAxis) -> dict[int, ListedNode]:
+    """What else is somewhere else on the axis than before, by the index along it, with the new
+    Pose. The arguments are those of ``_placement_on``."""
+    placed = place.axis.placed_elements()
+    others = [index for index in range(len(placed)) if index != place.index]
+    return {
+        index: placed[index]
+        for index, before in zip(others, without.placed_elements(), strict=True)
+        if math.dist((placed[index].pose.x, placed[index].pose.y), (before.pose.x, before.pose.y))
+        > SAME_PLACE
+    }
+
+
+def _placement_on(
+    place: AxisPlace,
+    without: OpticalAxis,
+    scene: Scene,
+    text: str = "",
+    was_here: bool = False,
+    with_those_behind: bool = False,
+    **others,
+) -> Placement:
     """What a drag shows of an element on an Optical Axis.
 
     Args:
         place: where it is.
         without: the axis without the element, with all others where they were.
+        scene: for its grid and its Design Wavelength.
         text: default: the Gaps.
+        was_here: the element was on this axis before, so the signs of all contacts on it are drawn
+            anew. Otherwise only those at the element and at what makes room for it.
+        with_those_behind: those behind move along, so only the front end can dock.
         others: more attributes of the Placement.
     """
-    placed = place.axis.placed_elements()
-    neighbours = placed[: place.index] + placed[place.index + 1 :]
+    index = place.index
+    moved = _moved_others(place, without)
+    ends = (index,) if with_those_behind else (index, index + 1)
+    contacts = axis_contacts(place.axis, place.axis_path, scene.design_wavelength, ends, scene)
+    if not was_here:
+        contacts = tuple(
+            contact
+            for contact in contacts
+            if contact.is_new
+            or not moved.keys().isdisjoint(
+                (contact.path.attached_index, contact.path.attached_index + 1)
+            )
+        )
     return Placement(
-        node=placed[place.index],
+        node=place.element,
         axis_place=place,
-        others=tuple(
-            now
-            for now, before in zip(neighbours, without.placed_elements(), strict=True)
-            if math.dist((now.pose.x, now.pose.y), (before.pose.x, before.pose.y)) > SAME_PLACE
-        ),
+        others=tuple(moved.values()),
         guide_axis=place.axis,
-        text=text or _gaps_text(place),
+        contacts=contacts,
+        text=", ".join((text or _gaps_text(place), *contact_texts(contacts, place))),
         **others,
     )
 
@@ -423,6 +471,7 @@ class _Snapping:
     def __init__(self, project: Project, node: ListedNode, path: NodePath | None = None) -> None:
         self._scene = project.scene
         self._node = node
+        self.shown_path = path  # of its focal marks
         self._step = tidy_step(project.scene.design_wavelength)  # [m]
         self.axes = axes_without(project, path)
         self.around = Surroundings(project, self.axes, path)
@@ -462,19 +511,25 @@ class _Snapping:
         reach = REACH * pixel_size  # [m]
         if isinstance(node, ATTACHABLE_ELEMENT_TYPES):
             place = place_on_axis(path, axis, node, along, None if way else step)
+            own = self._own_foci(path, place.element)
             if way is None and view is not None:
-                own = self._own_foci(path, place.element)
-                for found in self.around.in_slot(path, axis, place.index, own, along, reach, view):
+                extent = place.element.axial_extent() if node.enabled else None  # [m]
+                for found in self.around.in_slot(
+                    path, axis, place.index, own, along, reach, view, extent
+                ):
                     snapped = place_on_axis(path, axis, node, found.place, SNAP_PRECISION)
                     pose = snapped.element.pose
                     is_there = (
                         abs(axis.pose.to_local(pose.x, pose.y)[0] - found.place) <= SAME_PLACE
                     )
                     text = _with_snaps(_gaps_text(snapped), (found.snap,))
-                    placement = _placement_on(snapped, axis, text, snaps=(found.snap,))
-                    if is_there and snapped.index == place.index and not placement.others:
-                        return placement
-            return _placement_on(place, axis)
+                    if (
+                        is_there
+                        and snapped.index == place.index
+                        and not _moved_others(snapped, axis)
+                    ):
+                        return self._attached(snapped, axis, own, text=text, snaps=(found.snap,))
+            return self._attached(place, axis, own)
         snaps = ()
         if way is None:
             found = []
@@ -491,8 +546,42 @@ class _Snapping:
             node=replace(node, pose=pose),
             guide_axis=axis,
             snaps=snaps,
+            marks=self._met_marks(snaps),
             text=_with_snaps(f"{_position_text(x, y)}, on {display_name(axis)}", snaps),
         )
+
+    def _attached(
+        self, place: AxisPlace, axis: OpticalAxis, own: tuple[Focus, ...], **attributes
+    ) -> Placement:
+        """The node, which was somewhere else, on an axis with these focal points of its own."""
+        marks = self.marks_on(place, axis, own, self.shown_path)
+        return _placement_on(place, axis, self._scene, marks=marks, **attributes)
+
+    def marks_on(
+        self, place: AxisPlace, staying: OpticalAxis, own: tuple[Focus, ...], path: NodePath
+    ) -> tuple[FocalMark, ...]:
+        """The focal points of what is dragged along an axis, and those they can meet.
+
+        Args:
+            place: where the element is.
+            staying: the axis with all that stays where it is.
+            own: counted from the element's position.
+            path: of the element, for its marks.
+        """
+        pose = place.element.pose
+        return (
+            *self.around.marks_in_slot(place.axis_path, staying, place.index),
+            *(focus.mark(path, (pose.x, pose.y)) for focus in own),
+        )
+
+    def _met_marks(self, snaps: tuple[Snap, ...]) -> tuple[FocalMark, ...] | None:
+        """The marks of a node that has snapped to these. A focal point on an Optical Axis has none
+        in the views while the axis isn't selected, so it shows here."""
+        met = [snap.met for snap in snaps if snap.met is not None and snap.met.side is not None]
+        if not met:
+            return None
+        path = self.axes[0][0]  # it only must not be that of the node
+        return tuple(focus.mark(path) for focus in met)
 
     def free_placement(
         self,
@@ -538,6 +627,7 @@ class _Snapping:
             node=replace(node, pose=replace(node.pose, x=x, y=y)),
             on_centre_line=not exact and y == centre,
             snaps=snaps,
+            marks=self._met_marks(snaps),
             text=_with_snaps(prefix + _position_text(x, y), snaps),
         )
 
@@ -616,11 +706,30 @@ class NodeDrag:
             way = (1.0, 0.0) if abs(shift_x) >= abs(shift_y) else (0.0, 1.0)
             shift_x, shift_y = shift_x * way[0], shift_y * way[1]
         point = (pose.x + shift_x, pose.y + shift_y)  # [m]
-        if not exact and (snapped := self._snapping.on_an_axis(point, pixel_size, view, way)):
-            return snapped
-        in_x, in_y = way is None or way[0] == 1.0, way is None or way[1] == 1.0
-        prefix = "Detached: " * self.path.is_attached
-        return self._snapping.free_placement(point, pixel_size, view, exact, in_x, in_y, prefix)
+        placement = None
+        if not exact:
+            placement = self._snapping.on_an_axis(point, pixel_size, view, way)
+        if placement is None:
+            in_x, in_y = way is None or way[0] == 1.0, way is None or way[1] == 1.0
+            prefix = "Detached: " * self.path.is_attached
+            placement = self._snapping.free_placement(
+                point, pixel_size, view, exact, in_x, in_y, prefix
+            )
+        return self._with_those_left(placement) if self.path.is_attached else placement
+
+    def _with_those_left(self, placement: Placement) -> Placement:
+        """With the signs of all contacts on the axis that the node has left, which are drawn anew
+        while something on it is dragged."""
+        axis_path, _, axis = self._own_axis()
+        place, wavelength = placement.axis_place, self.project.scene.design_wavelength  # [m]
+        if place is not None and place.axis_path == axis_path:  # back again, somewhere else
+            axis = place.axis
+            new = {contact.path for contact in placement.contacts}
+        else:
+            new = set()
+        left = axis_contacts(axis, axis_path, wavelength)
+        kept = tuple(contact for contact in left if contact.path not in new)
+        return replace(placement, contacts=(*placement.contacts, *kept))
 
     def _moved_along(
         self,
@@ -631,7 +740,7 @@ class NodeDrag:
         view: View | None,
     ) -> Placement:
         """On its axis, this far [m] from where it was, or as far as there is room."""
-        axis_path, axis, without = self._own_axis()
+        axis_path, axis, _ = self._own_axis()
         index = self.path.attached_index
         gap = axis.entries[index].gap + distance  # [m]
         if not exact and view is not None:
@@ -643,32 +752,68 @@ class NodeDrag:
         moved = moved_along(axis, index, gap, with_those_behind)
         place = AxisPlace(axis_path=axis_path, axis=moved, index=index)
         stopped = moved.entries[index].gap != gap
-        return _placement_on(place, without, _gaps_text(place) + " (limit)" * stopped)
+        text = _gaps_text(place) + " (limit)" * stopped
+        return self._placement_along(place, text, with_those_behind)
+
+    def _placement_along(
+        self, place: AxisPlace, text: str, with_those_behind: bool, snaps: tuple[Snap, ...] = ()
+    ) -> Placement:
+        """What the drag shows of the element on its own axis."""
+        _, _, without = self._own_axis()
+        return _placement_on(
+            place,
+            without,
+            self.project.scene,
+            text,
+            was_here=True,
+            with_those_behind=with_those_behind,
+            snaps=snaps,
+            marks=self._snapping.marks_on(
+                place,
+                self._staying(with_those_behind),
+                self._foci_along(with_those_behind),
+                self.path,
+            ),
+        )
+
+    def _staying(self, with_those_behind: bool) -> OpticalAxis:
+        """Its axis with all that a move along it leaves where it is."""
+        _, axis, without = self._own_axis()
+        if not with_those_behind:
+            return without
+        return replace(axis, entries=axis.entries[: self.path.attached_index])
+
+    def _foci_along(self, with_those_behind: bool) -> tuple[Focus, ...]:
+        """What brings its focal points along on its axis, counted from its position: the element,
+        or with those behind all of them together."""
+        if with_those_behind not in self._own_foci:
+            _, axis, _ = self._own_axis()
+            index, wavelength = self.path.attached_index, self.project.scene.design_wavelength
+            self._own_foci[with_those_behind] = (
+                own_foci_with_those_behind(axis, index, wavelength)
+                if with_those_behind
+                else own_foci(axis.placed_elements()[index], wavelength)
+            )
+        return self._own_foci[with_those_behind]
 
     def _snapped_along(
         self, distance: float, reach: float, with_those_behind: bool, view: View
     ) -> Placement | None:
         """The same where another node attracts it from within reach [m], if any does, and if there
         is room."""
-        axis_path, axis, without = self._own_axis()
+        axis_path, axis, _ = self._own_axis()
         index = self.path.attached_index
         present, _ = axis.pose.to_local(self._node.pose.x, self._node.pose.y)  # [m]
-        if with_those_behind not in self._own_foci:
-            wavelength = self.project.scene.design_wavelength  # [m]
-            self._own_foci[with_those_behind] = (
-                own_foci_with_those_behind(axis, index, wavelength)
-                if with_those_behind
-                else own_foci(axis.placed_elements()[index], wavelength)
-            )
-        staying = replace(axis, entries=axis.entries[:index]) if with_those_behind else without
+        element = axis.entries[index].element
         for found in self._snapping.around.in_slot(
             axis_path,
-            staying,
+            self._staying(with_those_behind),
             index,
-            self._own_foci[with_those_behind],
+            self._foci_along(with_those_behind),
             present + distance,
             reach,
             view,
+            element.axial_extent() if element.enabled else None,
         ):
             gap = axis.entries[index].gap + found.place - present  # [m]
             gap = round_to_step(gap, SNAP_PRECISION)
@@ -676,7 +821,7 @@ class NodeDrag:
             if abs(moved.entries[index].gap - gap) <= SAME_PLACE:
                 place = AxisPlace(axis_path=axis_path, axis=moved, index=index)
                 text = _with_snaps(_gaps_text(place), (found.snap,))
-                return _placement_on(place, without, text, snaps=(found.snap,))
+                return self._placement_along(place, text, with_those_behind, (found.snap,))
         return None
 
     def _rotated(
@@ -708,7 +853,11 @@ class NodeDrag:
         changed = with_element(axis, index, result.node)
         place = AxisPlace(axis_path=axis_path, axis=changed, index=index)
         handle = handle_on(place.element, self.grip)
-        return _placement_on(place, without, result.text, shape_handle=handle)
+        scene = self.project.scene
+        marks = attached_focal_marks(changed, self.path, scene.design_wavelength)
+        return _placement_on(
+            place, without, scene, result.text, was_here=True, shape_handle=handle, marks=marks
+        )
 
     def edit(self, placement: Placement) -> Edit:
         """The Edit that makes a placement of this drag part of the Project."""
@@ -739,6 +888,7 @@ class NewNodeDrag:
         self._node = builder_node(item, project.scene, 0.0, 0.0)
         self._snapping = _Snapping(project, self._node)
         self.path = add_node(project, self._node).selection  # what it gets when it is dropped
+        self._snapping.shown_path = self.path
 
     def placed_at(
         self,

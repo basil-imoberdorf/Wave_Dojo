@@ -742,7 +742,7 @@ def test_a_place_without_room_does_not_attract():
     )
     assert gap > 6 * UM
     placement, edit = slide(project, 1, gap)
-    assert placement.snaps == () and placement.text.endswith("(limit)")
+    assert placement.snaps == () and "behind = 0 µm (limit)" in placement.text
     assert node_at(edit.project, FIRST).entries[1].gap == pytest.approx(6 * UM, **EXACT)
     # a Lens that is being attached would push the next one back
     small = project_with(rail(0, (10, lens(0, 12)), (gap / UM - 1, lens(0, 25))), lens(50, 25, 28))

@@ -40,6 +40,8 @@ they start.
 - ``derived_values``: the values and warnings below the fields (``derived_values``).
 - ``scene_outlines``, ``node_outlines`` and ``node_at_point``: what is drawn over the waves for each
   node, and which node is at a point (``overlays``).
+- ``scene_contacts`` and ``axis_contacts``: where neighbours on an Optical Axis touch, and
+  ``lens_groups``: which Lenses are cemented to one (``contacts``).
 - ``lens_system``: all Lenses in a run on an Optical Axis taken together (``ray_matrices``).
 - ``focal_points``, ``focal_marks`` and ``scene_focal_marks``: the Focal points and the Expected
   focus of a Lens or Curved Mirror, and where they are drawn (``focal_points``). The Expected focus
@@ -75,6 +77,16 @@ from wave_dojo.app.colormaps import (
     TABLE_SIZE,
     Colormap,
     colormap_table,
+)
+from wave_dojo.app.contacts import (
+    Contact,
+    ContactKind,
+    LensGroup,
+    axis_contacts,
+    cemented_group,
+    lens_groups,
+    placed_signs,
+    scene_contacts,
 )
 from wave_dojo.app.conversions import (
     absorption_length_from_damping,
@@ -280,6 +292,8 @@ __all__ = [
     "CheckpointPlan",
     "CheckpointStore",
     "Colormap",
+    "Contact",
+    "ContactKind",
     "DerivedValues",
     "Document",
     "Edit",
@@ -292,6 +306,7 @@ __all__ = [
     "GridCells",
     "Grip",
     "Leftover",
+    "LensGroup",
     "LensSystem",
     "Line",
     "MachineCalibration",
@@ -328,6 +343,7 @@ __all__ = [
     "absorption_length_from_damping",
     "add_node",
     "attach_node",
+    "axis_contacts",
     "axis_entry_at",
     "axis_line",
     "builder_node",
@@ -336,6 +352,7 @@ __all__ = [
     "cells_are_large_enough",
     "cells_per_vacuum_wavelength",
     "cells_per_wavelength",
+    "cemented_group",
     "checkpoint_memory",
     "colormap_of",
     "colormap_table",
@@ -361,6 +378,7 @@ __all__ = [
     "grip_at",
     "handles",
     "held_range",
+    "lens_groups",
     "lens_system",
     "load_calibration",
     "maximum_refractive_index",
@@ -378,6 +396,7 @@ __all__ = [
     "overlap_texts",
     "pieces_within",
     "place_node",
+    "placed_signs",
     "placed_element_paths",
     "plan_checkpoints",
     "remove_axis",
@@ -392,6 +411,7 @@ __all__ = [
     "save_calibration",
     "scale_mode_of",
     "scale_unit",
+    "scene_contacts",
     "scene_focal_marks",
     "scene_outlines",
     "selected_focal_marks",

@@ -32,22 +32,49 @@ their own: a crosshair at every Focal point and a small dot at every Expected fo
 is open in the middle, so that it doesn't hide the light there, and the dot fits in where both are
 at the same place. It turns with its element. That of a virtual Focal point is dashed and dimmer.
 
+- *Whose they are.* Pink is what stands alone or is selected as a whole, also all Lenses of a
+  selected Optical Axis together. What only a part of an axis does has one of ``GROUP_COLOURS``, and
+  so have the outlines of the elements that it belongs to. Colours alone are not enough: there are
+  only four, and not everybody can tell them apart. So a label beside the mark has the name. Labels
+  make room for each other (``_labels``), first above the mark, then below it, then further away
+  with a line to it.
+- A tooltip explains each mark (``texts_at``).
+
+**Docking signs** (``app/contacts.py``) cross the edge where two neighbours on an Optical Axis
+touch: "=" where they are cemented, "≠" where their surfaces don't match. While an element is
+dragged, those that a release would make are larger and on a dark disc: a green "=" docks, a red "≠"
+touches without matching, and a red "×" collides. Every meaning has a shape of its own, because red
+and green look alike to many people. The present signs of that axis are left out during the drag, so
+that no old one lies beside a new one, and ``MovingOutline`` draws all.
+
 **Overlap icons**, amber triangles with an exclamation mark, stand where two elements overlap, of
 the present Scene also before its Precompute. They are drawn below the handles, and the mouse goes
-through them. Only ``overlaps_at`` knows them, for the tooltip.
+through them. Only ``texts_at`` knows them, and the signs and focal marks, for the tooltip.
 """
 
 import math
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import lru_cache
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QFontMetricsF,
+    QImage,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPolygonF,
+)
 
 from wave_dojo.app import (
     ROTATION_HANDLE_RADIUS,
     SCENE_PATH,
+    Contact,
+    ContactKind,
     EdgeDrag,
     Edit,
     FocalMark,
@@ -57,6 +84,7 @@ from wave_dojo.app import (
     OverlayStyle,
     Placement,
     ShapeHandle,
+    axis_contacts,
     axis_line,
     edge_outlines,
     focal_marks,
@@ -64,12 +92,14 @@ from wave_dojo.app import (
     node_outlines,
     overlap_texts,
     pieces_within,
+    placed_signs,
+    scene_contacts,
     scene_focal_marks,
     scene_outlines,
     selected_focal_marks,
 )
 from wave_dojo.app.snapping import Attraction
-from wave_dojo.model import Project, Scene
+from wave_dojo.model import OpticalAxis, Project, Scene
 from wave_dojo.raster import OverlapPlace, overlap_places
 
 # Of the Probes in the order of the tree, here and in the Scope. The sixth has that of the first
@@ -112,6 +142,15 @@ SIZE_HANDLE_WIDTH = 7.0  # [px] of the square
 BENDING_HANDLE_RADIUS = 4.0  # [px]
 MARK_COLOUR = QColor(255, 70, 190)  # the crosshairs and dots of the focal marks
 VIRTUAL_MARK_COLOUR = QColor(215, 150, 195)
+# Of the parts of a selected Optical Axis in their order, the fifth again the first. OKLab ΔE ×100
+# between two of them is at least 13, and to all other lines at least 7. No green, red or pink: they
+# mean something else. Names beside the marks do the rest.
+GROUP_COLOURS = (
+    QColor(135, 185, 255),  # sky blue
+    QColor(255, 250, 150),  # pale lemon
+    QColor(255, 165, 130),  # salmon
+    QColor(160, 195, 85),  # olive
+)
 MARK_HALO_COLOUR = QColor(0, 0, 0, 235)
 MARK_LINE_WIDTH = 2.0  # [px]
 CROSSHAIR_GAP = 5.0  # [px] from its middle to where its four arms begin
@@ -120,6 +159,23 @@ VIRTUAL_DASH = 2.7  # [px] a dashed arm is a dash, a space and a dash of this le
 FOCUS_DOT_RADIUS = 2.7  # [px]
 SELECTED_MARK_GROWTH = 1.3  # [-] marks of the selected node are larger by this factor
 MARK_MARGIN = 21.0  # [px] a mark reaches no further from its point
+MARK_REACH = 9.0  # [px] the tooltip of a mark appears from this far away
+LABEL_FONT_SIZE = 12  # [px]
+LABEL_HEIGHT = 17.0  # [px] of the box
+LABEL_MARGIN = 4.0  # [px] left and right of the text, in its box
+LABEL_LONGEST = 150.0  # [px] of the text: a longer name is cut
+LABEL_DISTANCE = 19.0  # [px] from the mark to the box of its label
+LABEL_ROWS = 4  # [-] above the mark, and as many below
+LABEL_FILL = QColor(0, 0, 0, 200)
+PINK_LABEL_COLOUR = QColor(255, 150, 215)  # lighter than the marks, to be read more easily
+SIGN_LENGTH = 11.0  # [px] of the bars of "="
+SIGN_SPACING = 5.0  # [px] between them
+SIGN_WIDTH = 2.0  # [px] of a line
+SIGN_GROWTH = 1.25  # [-] a sign that a release would make is larger by this factor
+SIGN_DISC_RADIUS = 11.0  # [px] behind it
+SIGN_MARGIN = 13.0  # [px] a sign reaches no further from its point
+SIGN_COLOUR = QColor(240, 240, 240)
+REFUSED_COLOUR = QColor(255, 85, 75)
 OVERLAP_COLOUR = QColor(255, 176, 32)
 OVERLAP_SIGN_COLOUR = QColor(30, 24, 10)  # the exclamation mark
 OVERLAP_ICON_SIZE = 17.0  # [px] width and height of the triangle
@@ -140,6 +196,7 @@ class SceneOverlays:
         self._marks: tuple[FocalMark, ...] | None = None  # those that always show
         self._selected_marks: tuple[FocalMark, ...] | None = None
         self._overlaps: tuple[OverlapPlace, ...] | None = None
+        self._contacts: tuple[Contact, ...] | None = None
         self.selection: NodePath | None = None
         self.dragging = False  # the selected node is drawn elsewhere, by a MovingOutline
         self.visible = True
@@ -149,7 +206,8 @@ class SceneOverlays:
     def show_project(self, project: Project) -> None:
         previous, self._project = self._project, project
         if project.scene is not previous.scene:  # a change of the Display settings keeps the Scene
-            self._outlines = self._marks = self._selected_marks = self._overlaps = None
+            self._outlines = self._marks = self._selected_marks = None
+            self._overlaps = self._contacts = None
             self.revision += 1
 
     def show_selection(self, selection: NodePath | None) -> None:
@@ -183,12 +241,28 @@ class SceneOverlays:
 
     def marks(self) -> tuple[FocalMark, ...]:
         """The focal marks of all Lenses and Curved Mirrors on no Optical Axis, and those of an
-        Optical Axis or an element on one, if it is selected."""
+        Optical Axis or an element on one, if it is selected. Without those of a dragged node, which
+        go with it."""
         if self._marks is None:
             self._marks = scene_focal_marks(self._project.scene)
         if self._selected_marks is None:
             self._selected_marks = selected_focal_marks(self._project.scene, self.selection)
+        if self.dragging:
+            return tuple(mark for mark in self._marks if mark.path != self.selection)
         return (*self._marks, *self._selected_marks)
+
+    def contacts(self) -> tuple[Contact, ...]:
+        """Where neighbours on Optical Axes touch, but for an axis on which something is dragged."""
+        if self._contacts is None:
+            self._contacts = scene_contacts(self._project.scene)
+        if self.dragging and self.selection is not None:
+            dragged = replace(self.selection, attached_index=None)
+            return tuple(
+                contact
+                for contact in self._contacts
+                if replace(contact.path, attached_index=None) != dragged
+            )
+        return self._contacts
 
     def overlaps(self) -> tuple[OverlapPlace, ...]:
         """Where two elements of the present Scene overlap."""
@@ -199,18 +273,25 @@ class SceneOverlays:
                 self._overlaps = ()
         return self._overlaps
 
-    def overlaps_at(self, x: float, y: float, pixel_size: float) -> tuple[str, ...]:
-        """What the overlap icons at a point [m] mean, a sentence for each. The zoom is in m per
-        logical pixel."""
+    def texts_at(self, x: float, y: float, pixel_size: float) -> tuple[str, ...]:
+        """What the overlap icons, docking signs and focal marks at a point [m] mean, a sentence for
+        each. The zoom is in m per logical pixel."""
         if not self.visible:
             return ()
-        reach = OVERLAP_ICON_SIZE / 2 * pixel_size  # [m]
+
+        def is_near(place_x: float, place_y: float, reach: float) -> bool:
+            return max(abs(place_x - x), abs(place_y - y)) <= reach * pixel_size
+
         hit = [
-            place
-            for place in self.overlaps()
-            if abs(place.x - x) <= reach and abs(place.y - y) <= reach
+            place for place in self.overlaps() if is_near(place.x, place.y, OVERLAP_ICON_SIZE / 2)
         ]
-        return overlap_texts(self._project, hit)
+        signs = [
+            contact.text()
+            for contact, sign_x, sign_y in placed_signs(self.contacts(), pixel_size)
+            if is_near(sign_x, sign_y, SIGN_LENGTH / 2)
+        ]
+        marks = [mark.text for mark in self.marks() if is_near(mark.x, mark.y, MARK_REACH)]
+        return (*overlap_texts(self._project, hit), *signs, *marks)
 
     def draw_handles(self, painter: QPainter, viewport: "Viewport") -> None:
         """Draw the handles that the selected node has in this view."""
@@ -312,8 +393,11 @@ class OverlayImage:
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         overlays = self._overlays
         selection = None if overlays.dragging else overlays.selection
-        draw_outlines(painter, overlays.outlines(viewport.pixel_size), viewport, selection)
-        draw_focal_marks(painter, overlays.marks(), viewport, selection)
+        marks = overlays.marks()
+        outlines = overlays.outlines(viewport.pixel_size)
+        draw_outlines(painter, outlines, viewport, selection, _group_colours(marks))
+        draw_contacts(painter, overlays.contacts(), viewport)
+        draw_focal_marks(painter, marks, viewport, selection)
         _draw_overlap_icons(painter, viewport, overlays.overlaps())
         overlays.draw_handles(painter, viewport)
         painter.end()
@@ -325,24 +409,31 @@ class OverlayImage:
 class MovingOutline:
     """What is drawn while a node is dragged: its outline and its focal marks as they would become,
     the handle that is dragged, if any, the outlines of what else moves on its Optical Axis, a guide
-    line while the node is on the Scene's centre line or on an axis, and what it has snapped to: a
-    ring where focal points meet, and a line to a node with the same x or y. One for both views."""
+    line while the node is on the Scene's centre line or on an axis, what it has snapped to: a ring
+    where focal points meet, and a line to a node with the same x or y, and the docking signs. One
+    for both views."""
 
     def __init__(self) -> None:
         self._moving: tuple[NodePath, Placement, Scene] | None = None
         # (pixel size [m], those of the node, those of what moves with it)
         self._outlines: tuple[float, tuple[Outline, ...], tuple[Outline, ...]] | None = None
         self._marks: tuple[FocalMark, ...] = ()
+        self._contacts: tuple[Contact, ...] = ()
 
     def show(self, path: NodePath, placement: Placement, scene: Scene) -> None:
         """Draw a node, which needn't be in the Scene, at a placement."""
         self._moving = (path, placement, scene)
         self._outlines = None
-        self._marks = focal_marks(placement.node, path, scene.design_wavelength)
+        wavelength = scene.design_wavelength  # [m]
+        self._marks, self._contacts = placement.marks, placement.contacts
+        if self._marks is None:
+            self._marks = focal_marks(placement.node, path, wavelength)
+        if isinstance(placement.node, OpticalAxis):
+            self._contacts = axis_contacts(placement.node, path, wavelength)
 
     def clear(self) -> None:
         self._moving = self._outlines = None
-        self._marks = ()
+        self._marks = self._contacts = ()
 
     def _outlines_at(self, pixel_size: float) -> tuple[tuple[Outline, ...], tuple[Outline, ...]]:
         """The outlines of the node, and those of what moves with it."""
@@ -401,7 +492,8 @@ class MovingOutline:
                 painter.drawPolyline(line)
         outlines, others = self._outlines_at(viewport.pixel_size)
         draw_outlines(painter, others, viewport)
-        draw_outlines(painter, outlines, viewport, path)
+        draw_outlines(painter, outlines, viewport, path, _group_colours(self._marks))
+        draw_contacts(painter, self._contacts, viewport)
         draw_focal_marks(painter, self._marks, viewport, path)
         for points in self._snap_lines():
             _draw_snap_dot(painter, viewport.to_pixels(points)[0])
@@ -434,6 +526,10 @@ class MovingOutline:
         areas = [viewport.bounds(points, MOVING_MARGIN) & everything for points in groups]
         for mark in _marks_in(self._marks, viewport):
             areas.append(viewport.bounds(np.array([(mark.x, mark.y)]), MARK_MARGIN) & everything)
+        for label in _labels(self._marks, viewport):
+            areas.append(label.area.toAlignedRect() & everything)
+        for _, x, y in placed_signs(self._contacts, viewport.pixel_size):
+            areas.append(viewport.bounds(np.array([(x, y)]), SIGN_MARGIN) & everything)
         return areas
 
 
@@ -510,22 +606,180 @@ def _crosshair(centre: QPointF, angle: float, size: float, dashed: bool) -> QPai
     return path
 
 
+def _mark_colour(mark: FocalMark) -> QColor:
+    """Paler for a virtual one."""
+    virtual = mark.kind is MarkKind.VIRTUAL_FOCAL_POINT
+    if mark.group is None:
+        return VIRTUAL_MARK_COLOUR if virtual else MARK_COLOUR
+    colour = _group_colour(mark.group)
+    if not virtual:
+        return colour
+    return QColor(*((2 * part + 160) // 3 for part in colour.toTuple()[:3]))
+
+
+def _group_colour(number: int) -> QColor:
+    return GROUP_COLOURS[number % len(GROUP_COLOURS)]
+
+
+def _group_colours(marks: tuple[FocalMark, ...]) -> dict[NodePath, QColor]:
+    """The colours for the outlines of the elements on an Optical Axis that has these marks."""
+    return {
+        NodePath(mark.path.group, mark.path.index, member): _group_colour(mark.group)
+        for mark in marks
+        for member in mark.members
+    }
+
+
+@dataclass(frozen=True)
+class _Label:
+    """The name beside a focal mark."""
+
+    text: str
+    colour: QColor
+    box: QRectF  # [px]
+    line: tuple[QPointF, QPointF] | None  # [px] to a mark that is further away
+
+    @property
+    def area(self) -> QRectF:
+        """All that it covers [px]."""
+        if self.line is None:
+            return self.box.adjusted(-1, -1, 1, 1)
+        return self.box.united(QRectF(*self.line).normalized()).adjusted(-3, -3, 3, 3)
+
+
+def _label_font() -> QFont:
+    font = QFont()
+    font.setPixelSize(LABEL_FONT_SIZE)
+    return font
+
+
+@lru_cache(maxsize=256)
+def _label_text(text: str) -> tuple[str, float]:
+    """A text as it fits into a label, and its width [px]."""
+    metrics = QFontMetricsF(_label_font())
+    text = metrics.elidedText(text, Qt.TextElideMode.ElideMiddle, LABEL_LONGEST)
+    return text, metrics.horizontalAdvance(text)
+
+
+def _labels(marks: tuple[FocalMark, ...], viewport: Viewport) -> list[_Label]:
+    """The names beside those marks in a picture that have one, all of them inside it. None covers
+    another one or a mark, and a name for which there is no room is left out."""
+    shown = _marks_in(marks, viewport)
+    picture = QRectF(0, 0, *viewport.size)
+    named = sorted((mark for mark in shown if mark.label), key=lambda mark: (mark.x, mark.y))
+    if not named:
+        return []
+    half = CROSSHAIR_GAP + CROSSHAIR_ARM  # [px]
+    centres = {id(mark): viewport.to_pixels(np.array([(mark.x, mark.y)]))[0] for mark in shown}
+    taken = [
+        QRectF(centre.x() - half, centre.y() - half, 2 * half, 2 * half)
+        for centre in centres.values()
+    ]
+    labels = []
+    for mark in named:
+        centre = centres[id(mark)]
+        if not picture.contains(centre):
+            continue
+        text, text_width = _label_text(mark.label)
+        width = text_width + 2 * LABEL_MARGIN  # [px]
+        for row in range(2 * LABEL_ROWS):  # above, below, further above, ...
+            distance = LABEL_DISTANCE + (row // 2) * (LABEL_HEIGHT + 2)  # [px]
+            side = -1 if row % 2 == 0 else 1  # [-] y points down
+            top = centre.y() + side * distance - (LABEL_HEIGHT if side < 0 else 0)  # [px]
+            left = min(max(centre.x() - width / 2, 2.0), picture.width() - width - 2)  # [px]
+            box = QRectF(left, top, width, LABEL_HEIGHT)
+            if not any(box.intersects(other) for other in taken):
+                break
+        else:
+            continue
+        line = None
+        if row >= 2:
+            near = centre + QPointF(0, side * (half + 2))
+            line = (near, centre + QPointF(0, side * distance))
+        taken.append(box)
+        colour = PINK_LABEL_COLOUR if mark.group is None else _mark_colour(mark)
+        labels.append(_Label(text, colour, box, line))
+    return labels
+
+
+def _draw_labels(painter: QPainter, labels: list[_Label]) -> None:
+    painter.save()
+    painter.setFont(_label_font())
+    for label in labels:
+        if label.line is not None:
+            for colour, width in ((HALO_COLOUR, 1 + 2 * HALO_WIDTH), (label.colour, 1.0)):
+                painter.setPen(QPen(colour, width))
+                painter.drawLine(*label.line)
+        background = QPainterPath()
+        background.addRoundedRect(label.box, 3, 3)
+        painter.fillPath(background, LABEL_FILL)
+        painter.setPen(label.colour)
+        painter.drawText(label.box, Qt.AlignmentFlag.AlignCenter, label.text)
+    painter.restore()
+
+
+def draw_contacts(painter: QPainter, contacts: tuple[Contact, ...], viewport: Viewport) -> None:
+    """Draw the docking signs. The painter's coordinates are those of ``draw_outlines``."""
+    x_min, y_min, x_max, y_max = viewport.rectangle(SIGN_MARGIN)  # [m]
+    signs = placed_signs(contacts, viewport.pixel_size)
+    for contact, x, y in sorted(signs, key=lambda sign: sign[0].is_new):
+        if x_min <= x <= x_max and y_min <= y <= y_max:
+            (centre,) = viewport.to_pixels(np.array([(x, y)]))  # [px]
+            _draw_sign(painter, centre, contact)
+
+
+def _draw_sign(painter: QPainter, centre: QPointF, contact: Contact) -> None:
+    """An equals sign, an unequal sign or a cross at a place in the picture [px]. The bars cross the
+    edge, so they are parallel to the axis."""
+    along = QPointF(math.cos(contact.angle), -math.sin(contact.angle))  # [-] with y down
+    across = QPointF(-along.y(), along.x())  # [-]
+    size = SIGN_GROWTH if contact.is_new else 1.0  # [-]
+    half, beside = SIGN_LENGTH / 2 * size, SIGN_SPACING / 2 * size  # [px]
+    sign = QPainterPath()
+    if contact.kind is ContactKind.OVERLAPPING:
+        for direction in (along + across, along - across):
+            sign.moveTo(centre - 0.8 * half * direction)
+            sign.lineTo(centre + 0.8 * half * direction)
+    else:
+        for shift in (-beside * across, beside * across):
+            sign.moveTo(centre + shift - half * along)
+            sign.lineTo(centre + shift + half * along)
+        if contact.kind is ContactKind.MISMATCHED:
+            slash = 0.55 * half * along - 1.05 * half * across  # [px]
+            sign.moveTo(centre - slash)
+            sign.lineTo(centre + slash)
+    colour = SIGN_COLOUR
+    if contact.is_new:
+        colour = GUIDE_COLOUR if contact.kind is ContactKind.CEMENTED else REFUSED_COLOUR
+        disc = QPainterPath()
+        disc.addEllipse(centre, SIGN_DISC_RADIUS, SIGN_DISC_RADIUS)
+        painter.fillPath(disc, HALO_COLOUR)
+    width = SIGN_WIDTH * size  # [px]
+    for shade, reach in ((HALO_COLOUR, width + 2 * HALO_WIDTH), (colour, width)):
+        pen = _pen(shade, reach)
+        pen.setCapStyle(Qt.PenCapStyle.FlatCap)
+        painter.strokePath(sign, pen)
+
+
 def draw_focal_marks(
     painter: QPainter,
     marks: tuple[FocalMark, ...],
     viewport: Viewport,
     selection: NodePath | None = None,
 ) -> None:
-    """Draw crosshairs and dots with their halos, those of the selected node on top and larger. A
-    dot comes above a crosshair. The painter's coordinates are those of ``draw_outlines``."""
+    """Draw crosshairs and dots with their halos, those of the selected node on top and larger, and
+    then the names. A dot comes above a crosshair. The painter's coordinates are those of
+    ``draw_outlines``."""
     shown = _marks_in(marks, viewport)
     shown.sort(key=lambda mark: (mark.path == selection, mark.kind is MarkKind.EXPECTED_FOCUS))
     for mark in shown:
         (centre,) = viewport.to_pixels(np.array([(mark.x, mark.y)]))  # [px]
-        size = SELECTED_MARK_GROWTH if mark.path == selection else 1.0  # [-]
+        is_selected = mark.path == selection and mark.group is None
+        size = SELECTED_MARK_GROWTH if is_selected else 1.0  # [-]
+        mark_colour = _mark_colour(mark)
         if mark.kind is MarkKind.EXPECTED_FOCUS:
             radius = FOCUS_DOT_RADIUS * size  # [px]
-            for colour, reach in ((MARK_HALO_COLOUR, radius + HALO_WIDTH), (MARK_COLOUR, radius)):
+            for colour, reach in ((MARK_HALO_COLOUR, radius + HALO_WIDTH), (mark_colour, radius)):
                 dot = QPainterPath()
                 dot.addEllipse(centre, reach, reach)
                 painter.fillPath(dot, colour)
@@ -534,11 +788,12 @@ def draw_focal_marks(
         arms = _crosshair(centre, mark.angle, size, dashed=virtual)
         for colour, width in (
             (MARK_HALO_COLOUR, MARK_LINE_WIDTH + 2 * HALO_WIDTH),
-            (VIRTUAL_MARK_COLOUR if virtual else MARK_COLOUR, MARK_LINE_WIDTH),
+            (mark_colour, MARK_LINE_WIDTH),
         ):
             pen = _pen(colour, width)
             pen.setCapStyle(Qt.PenCapStyle.FlatCap)
             painter.strokePath(arms, pen)
+    _draw_labels(painter, _labels(marks, viewport))
 
 
 def _draw_overlap_icons(
@@ -667,7 +922,8 @@ class _Paths:
         return QColor(*((part + PALE_GREY) // 2 for part in self.line_colour.toTuple()[:3]))
 
 
-def _paths(outline: Outline, viewport: Viewport) -> _Paths:
+def _paths(outline: Outline, viewport: Viewport, colour: QColor | None = None) -> _Paths:
+    """``colour``: instead of that of its style."""
     lines, dash_starts, filled = [], [], QPainterPath()
     for line in outline.lines:
         if line.filled:  # as small as a dot, so there is nothing to cut off
@@ -681,7 +937,7 @@ def _paths(outline: Outline, viewport: Viewport) -> _Paths:
                 path.closeSubpath()
             lines.append(path)
             dash_starts.append(piece.start / viewport.pixel_size)
-    colour = LINE_COLOURS[outline.style]
+    colour = colour or LINE_COLOURS[outline.style]
     if outline.style is OverlayStyle.PROBE:
         colour = probe_colour(outline.path.index)
     return _Paths(
@@ -699,13 +955,15 @@ def draw_outlines(
     outlines: tuple[Outline, ...],
     viewport: Viewport,
     selection: NodePath | None = None,
+    colours: dict[NodePath, QColor] | None = None,
 ) -> None:
-    """Draw outlines with their halos, those of the selected node on top and thicker.
+    """Draw outlines with their halos, those of the selected node on top and thicker. ``colours``
+    has those of nodes that don't have the colour of their style.
 
     The painter's coordinates are logical pixels from the viewport's top left corner."""
     for selected in (False, True):
         group = [
-            _paths(outline, viewport)
+            _paths(outline, viewport, (colours or {}).get(outline.path))
             for outline in outlines
             if (outline.path == selection) is selected
         ]

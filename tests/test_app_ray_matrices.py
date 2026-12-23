@@ -273,7 +273,7 @@ def test_absurd_sizes_never_raise(size):
 def test_the_marks_of_an_axis_lie_on_it():
     axis = showcases.optical_axis(showcases.TRIPLET, 10e-6, 0.0)
     tilted = replace(axis, pose=Pose(50e-6, 20e-6, math.radians(90)))
-    marks = focal_marks(tilted, AXIS_PATH, WAVELENGTH)
+    marks = [mark for mark in focal_marks(tilted, AXIS_PATH, WAVELENGTH) if mark.group is None]
     assert [mark.kind for mark in marks] == [MarkKind.FOCAL_POINT] * 2
     assert all(mark.path == AXIS_PATH and mark.angle == tilted.pose.angle for mark in marks)
     system: LensSystem = lens_system(axis, WAVELENGTH)
@@ -281,7 +281,8 @@ def test_the_marks_of_an_axis_lie_on_it():
     back = 20e-6 + 10e-6 - system.distance_before  # [m]
     assert (marks[0].x, marks[0].y) == pytest.approx((50e-6, ahead), abs=1e-15)
     assert (marks[1].x, marks[1].y) == pytest.approx((50e-6, back), abs=1e-15)
-    assert focal_marks(telescope(330.04e-6), AXIS_PATH, WAVELENGTH) == ()
+    afocal = focal_marks(telescope(330.04e-6), AXIS_PATH, WAVELENGTH)
+    assert afocal and all(mark.group is not None for mark in afocal)  # only those of its parts
 
 
 def panel_of(axis):

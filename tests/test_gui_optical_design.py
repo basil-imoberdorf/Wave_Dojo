@@ -34,6 +34,7 @@ from PySide6.QtWidgets import QApplication, QToolTip  # noqa: E402
 
 from wave_dojo.app import (  # noqa: E402
     SCENE_PATH,
+    ContactKind,
     NodeGroup,
     NodePath,
     add_node,
@@ -42,11 +43,12 @@ from wave_dojo.app import (  # noqa: E402
     node_at,
     overlap_texts,
     place_node,
+    placed_signs,
     replace_node,
 )
 from wave_dojo.gui.dialogs import SaveChoice  # noqa: E402
 from wave_dojo.gui.editor_window import EditorWindow  # noqa: E402
-from wave_dojo.gui.overlays import MARK_COLOUR, OVERLAP_COLOUR  # noqa: E402
+from wave_dojo.gui.overlays import GROUP_COLOURS, MARK_COLOUR, OVERLAP_COLOUR  # noqa: E402
 from wave_dojo.gui.project_tree import EYE_COLUMN, EYE_COLUMN_WIDTH  # noqa: E402
 from wave_dojo.model import (  # noqa: E402
     AxisEntry,
@@ -425,3 +427,50 @@ def test_marks_on_an_axis_follow_the_selection(hands):
     assert "Focal length" in values
     hands.click_node(SOURCE_PATH)
     assert marked() == {LENS_PATH}
+
+
+def test_the_parts_of_a_selected_axis_have_colours_of_their_own(hands):
+    """First and Second touch without matching, so three Lenses are three parts. Once they are
+    cemented, they are one, and both show its marks."""
+    window, view = hands.window, hands.window.views.field_view
+    overlays = window.views.overlays
+    hands.click_node(AXIS_PATH)
+    settle()
+    assert {mark.group for mark in overlays.marks() if mark.path != LENS_PATH} == {None, 0, 1, 2}
+    # the tinted outlines are in the picture, not only the marks
+    assert all(coloured(view, colour) > 40 for colour in GROUP_COLOURS[:3])
+    in_view = [mark for mark in overlays.marks() if mark.x < hands.project.scene.width]
+    assert len(in_view) > 3
+    for mark in in_view:
+        if mark.path != LENS_PATH:
+            assert mark.owner in view.plot_widget.tooltip_at(position(view, mark.x, mark.y))
+    second, first = (node_at(hands.project, attached(index)) for index in (1, 0))
+    cemented = replace(second, radius_1=first.radius_2, conic_1=first.conic_2)
+    hands.document.apply(replace_node(hands.project, attached(1), cemented))
+    hands.click_node(AXIS_PATH)
+    settle()
+    assert {mark.group for mark in overlays.marks() if mark.path != LENS_PATH} == {None, 0, 1}
+    shown = []
+    for index in (0, 1):
+        hands.click_node(attached(index))
+        shown.append([(mark.x, mark.y) for mark in overlays.marks() if mark.path != LENS_PATH])
+        assert "Focal length (group)" in {each.label for each in hands.panel.calculated.values}
+    assert shown[0] == shown[1] and len(shown[0]) == 2
+    hands.document.select(None)
+    settle()
+    assert all(coloured(view, colour) == 0 for colour in GROUP_COLOURS)
+
+
+def test_a_sign_says_in_its_tooltip_what_touches(hands):
+    window, view = hands.window, hands.window.views.field_view
+    hands.document.select(None)
+    settle()
+    (contact,) = window.views.overlays.contacts()
+    assert contact.kind is ContactKind.MISMATCHED
+    pixel_size = view.plot_widget.pixel_size()  # [m]
+    ((_, x, y),) = placed_signs((contact,), pixel_size)
+    text = tooltip_at(view, x, y)
+    assert "First" in text and "Second" in text and "match" in text
+    window.overlays_action.setChecked(False)
+    settle()
+    assert view.plot_widget.tooltip_at(position(view, x, y)) == ""

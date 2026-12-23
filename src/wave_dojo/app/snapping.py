@@ -6,15 +6,15 @@ the positions of the other nodes (SPEC §6, *Snapping to other nodes*). Without 
 1. **Across:** an Optical Axis, else the Scene's centre line, decides how high the node is. With
    Shift it is the line that the node moves along. ``node_dragging.py`` does this first and asks
    here only for the way that is left.
-2. **Along that line** the kinds come in the order of ``ORDER``: focal points, then positions.
-   Among equals the nearest wins (``ranked``).
+2. **Along that line** the kinds come in the order of ``RANKS``: contact and focal points first,
+   then positions. Among equals the nearest wins (``ranked``).
 3. If nothing is within reach, ``node_dragging.py`` rounds to the tidy step. What snaps is never
    rounded.
 
 Away from every line, a focal point decides x and y together. Positions attract in x and in y,
 independently.
 
-*To change it:* the order of focal points and positions is ``ORDER``, and the reach ``REACH``. For
+*To change it:* the order of the kinds is ``RANKS``, and the reach ``REACH``. For
 focal points to win over the centre line, ``free_placement`` in ``node_dragging.py`` would have to
 ask here before ``resting_point``.
 
@@ -33,6 +33,13 @@ marks of a single Lens in the middle of others say nothing about the light there
 attract. If only one element is on one side, it has its Expected focus too. If a Point Source is in
 the same slot, it counts as well. With Shift, all dragged elements bring their common focal points.
 
+**Contact.** On an Optical Axis, an element snaps to where it touches its neighbour, in front or
+behind, with a Gap of exactly 0. With Shift only the front one of the dragged elements can touch
+anything. ``contacts.py`` says whether they are cemented then, touch only at the vertices, or
+collide at the rims. Contact attracts in each case, and the user sees what is to be done. It ranks
+like a focal point, so between the two the cursor decides, and each can always be reached from its
+own side. If one came first, it would hide the other as long as both are within reach.
+
 **What doesn't attract:**
 
 - what is Switched off. Its marks aren't drawn either,
@@ -42,6 +49,8 @@ the same slot, it counts as well. With Shift, all dragged elements bring their c
   Source or Probe in the middle of a Lens has no use,
 - an Optical Axis as such: its line does already, and its origin is no special place. A dragged one
   is attracted only across its line, and only if it is horizontal or vertical,
+- for contact also what is Switched off itself, as it touches nothing. It still stops at its
+  neighbours,
 - a place where the node doesn't fit between its neighbours. The caller leaves it out and takes the
   next one of ``ranked``.
 
@@ -62,7 +71,13 @@ from functools import cached_property
 
 from wave_dojo.app.conversions import tidy_step
 from wave_dojo.app.edits import ListedNode, NodeGroup, NodePath, display_name
-from wave_dojo.app.focal_points import FocalPoint, focal_points, system_focal_points
+from wave_dojo.app.focal_points import (
+    FocalMark,
+    FocalPoint,
+    MarkKind,
+    focal_points,
+    system_focal_points,
+)
 from wave_dojo.app.ray_matrices import lens_system
 from wave_dojo.model import CurvedMirror, Lens, OpticalAxis, PointSource, Probe, Project, Source
 
@@ -72,6 +87,7 @@ type Point = tuple[float, float]  # [m] in the Scene
 REACH = 6.0  # [px] other nodes attract from this far away
 SAME_PLACE = 1e-12  # [m] what moves by less than this has stayed where it was
 SNAP_PRECISION = 1e-15  # [m] what snaps is only freed from float noise
+PRESS = 1e-14  # [m] contact lies this far inside the neighbour: a drag stops there at exactly 0
 OPPOSITE = -1e-9  # [-] cosine between two directions: below this they are opposed
 
 
@@ -79,46 +95,12 @@ class Attraction(Enum):
     """Why a node snaps."""
 
     FOCAL_POINT = auto()  # two focal points meet, or one and a Point Source
+    CONTACT = auto()  # it touches its neighbour on an Optical Axis
     POSITION = auto()  # the node has the x or y of another one, or is beside it on an axis
 
 
-ORDER = (Attraction.FOCAL_POINT, Attraction.POSITION)  # the first one wins, however far away
-
-
-# ============================================
-# THE RULE
-# ============================================
-
-
-@dataclass(frozen=True, kw_only=True)
-class Snap:
-    """What a node has snapped to, for the user."""
-
-    kind: Attraction
-    point: Point  # [m] where the focal points meet, or the position of the other node
-    text: str  # "at the focal point of Lens 1"
-
-
-@dataclass(frozen=True, kw_only=True)
-class Attractor:
-    """A place that attracts a node."""
-
-    distance: float  # [m] between it and where the cursor would put the node
-    place: float | Point  # [m] where the node goes: along a line, or in the Scene
-    snap: Snap
-    aside: float = 0.0  # [m] how far away the other node is. Of two at the same place, for the text
-
-
-def ranked(attractors: Iterable[Attractor], reach: float) -> list[Attractor]:
-    """Those within reach [m], the winner first: by ``ORDER``, then the nearest."""
-    return sorted(
-        (each for each in attractors if each.distance <= reach),
-        key=lambda each: (
-            ORDER.index(each.snap.kind),
-            round(each.distance / SAME_PLACE),  # without float noise
-            each.aside,
-        ),
-    )
+# [-] the lowest one wins, however far away. Of the same rank the nearest does
+RANKS = {Attraction.FOCAL_POINT: 0, Attraction.CONTACT: 0, Attraction.POSITION: 1}
 
 
 # ============================================
@@ -145,12 +127,78 @@ class Focus:
     direction: Point = (0.0, 0.0)  # [-] in which the light goes that is focused there
     is_virtual: bool = False
     owner: str  # "Lens 1", "the 3 Lenses in front"
+    side: int | None = None  # [-] on an Optical Axis: 0 of what is in front, 1 of what is behind
 
     @property
     def label(self) -> str:
         if self.kind is FocusKind.EXPECTED_FOCUS:
             return "expected focus"
         return "virtual focal point" if self.is_virtual else "focal point"
+
+    def mark(self, path: NodePath, origin: Point = (0.0, 0.0)) -> FocalMark | None:
+        """How it is drawn during a drag, with the owner beside it. None for a Source or Probe.
+
+        Args:
+            path: the node that it is a mark of.
+            origin: what ``x`` and ``y`` count from [m].
+        """
+        if self.kind in (FocusKind.POINT_SOURCE, FocusKind.PROBE):
+            return None
+        kind = MarkKind.EXPECTED_FOCUS
+        if self.kind is FocusKind.FOCAL_POINT:
+            kind = MarkKind.VIRTUAL_FOCAL_POINT if self.is_virtual else MarkKind.FOCAL_POINT
+        return FocalMark(
+            path=path,
+            kind=kind,
+            x=origin[0] + self.x,
+            y=origin[1] + self.y,
+            angle=math.atan2(self.direction[1], self.direction[0]),
+            owner=self.owner.removeprefix("the "),
+            is_labelled=self.kind is FocusKind.FOCAL_POINT,
+            group=self.side,
+        )
+
+
+# ============================================
+# THE RULE
+# ============================================
+
+
+@dataclass(frozen=True, kw_only=True)
+class Snap:
+    """What a node has snapped to, for the user."""
+
+    kind: Attraction
+    point: Point  # [m] where the focal points meet, or the position of the other node
+    text: str  # "at the focal point of Lens 1". "" for contact, of which ``contacts.py`` tells
+    met: Focus | None = None  # the focal point of the other node
+
+
+@dataclass(frozen=True, kw_only=True)
+class Attractor:
+    """A place that attracts a node."""
+
+    distance: float  # [m] between it and where the cursor would put the node
+    place: float | Point  # [m] where the node goes: along a line, or in the Scene
+    snap: Snap
+    aside: float = 0.0  # [m] how far away the other node is. Of two at the same place, for the text
+
+
+def ranked(attractors: Iterable[Attractor], reach: float) -> list[Attractor]:
+    """Those within reach [m], the winner first: by ``RANKS``, then the nearest."""
+    return sorted(
+        (each for each in attractors if each.distance <= reach),
+        key=lambda each: (
+            RANKS[each.snap.kind],
+            round(each.distance / SAME_PLACE),  # without float noise
+            each.aside,
+        ),
+    )
+
+
+# ============================================
+# WHAT CAN MEET
+# ============================================
 
 
 def _meet(own: Focus, other: Focus) -> bool:
@@ -217,19 +265,19 @@ def _foci_of(node: ListedNode, wavelength: float) -> tuple[Focus, ...]:
 
 
 def _foci_of_run(
-    axis: OpticalAxis, wavelength: float, first: int, end: int | None, where: str
+    axis: OpticalAxis, wavelength: float, first: int, end: int | None, who: str
 ) -> tuple[Focus, ...]:
     """What all elements on an Optical Axis from ``first`` up to, but without, ``end`` have
     together. Empty if something else than Lenses is among several, or if they are afocal.
 
-    ``where`` says for the user which Lenses these are: "in front"."""
+    ``who`` says for the user which Lenses these are: "the {} Lenses in front"."""
     on = [element for element in axis.placed_elements()[first:end] if element.enabled]
     if len(on) == 1:
         return _foci_of(on[0], wavelength)
     system = lens_system(axis, wavelength, first, end)
     if system is None:
         return ()
-    return _foci(system_focal_points(system), axis, f"the {system.lens_count} Lenses {where}")
+    return _foci(system_focal_points(system), axis, who.format(system.lens_count))
 
 
 def _from(position: Point, foci: Iterable[Focus]) -> tuple[Focus, ...]:
@@ -250,7 +298,9 @@ def own_foci_with_those_behind(
     """What an element on an Optical Axis and all behind it bring along together, counted from the
     position of that element."""
     pose = axis.placed_elements()[index].pose
-    return _from((pose.x, pose.y), _foci_of_run(axis, wavelength, index, None, "behind"))
+    return _from(
+        (pose.x, pose.y), _foci_of_run(axis, wavelength, index, None, "the {} dragged Lenses")
+    )
 
 
 # ============================================
@@ -274,6 +324,8 @@ class _Slot:
     front: float  # [m] along the axis, where it begins. −∞ if nothing is in front
     rear: float  # [m] ∞ if nothing is behind
     foci: tuple[Focus, ...]  # of all in front together, and of all behind together
+    touches_front: float | None  # [m] where the neighbour in front ends, if it is on
+    touches_rear: float | None  # [m] where the one behind begins
 
     def contains(self, along: float) -> bool:
         return self.front - SAME_PLACE <= along <= self.rear + SAME_PLACE
@@ -282,21 +334,27 @@ class _Slot:
 def _slot(axis: OpticalAxis, index: int, wavelength: float) -> _Slot:
     """The slot in front of the element with this index, or behind the last one."""
     front, rear = -math.inf, math.inf  # [m]
+    touches_front = touches_rear = None  # [m]
     for number, (begin, end) in enumerate(axis.vertices()):
         if not (axis.enabled and axis.entries[number].element.enabled):
             continue
         if number < index:
             front = end
+            touches_front = end if number == index - 1 else None
         elif rear == math.inf:
             rear = begin
+            touches_rear = begin if number == index else None
     foci = []
     # of those in front only the light that goes on, of those behind only that which comes back
-    for first, end, where, sign in ((0, index, "in front", 1.0), (index, None, "behind", -1.0)):
+    for side, first, end, who, sign in (
+        (0, 0, index, "the {} Lenses in front", 1.0),
+        (1, index, None, "the {} Lenses behind", -1.0),
+    ):
         along_axis = (sign * math.cos(axis.pose.angle), sign * math.sin(axis.pose.angle))  # [-]
-        for focus in _foci_of_run(axis, wavelength, first, end, where):
+        for focus in _foci_of_run(axis, wavelength, first, end, who):
             if math.sumprod(focus.direction, along_axis) > 0:
-                foci.append(focus)
-    return _Slot(front, rear, tuple(foci))
+                foci.append(replace(focus, side=side))
+    return _Slot(front, rear, tuple(foci), touches_front, touches_rear)
 
 
 class Surroundings:
@@ -383,6 +441,7 @@ class Surroundings:
                             kind=Attraction.FOCAL_POINT,
                             point=(other.x, other.y),
                             text=_meeting_text(focus, other),
+                            met=other,
                         ),
                     )
 
@@ -513,6 +572,7 @@ class Surroundings:
         along: float,
         reach: float,
         view: View,
+        extent: tuple[float, float] | None = None,
     ) -> list[Attractor]:
         """What attracts an element on an Optical Axis, the winner first. It isn't checked whether
         the element fits there.
@@ -525,15 +585,15 @@ class Surroundings:
             own: what is dragged brings along, counted from the element's position.
             along: where the element's position would be [m], along the axis from its origin.
             reach: [m].
-            view: what the view with the cursor shows. Nothing outside it attracts.
+            view: what the view with the cursor shows. Nothing outside it attracts, but for the
+                neighbours: they are right beside what is dragged.
+            extent: where the element begins and ends [m], from its position. None: it is Switched
+                off, so it touches nothing.
 
         Returns:
             Attractors whose ``place`` is where the element's position goes along the axis [m].
         """
-        key = (axis_path, len(axis.entries), index)
-        if key not in self._slots:
-            self._slots[key] = _slot(axis, index, self._wavelength)
-        slot = self._slots[key]
+        slot = self._slot_at(axis_path, axis, index)
         others = [
             focus
             for focus in self._free_foci
@@ -541,7 +601,38 @@ class Surroundings:
         ]
         meetings = self._meetings(own, (*slot.foci, *others), view)
         positions = [each for each in self._positions if each.axis_path != axis_path]
-        return self._along(axis, meetings, positions, along, reach, view)
+        found = self._along(axis, meetings, positions, along, reach, view)
+        if extent is None:
+            return found
+        places = []  # [m] a little too far, as the drag is stopped where the Gap is exactly 0
+        if slot.touches_front is not None:
+            places.append((slot.touches_front, slot.touches_front - extent[0] - PRESS))
+        if slot.touches_rear is not None:
+            places.append((slot.touches_rear, slot.touches_rear - extent[1] + PRESS))
+        contacts = [
+            Attractor(
+                distance=abs(place - along),
+                place=place,
+                snap=Snap(kind=Attraction.CONTACT, point=axis.pose.to_scene(vertex, 0.0), text=""),
+                aside=math.inf,  # a focal point at the same place tells more
+            )
+            for vertex, place in places
+        ]
+        return ranked((*found, *contacts), reach)
+
+    def _slot_at(self, axis_path: NodePath, axis: OpticalAxis, index: int) -> _Slot:
+        key = (axis_path, len(axis.entries), index)
+        if key not in self._slots:
+            self._slots[key] = _slot(axis, index, self._wavelength)
+        return self._slots[key]
+
+    def marks_in_slot(
+        self, axis_path: NodePath, axis: OpticalAxis, index: int
+    ) -> tuple[FocalMark, ...]:
+        """The focal points on both sides that an element there can meet, to see them meet. The
+        arguments are those of ``in_slot``."""
+        slot = self._slot_at(axis_path, axis, index)
+        return tuple(focus.mark(axis_path) for focus in slot.foci)
 
 
 def _shows(view: View, point: Point) -> bool:

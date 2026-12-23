@@ -19,19 +19,32 @@ focal point that isn't virtual.
 **Of a whole Optical Axis:** the Focal points of all its Lenses together (``ray_matrices.py``),
 without an Expected focus.
 
-**Marks.** An element of its own always shows them. An Optical Axis, or an element on one, does only
-while it is selected (decided with the user, WP3.12): a telescope of seven Lenses would have up to
-28.
+**Marks.** An element of its own always shows them. An Optical Axis and what is on it do only while
+one of them is selected (decided with the user, WP3.12), because a telescope of seven Lenses would
+have up to 28 (WP3.18 changed what they show):
+
+- *An element on it:* its own marks. If it is a Lens cemented to others, those of the whole
+  *cemented group* instead, which counts as one Lens (``contacts.py``). What a cemented Lens would
+  do alone in air never happens.
+- *The axis:* the Focal points of all Lenses together, and those of every single Lens, cemented
+  group and Curved Mirror. Each of the latter has a number (``FocalMark.group``), which gives its
+  marks and the outlines of its elements the same colour. If there is only one, its Focal points are
+  those of all together, and show once. There are no dots here: a group has no Expected focus, and
+  one that is missing at some of the crosshairs would be a riddle.
+
+A mark says whose it is (``owner``), and whether that has to be written beside it (``is_labelled``),
+because it isn't the mark of what is selected or stands alone.
 
 Distances count from the vertex where the light leaves. Both sides of a Lens are given, but only the
 front of a Curved Mirror, which is its reflecting surface (SPEC §5). All at the Design Wavelength.
 """
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum, auto
 
-from wave_dojo.app.edits import ListedNode, NodeGroup, NodePath
+from wave_dojo.app.contacts import cemented_group, lens_groups
+from wave_dojo.app.edits import ListedNode, NodeGroup, NodePath, display_name
 from wave_dojo.app.expected_focus import expected_focus_of_lens, expected_focus_of_mirror
 from wave_dojo.app.ray_matrices import WEAKEST_POWER, LensSystem, lens_system
 from wave_dojo.model import BasicShape, CurvedMirror, Lens, OpticalAxis, Scene
@@ -161,25 +174,41 @@ class MarkKind(Enum):
 class FocalMark:
     """A mark on the axis of an element, or on an Optical Axis."""
 
-    path: NodePath  # of the element or the Optical Axis
+    path: NodePath  # of the element or the Optical Axis that shows it
     kind: MarkKind
     x: float  # [m] in the Scene
     y: float  # [m]
     angle: float  # [rad] of the element
+    owner: str  # "Lens 1", "Lens 1–3", "all 7 Lenses"
+    is_labelled: bool = False  # the owner is written beside it
+    group: int | None = None  # [-] decides the colour, if it is only a part of what is on an axis
+    members: tuple[int, ...] = ()  # [-] indices along the axis of the elements with that colour
+
+    @property
+    def label(self) -> str:
+        """What is written beside it, or ""."""
+        if not self.is_labelled:
+            return ""
+        virtual = ", virtual" * (self.kind is MarkKind.VIRTUAL_FOCAL_POINT)
+        return self.owner + virtual
+
+    @property
+    def text(self) -> str:
+        """What it means, for the user."""
+        return {
+            MarkKind.FOCAL_POINT: f"Focal point of {self.owner}: rays close to the axis meet here.",
+            MarkKind.VIRTUAL_FOCAL_POINT: f"Virtual focal point of {self.owner}: light only seems "
+            "to come from here. Nothing is focused, so the cross is pale and has no dot.",
+            MarkKind.EXPECTED_FOCUS: f"Expected focus of {self.owner}: a plane wave along the axis "
+            "should be brightest here.",
+        }[self.kind]
 
 
-def focal_marks(
-    node: ListedNode, path: NodePath, design_wavelength: float
+def _marks_of(
+    points: tuple[FocalPoint, ...], frame: Lens | CurvedMirror | OpticalAxis, **attributes
 ) -> tuple[FocalMark, ...]:
-    """The marks of a node, which needn't be in the Scene: of a Lens, a Curved Mirror, or all the
-    Lenses on an Optical Axis together. Empty for everything else, and for what is Switched off."""
-    if isinstance(node, OpticalAxis):
-        system = lens_system(node, design_wavelength)
-        points = () if system is None else system_focal_points(system)
-    elif isinstance(node, Lens | CurvedMirror) and node.enabled:
-        points = focal_points(node, design_wavelength)
-    else:
-        return ()
+    """The marks of FocalPoints that lie on the x axis of a frame, which has the Pose. The other
+    attributes of the marks are given."""
     marks = []
     for point in points:
         kind = MarkKind.VIRTUAL_FOCAL_POINT if point.is_virtual else MarkKind.FOCAL_POINT
@@ -188,9 +217,85 @@ def focal_marks(
             (MarkKind.EXPECTED_FOCUS, point.expected_local_x),
         ):
             if local_x is not None and math.isfinite(local_x):
-                x, y = node.pose.to_scene(local_x, 0.0)
-                marks.append(FocalMark(path=path, kind=shown, x=x, y=y, angle=node.pose.angle))
+                x, y = frame.pose.to_scene(local_x, 0.0)
+                marks.append(FocalMark(kind=shown, x=x, y=y, angle=frame.pose.angle, **attributes))
     return tuple(marks)
+
+
+def _marks_of_an_axis(
+    axis: OpticalAxis, path: NodePath, design_wavelength: float
+) -> tuple[FocalMark, ...]:
+    """Those of all Lenses together, then those of its parts. See the module docstring."""
+    system = lens_system(axis, design_wavelength)
+    groups = lens_groups(axis, design_wavelength)
+    marks = ()
+    if system is not None:
+        owner = groups[0].name if len(groups) == 1 else f"all {system.lens_count} Lenses"
+        marks = _marks_of(
+            system_focal_points(system),
+            axis,
+            path=path,
+            owner=owner,
+            is_labelled=True,
+        )
+        if len(groups) == 1:
+            return marks
+    parts = [  # (where it begins, its FocalPoints, whose Pose they count from, name, members)
+        (
+            group.first,
+            system_focal_points(lens_system(axis, design_wavelength, group.first, group.end)),
+            axis,
+            group.name,
+            tuple(range(group.first, group.end)),
+        )
+        for group in groups
+    ]
+    for index, element in enumerate(axis.placed_elements()):
+        if isinstance(element, CurvedMirror) and element.enabled:
+            points = tuple(
+                replace(point, expected_local_x=None)
+                for point in focal_points(element, design_wavelength)
+            )
+            parts.append((index, points, element, display_name(element), (index,)))
+    parts = sorted((part for part in parts if part[1]), key=lambda part: part[0])
+    for number, (_, points, frame, name, members) in enumerate(parts):
+        marks += _marks_of(
+            points,
+            frame,
+            path=path,
+            owner=name,
+            is_labelled=True,
+            group=number,
+            members=members,
+        )
+    return marks
+
+
+def focal_marks(
+    node: ListedNode, path: NodePath, design_wavelength: float
+) -> tuple[FocalMark, ...]:
+    """The marks of a node on its own, which needn't be in the Scene: of a Lens, a Curved Mirror, or
+    all that is on an Optical Axis. Empty for everything else, and for what is Switched off."""
+    if isinstance(node, OpticalAxis):
+        return _marks_of_an_axis(node, path, design_wavelength)
+    if isinstance(node, Lens | CurvedMirror) and node.enabled:
+        points = focal_points(node, design_wavelength)
+        return _marks_of(points, node, path=path, owner=display_name(node))
+    return ()
+
+
+def attached_focal_marks(
+    axis: OpticalAxis, path: NodePath, design_wavelength: float
+) -> tuple[FocalMark, ...]:
+    """The marks of one element on an Optical Axis: its own, or those of the cemented group that it
+    is a part of. ``path`` is that of the element."""
+    group = cemented_group(axis, path.attached_index, design_wavelength)
+    if group is None:
+        element = axis.placed_elements()[path.attached_index]
+        return focal_marks(element, path, design_wavelength)
+    system = lens_system(axis, design_wavelength, group.first, group.end)
+    points = system_focal_points(system)
+    return _marks_of(points, axis, path=path, owner=group.name, is_labelled=True)
 
 
 def scene_focal_marks(scene: Scene) -> tuple[FocalMark, ...]:
@@ -215,5 +320,5 @@ def selected_focal_marks(scene: Scene, selection: NodePath | None) -> tuple[Foca
     if not isinstance(node, OpticalAxis):
         return ()
     if selection.is_attached:
-        node = node.placed_elements()[selection.attached_index]
+        return attached_focal_marks(node, selection, scene.design_wavelength)
     return focal_marks(node, selection, scene.design_wavelength)

@@ -529,7 +529,8 @@ def test_shift_takes_the_ones_behind_along(tilt, enabled):
     ):
         placement, edit = bench.drag(ON_THE_AXIS[1], (11, 0), (end, 0), straight=True)
         assert bench.places(edit.project) == pytest.approx(expected, **MICRO)
-        assert placement.text.endswith("(limit)") is limit
+        assert ("(limit), cemented to Rectangle" in placement.text) is (limit and enabled)
+        assert ("(limit)" in placement.text) is limit
         assert len(placement.others) == 1
         bench.assert_shown(placement, edit)
     # it stays on its axis, however far the cursor goes
@@ -540,12 +541,13 @@ def test_shift_takes_the_ones_behind_along(tilt, enabled):
 @TILTS
 def test_it_stops_at_its_neighbours_and_at_the_axis_origin(tilt):
     bench = Bench(tilt)
+    docks = ", cemented to Rectangle"  # their sides are flat
     for index, end, expected, text in (
-        (1, 3.0, [6, 8, 19], "On Rail: Gap in front = 0 µm, behind = 9 µm (limit)"),
-        (1, 30.0, [6, 17, 19], "On Rail: Gap in front = 9 µm, behind = 0 µm (limit)"),
+        (1, 3.0, [6, 8, 19], f"On Rail: Gap in front = 0 µm, behind = 9 µm (limit){docks}"),
+        (1, 30.0, [6, 17, 19], f"On Rail: Gap in front = 9 µm, behind = 0 µm (limit){docks}"),
         (0, -5.0, [1, 11, 19], "On Rail: Gap in front = 0 µm, behind = 8 µm (limit)"),
         (2, 35.0, [6, 11, 35], "On Rail: Gap in front = 22 µm"),
-        (1, 8.0, [6, 8, 19], "On Rail: Gap in front = 0 µm, behind = 9 µm"),
+        (1, 8.0, [6, 8, 19], f"On Rail: Gap in front = 0 µm, behind = 9 µm{docks}"),
     ):
         middle = (6, 11, 19)[index]
         placement, edit = bench.drag(ON_THE_AXIS[index], (middle, 0), (end, 0))

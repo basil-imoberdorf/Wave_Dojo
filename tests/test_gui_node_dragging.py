@@ -63,11 +63,12 @@ from wave_dojo.app import (  # noqa: E402
 from wave_dojo.gui import node_dragging  # noqa: E402
 from wave_dojo.gui.dialogs import SaveChoice  # noqa: E402
 from wave_dojo.gui.editor_window import EditorWindow  # noqa: E402
-from wave_dojo.gui.overlays import GUIDE_COLOUR, MARK_COLOUR, SNAP_RING_RADIUS  # noqa: E402
+from wave_dojo.gui.overlays import GUIDE_COLOUR, MARK_COLOUR, REFUSED_COLOUR, SNAP_RING_RADIUS  # noqa: E402
 from wave_dojo.model import (  # noqa: E402
     AxisEntry,
     BasicShape,
     CustomIndexMaterial,
+    Lens,
     OpticalAxis,
     Pose,
     Rectangle,
@@ -742,7 +743,7 @@ def test_dragging_along_the_axis_with_and_without_shift(window, tilt, enabled):
     press(view, start)
     move(view, along(view, pose, 40, 2))
     settle()
-    assert window.statusBar().currentMessage().endswith("behind = 0 µm (limit)")
+    assert "behind = 0 µm (limit)" in window.statusBar().currentMessage()
     release(view, along(view, pose, 40, 2))
     assert placed_on(window) == pytest.approx({"A": 19, "B": 21}, abs=1e-6)
 
@@ -831,6 +832,72 @@ def test_the_outline_on_an_axis_covers_all_that_moves(window):
         assert changed[row - 2 : row + 3, column - 2 : column + 3].any()
     window.views.overlays.set_visible(True)
     release(view, along(view, pose, 15, 2), SHIFT)
+
+
+def near(image, colour) -> int:
+    """How many pixels of a picture have nearly this colour."""
+    difference = np.abs(image.astype(int) - np.array(colour.getRgb()[:3])).max(axis=2)
+    return int(np.count_nonzero(difference < 12))
+
+
+@pytest.mark.parametrize("tilt", [0.0, 30.0])
+@pytest.mark.parametrize("bent", [False, True])
+def test_a_drag_shows_whether_it_docks_and_leaves_no_trace(window, tilt, bent):
+    """Two Lenses pushed together: with the same surface green, else red. What is painted lies in
+    the areas that are painted again, and nothing of it stays."""
+    view = window.views.field_view
+    pose = add_rail(window, tilt)
+    glass = CustomIndexMaterial(refractive_index=1.5)
+    lens = Lens(
+        radius_1=20e-6,
+        radius_2=-20e-6,
+        centre_thickness=3e-6,
+        clear_aperture=9e-6,
+        material=glass,
+    )
+    second = replace(lens, radius_1=-20e-6 if not bent else 20e-6, radius_2=math.inf)
+    for path, element in ((FIRST, lens), (SECOND, second)):
+        old = node_at(window.document.project, path)
+        window.document.apply(
+            replace_node(window.document.project, path, replace(element, name=old.name))
+        )
+    window.document.select(SECOND)
+    settle()
+    middle = placed_on(window)["B"]
+    touching = placed_on(window)["A"] + 3
+    start, end = along(view, pose, middle, 2), along(view, pose, touching + 0.05, 2)
+    press(view, start)
+    move(view, along(view, pose, middle - 1, 2))
+    settle()
+    assert near(pixels(view), REFUSED_COLOUR) == 0  # nothing touches yet
+    move(view, end)
+    settle()
+    text = window.statusBar().currentMessage()
+    assert ("cemented to A" in text) is not bent
+    assert (near(pixels(view), REFUSED_COLOUR) > 10) is bent
+    window.views.overlays.set_visible(False)
+    settle()
+    during = pixels(view)
+    _, shown = view.plot_widget._viewport()
+    covered = np.zeros(during.shape[:2], dtype=bool)
+    for area in view.plot_widget._moving_areas:
+        area = area.translated(shown.topLeft())
+        covered[area.top() : area.bottom() + 1, area.left() : area.right() + 1] = True
+    dragging = window.views.dragging
+    outline, dragging.outline = dragging.outline, type(dragging.outline)()
+    changed = np.any(pixels(view) != during, axis=2)
+    dragging.outline = outline
+    assert changed.any() and not np.any(changed & ~covered)
+    window.views.overlays.set_visible(True)
+    release(view, end)
+    settle()
+    assert node_at(window.document.project, AXIS_PATH).entries[1].gap == 0.0
+    painted = pixels(view)
+    view.plot_widget.viewport().repaint()  # all of it anew
+    settle()
+    np.testing.assert_array_equal(pixels(view), painted)
+    assert near(painted, REFUSED_COLOUR) == near(painted, GUIDE_COLOUR) == 0
+    assert len(window.views.overlays.contacts()) == 1
 
 
 def test_arrow_keys_along_the_axis_are_one_edit(window):

@@ -1316,7 +1316,7 @@ Goal: build a real optical instrument with the mouse, and see what each of its p
   - **Dimensional check:** size and shift: [m] ± [m], tidy steps · step [m] = [m]. Off the cells: shift [m] / dx [m] = [–]. Zones: [px] · zoom [m/px] = [m]. Displacement of images: [m] / 10⁻⁶ m per µm = [µm], the unit of the view. No new physical quantity.
 
 ### WP3.18: Docking signs, and focal marks that say whose they are
-- [ ] **Status**: open
+- [x] **Status**: done (2026-12-23). The user's trial by hand is still to come.
 - **Depends on:** WP3.12, WP3.13
 - **Wished by the user on 2026-12-23**, after rebuilding the telescope:
   - *Docking:* a small symbol like "=" that crosses the edge where Lenses connect. While dragging it becomes green when letting go would dock, and red when it would lead to a collision or the surfaces don't match.
@@ -1337,6 +1337,39 @@ Goal: build a real optical instrument with the mouse, and see what each of its p
   - Green, red and nothing are right for: cemented, touching with other radii, colliding, apart, switched off, on a tilted axis, with Shift.
   - The marks of a group are those of `lens_system` for its members. When the ring shows, two marks lie on each other within 10⁻¹² m.
   - No drag gets slower than 60 Frames per second.
+- **Notes:**
+  - **Built:** how it behaves is in SPEC §6 (*Scene overlays*, *Focal points*, *Docking*, *Snapping to other nodes*). `app/contacts.py` finds the contacts and the cemented groups. It has no rule of its own and asks `are_touching`, `are_cemented` and `overlap_places`. `app/focal_points.py` says whose a mark is (`FocalMark.owner`, `group`). `app/snapping.py` has the new attraction `CONTACT`, and `Placement` (`app/node_dragging.py`) carries the signs and marks of a drag. `gui/overlays.py` draws them.
+  - **Acceptance:**
+    - **The telescope:** `test_the_users_telescope_has_one_open_edge` and the scenario below use a copy with the Gap of 0.34 µm: no sign there, "=" at the cemented edges, and a Shift drag of Lens 5 gives exactly 0. Lens 5 and Lens 6 are 1 µm apart, so no sign there either. In the user's own file that Gap is 0 by now, and all four signs are there (only read).
+    - **Green, red, nothing:** `test_the_drag_says_what_letting_go_would_do`, `test_rims_can_collide_across_a_gap`, `test_what_is_switched_off_touches_nothing` and others in `tests/test_app_contacts.py`, on tilted axes. `test_a_drag_shows_whether_it_docks_and_leaves_no_trace` looks at the pixels.
+    - **Marks:** `test_the_members_of_a_group_show_the_marks_of_the_group` compares with `lens_system`, `test_two_marks_lie_on_each_other_in_the_ring` asks for 10⁻¹² m.
+    - **Speed:** see *Measured*.
+  - **Decided here:**
+    - **Three shapes:** "=" cemented, "≠" doesn't match, "×" collides. At rest they are light grey, and the amber triangle alone reports a collision. In a drag, only what the release would make is coloured, and it lies on a dark disc.
+    - A sign is 28 px below the axis, free of marks and handles. Where two would be closer than 18 px, the second goes above the axis: the objective needs that with the whole telescope in view. Elements that reach less than 12 px from the axis have none.
+    - **Contact and focal points rank the same**, and the nearer one wins. If one came first, it would hide the other. On an exact tie the focal point wins.
+    - Contact attracts also where the surfaces don't match. Otherwise one couldn't bring two Lenses together to cement them.
+    - **A member of a group doesn't show its own marks.** The panel gives its own focal length. A group has no dot, because the Expected focus is only calculated for a single Lens.
+    - **Axis selected:** pink is everything together, and each part has one of four colours, also on its outlines. No dots there.
+    - A group counts as afocal only if it has no power at all, like a single Lens (`LensSystem.group_count`).
+    - In a drag along an axis, the marks of both sides show all the way, not only in the ring, so that one sees them approach.
+  - **Deviations:** none from the deliverables. The red of the signs is close to the red of the third Probe (distance 44 of 442, all others are above 65). It shows only during a drag, as a sign on a dark disc.
+  - **Existing tests changed on purpose:** the status text goes on after "(limit)" with "cemented to …" (`test_app_node_dragging.py`, `test_app_snapping.py`, `test_gui_node_dragging.py`), and a selected axis also shows the marks of its parts (`test_app_ray_matrices.py`). The test of the Probe colours now includes the four new colours.
+  - **Measured:** `gui_scenarios.py --docking` in the real window (1800 × 1000), telescope playing, eyepiece dragged with Shift, one run of 5 s, GPU at 9% and 390 MHz just before: **62.5 Frames/s**, 95% of the intervals at most 20.8 ms, the longest 22.3 ms. A mouse move costs 1.2 ms on the CPU (median of 60).
+  - **Tried in the real window** with real waves: `gui_scenarios.py --docking --pictures FOLDER`, on Red-Black-Blue, Red-White-Blue and Magma. The pictures led to the signs above the axis, names that stay inside the view, and a lighter pink for names. In one of the runs a drag was cancelled halfway. A view cancels its drag when it loses the keyboard, and the PC was in use, so that is the likely cause, but not proven. Three offscreen runs didn't show it, and the scenario now checks for it.
+  - **Tests:** the affected files without `performance`, 2,015 passed. The full suite and the `performance` tests were not run.
+  - **Not tested:** real mouse, fullscreen, other screen scalings than 100%. `gui_scenarios.py --axis` and `--snapping` were not repeated in the real window. Offscreen both stop at their first drop from the Builder, and so they do on the commit before this package.
+  - **For the next packages:**
+    - A new kind of mark or sign in a drag must be in `MovingOutline.areas`, or it leaves traces.
+    - `selected_focal_marks` of an axis has marks with `group` None (all together) and 0, 1, … (parts). Count only the first for the common focus.
+    - `projects/` belongs to the user and isn't in git.
+  - **For the trial by hand:**
+    - Are the signs large enough with the whole telescope in view, and clear without the tooltip?
+    - Does contact hold too strongly when a small Gap is wanted? Alt switches it off, zooming in makes it weaker. (`REACH`)
+    - Select the axis: is it clear which mark belongs to which Lens? Are the names too much? (`LABEL_ROWS`)
+    - Do the marks of both sides help while dragging, or are they in the way when no telescope is being built?
+    - Are the four colours easy to tell apart on your screen? (`GROUP_COLOURS`)
+  - **Dimensional check:** sign: share [–] · half height [m] or [px] · zoom [m/px] = [m]. Contact: difference of two places along the axis, [m] − [m]. Reach: [px] · [m/px] = [m]. Marks come from `lens_system` in [m]. No new physical quantity.
 
 ## M4: Colour and accuracy upgrades (outline)
 

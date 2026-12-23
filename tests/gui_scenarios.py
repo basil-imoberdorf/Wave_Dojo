@@ -19,6 +19,7 @@ Usage:
     python tests/gui_scenarios.py --scope [--pictures FOLDER]
     python tests/gui_scenarios.py --axis [--tilt DEGREES] [--pictures FOLDER]
     python tests/gui_scenarios.py --snapping [--tilt DEGREES] [--pictures FOLDER]
+    python tests/gui_scenarios.py --docking [--pictures FOLDER] [--play-seconds SECONDS]
     python tests/gui_scenarios.py --edges [--pictures FOLDER]
     python tests/gui_scenarios.py --display [--pictures FOLDER]
     python tests/gui_scenarios.py --readme --pictures docs/images
@@ -54,12 +55,13 @@ Arguments:
     --scope         try the Scope's window instead (see below)
     --axis          build and change an Optical Axis with the mouse instead (see below)
     --snapping      build a beam expander by dragging alone instead (see below)
+    --docking       dock Lenses and look at whose focal marks show instead (see below)
     --edges         resize the Scene with the mouse instead (see below)
     --display       try colormaps, raw values and grid cells instead (see below)
     --readme        make the pictures of the README instead (see below)
     --tilt          with --axis or --snapping: the angle of the axis [°] (float), default 0
-    --pictures      with --scope, --axis, --snapping, --edges or --display: save pictures of the
-                    windows there (str, path of a folder). --readme needs it
+    --pictures      with --scope, --axis, --snapping, --docking, --edges or --display: save pictures
+                    of the windows there (str, path of a folder). --readme needs it
 
 Measures the acceptance criteria of WP1.10, which WP2.2 keeps:
     - the longest stall of the GUI event loop during the Precompute (a 5 ms timer's late ticks),
@@ -115,6 +117,11 @@ window looks different.
 and distance are only dragged, a Point Source at the dot of a Lens, a node with the x of another
 one, and the eyepiece of the telescope.
 
+``--docking`` goes through WP3.18 on the telescope that the user built, with real waves: the signs
+and the focal marks on three colormaps, whole and zoomed in, and drags that dock, don't match,
+collide, and align focal points. At the end it plays while the eyepiece is dragged with Shift, and
+reports the Frames per second. That needs an idle GPU. ``--play-seconds 0`` leaves it out.
+
 ``--new-machine`` opens the same Project with a calibration path that doesn't exist yet.
 """
 
@@ -161,6 +168,7 @@ def main() -> None:
     parser.add_argument("--scope", action="store_true")
     parser.add_argument("--axis", action="store_true")
     parser.add_argument("--snapping", action="store_true")
+    parser.add_argument("--docking", action="store_true")
     parser.add_argument("--edges", action="store_true")
     parser.add_argument("--display", action="store_true")
     parser.add_argument("--readme", action="store_true")
@@ -186,6 +194,8 @@ def main() -> None:
             report = try_axis(Path(folder), arguments.tilt, arguments.pictures)
         elif arguments.snapping:
             report = try_snapping(Path(folder), arguments.tilt, arguments.pictures)
+        elif arguments.docking:
+            report = try_docking(Path(folder), arguments.pictures, arguments.play_seconds)
         elif arguments.edges:
             report = try_edges(Path(folder), arguments.pictures)
         elif arguments.display:
@@ -2135,6 +2145,180 @@ def try_snapping(user_folder: Path, tilt: float, pictures: Path | None) -> dict:
         report["status"] = "ok" if all(checks.values()) else "some checks failed"
         for name, passed in checks.items():
             checks[name] = bool(passed)
+    finally:
+        desk.close()
+    return report
+
+
+def try_docking(user_folder: Path, pictures: Path | None, play_seconds: float) -> dict:
+    """The docking signs and the focal marks on the user's telescope. Returns the report: what was
+    checked, and whether it was so."""
+    from gui_mouse import move, position, press, release
+    from PySide6.QtCore import QPointF, Qt, QTimer
+    from test_app_contacts import on_axis, user_telescope
+
+    from wave_dojo.app import NodeGroup, NodePath, lens_system, node_at, replace_node
+    from wave_dojo.gui.overlays import REFUSED_COLOUR
+    from wave_dojo.model import FieldColormap
+
+    sys.path.insert(0, str(ROOT / "studies"))
+    import showcases
+
+    project = user_telescope()
+    source = showcases.telescope_sources("gaussian")["straight"]
+    source = replace(source, pose=replace(source.pose, x=6e-6))
+    project = replace(
+        project,
+        scene=replace(project.scene, sources=(source,)),
+        simulation=replace(project.simulation, duration=1.9e-12, auto_precompute=False),
+        display=replace(project.display, gain=1.5),
+    )
+    desk = EditingDesk(user_folder, copied_calibration(user_folder), project)
+    window, document = desk.window, desk.window.document
+    view = window.views.field_view
+    axis_path = NodePath(NodeGroup.OPTICAL_ELEMENTS, 0)
+    wavelength = project.scene.design_wavelength  # [m]
+    shift, no_key = Qt.KeyboardModifier.ShiftModifier, Qt.KeyboardModifier.NoModifier
+    checks: dict[str, bool] = {}
+    texts: dict[str, str] = {}  # what the status bar said before each release
+    red: dict[str, bool] = {}  # whether a red sign was drawn before each release
+    report: dict = {"status": "failed", "checks": checks, "texts": texts}
+
+    def picture(name: str) -> None:
+        desk.wait(0.2)
+        texts[name] = window.statusBar().currentMessage()
+        if pictures is not None:
+            pictures.mkdir(parents=True, exist_ok=True)
+            window.grab().save(str(pictures / f"{name}.png"))
+
+    def zoom(x: float, width: float) -> None:
+        """Show so much of the Scene [m] around a point of the axis."""
+        view.view_box.setXRange((x - width / 2) * 1e6, (x + width / 2) * 1e6, padding=0)
+        view.view_box.setYRange(0, 60)
+        desk.wait(0.3)
+
+    def dragged(name: str, index: int, way: float, keys=no_key, let_go: bool = False) -> None:
+        """Drag a Lens along the axis [m]. It is taken above the axis. Notes whether a red
+        sign can be seen."""
+        document.select(on_axis(index))
+        pose = node_at(document.project, axis_path).placed_elements()[index].pose
+        start = position(view, pose.x, pose.y) + QPointF(0, -20)
+        end = start + QPointF(way * 1e6 / view.scale(), 0)
+        press(view, start, keys)
+        move(view, start + QPointF(0, 10), keys)  # far enough for a drag
+        move(view, end, keys)
+        picture(name)
+        red[name] = coloured(REFUSED_COLOUR) > 10
+        if let_go:
+            release(view, end, keys)
+        else:
+            window.views.dragging.cancel()
+            release(view, end, keys)
+        desk.wait(0.05)
+
+    def coloured(colour) -> int:
+        """How many pixels of the view have this colour."""
+        image = view.plot_widget.grab().toImage()
+        image = image.convertToFormat(image.Format.Format_RGB32)
+        pixels = np.frombuffer(image.constBits(), np.uint8).reshape(image.height(), -1, 4)
+        return int(np.all(pixels[:, :, 2::-1] == colour.toTuple()[:3], axis=2).sum())
+
+    def gap(index: int) -> float:
+        return node_at(document.project, axis_path).entries[index].gap  # [m]
+
+    def frames_per_second(seconds: float) -> dict:
+        """While the eyepiece is dragged with Shift, a mouse move every 8 ms."""
+        window.precomputes.precompute_now()
+        desk.wait_until(desk.shows_the_present_scene, 60)
+        window.player.seek(round(0.3 * window.result.last_step))
+        desk.wait(0.5)
+        document.select(on_axis(3))
+        pose = node_at(document.project, axis_path).placed_elements()[3].pose
+        start = position(view, pose.x, pose.y) + QPointF(0, -20)
+        press(view, start, shift)
+        moves = 0
+
+        def step() -> None:
+            nonlocal moves
+            moves += 1
+            move(view, start + QPointF(60 * np.sin(moves / 40), 0), shift)
+
+        timer = QTimer()
+        timer.setTimerType(Qt.TimerType.PreciseTimer)
+        timer.timeout.connect(step)
+        timer.start(8)
+        window.player.play()
+        desk.wait(0.5)
+        since = time.perf_counter()
+        desk.wait(seconds)
+        timer.stop()
+        window.player.pause()
+        times = [when for when, *_ in desk.shown if since <= when <= since + seconds]  # [s]
+        window.views.dragging.cancel()
+        release(view, start, shift)
+        intervals = np.diff(times) * 1e3  # [ms]
+        return {
+            "frames per second": len(intervals) / (times[-1] - times[0]),
+            "95% of the intervals [ms]": float(np.percentile(intervals, 95)),
+            "longest interval [ms]": float(intervals.max()),
+            "mouse moves": moves,
+        }
+
+    try:
+        window.start()
+        window.activateWindow()
+        picture("00_before_the_waves")
+        window.precomputes.precompute_now()
+        desk.wait_until(desk.shows_the_present_scene, 110)
+        window.player.pause()
+        window.player.seek(window.result.last_step)
+        desk.wait(0.5)
+        for colormap in (FieldColormap.RED_BLACK_BLUE, FieldColormap.RED_WHITE_BLUE):
+            view.header.colormap_chosen.emit(colormap)
+            document.select(None)
+            picture(f"01_nothing_{colormap}")
+            document.select(axis_path)
+            picture(f"02_axis_{colormap}")
+            document.select(on_axis(0))
+            picture(f"03_first_lens_{colormap}")
+        eyepiece = 0.402e-3  # [m] about its middle
+        zoom(eyepiece, 90e-6)
+        document.select(axis_path)
+        picture("04_axis_zoomed")
+        document.select(None)
+        picture("05_nothing_zoomed")
+        dragged("06_docks", 4, -0.3e-6, shift)
+        dragged("07_a_small_gap", 4, 1.2e-6, shift)
+        bent = replace(node_at(document.project, on_axis(4)), radius_1=40e-6)
+        document.apply(replace_node(document.project, on_axis(4), bent))
+        dragged("08_does_not_match", 4, -0.3e-6, shift)
+        hollow = replace(bent, radius_1=-55e-6)
+        document.apply(replace_node(document.project, on_axis(4), hollow))
+        dragged("09_collides", 4, -0.3e-6, shift)
+        document.apply(replace_node(document.project, on_axis(4), replace(bent, radius_1=55e-6)))
+        window.views.fit_scene()
+        desk.wait(0.3)
+        dragged("10_docks_whole", 4, -0.3e-6, shift, let_go=True)
+        checks["the Gap is exactly 0"] = gap(4) == 0.0
+        axis = node_at(document.project, axis_path)
+        front, rear = lens_system(axis, wavelength, 0, 3), lens_system(axis, wavelength, 3)
+        afocal = front.distance_behind + rear.distance_before  # [m]
+        dragged("11_not_yet_aligned", 3, afocal - gap(3) - 8e-6, shift)
+        dragged("12_aligned", 3, afocal - gap(3) + 0.8e-6, shift, let_go=True)
+        checks["the eyepiece is in focus"] = abs(gap(3) - afocal) < 1e-12
+        document.select(axis_path)
+        picture("13_axis_whole")
+        refused = {"08_does_not_match", "09_collides"}
+        checks["red only where it doesn't dock"] = {name for name in red if red[name]} == refused
+        # a window that loses the keyboard cancels its drag, so leave it in front
+        checks["no drag was interrupted"] = all(texts[name] for name in red)
+        checks["it says cemented"] = all(
+            "cemented to Lens 4" in texts[name] for name in ("06_docks", "10_docks_whole")
+        )
+        if play_seconds:
+            desk.wait(0.5)
+            report["drag"] = frames_per_second(play_seconds)
+        report["status"] = "ok" if all(checks.values()) else "some checks failed"
     finally:
         desk.close()
     return report

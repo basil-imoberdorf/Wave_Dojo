@@ -407,10 +407,10 @@ class ScenePlot(pg.PlotWidget):
         return super().viewportEvent(event)
 
     def tooltip_at(self, position: QPointF) -> str:
-        """What the overlap icons at a pixel of the widget mean."""
+        """What the icons, signs and focal marks at a pixel of the widget mean."""
         if not self._plot_area().contains(position):
             return ""
-        sentences = self._overlays.overlaps_at(*self._scene_point(position), self.pixel_size())
+        sentences = self._overlays.texts_at(*self._scene_point(position), self.pixel_size())
         return "\n".join(sentences)
 
     # ============================================

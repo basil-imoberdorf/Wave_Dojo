@@ -61,6 +61,7 @@ from wave_dojo.gui import scope_plot  # noqa: E402
 from wave_dojo.gui.dialogs import SaveChoice  # noqa: E402
 from wave_dojo.gui.editor_window import EditorWindow  # noqa: E402
 from wave_dojo.gui.overlays import (  # noqa: E402
+    GROUP_COLOURS,
     GUIDE_COLOUR,
     LINE_COLOURS,
     MARK_COLOUR,
@@ -288,7 +289,7 @@ def test_every_probe_is_a_curve_in_both_plots_in_the_colour_of_its_line(window):
 def test_the_colours_of_the_probes_differ_from_everything_else_that_is_drawn():
     assert probe_colour(5) == probe_colour(0) == LINE_COLOURS[OverlayStyle.PROBE]
     others = [colour for style, colour in LINE_COLOURS.items() if style is not OverlayStyle.PROBE]
-    others += [GUIDE_COLOUR, MARK_COLOUR, VIRTUAL_MARK_COLOUR]
+    others += [GUIDE_COLOUR, MARK_COLOUR, VIRTUAL_MARK_COLOUR, *GROUP_COLOURS]
     for index, colour in enumerate(PROBE_COLOURS):
         for other in (*others, *PROBE_COLOURS[:index]):
             assert math.dist(colour.toTuple()[:3], other.toTuple()[:3]) > 65  # [-] of 442

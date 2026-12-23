@@ -6,6 +6,8 @@
   inside it with the warning if they are too few, and the overlaps it takes part in.
 - **A Lens or Curved Mirror** also: its focal length, and how far its Focal points and its Expected
   focus are from it, with a note on what the latter assumes.
+- **A Lens cemented to others:** those of the cemented group instead, with the names of its Lenses,
+  as the marks in the views are the group's. Of the Lens alone only the focal length.
 - **An Optical Axis:** the same of all its Lenses together, or that they are afocal, with the
   magnification, or why there is no such value.
 - **A focused Gaussian Beam:** how far from the Source it should be brightest.
@@ -21,6 +23,7 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
+from wave_dojo.app.contacts import LensGroup, cemented_group
 from wave_dojo.app.conversions import cells_per_vacuum_wavelength
 from wave_dojo.app.edits import NodeGroup, NodePath, node_at
 from wave_dojo.app.estimates import (
@@ -268,7 +271,13 @@ def _of_an_element(
     material = element.material
     texts = overlap_texts(project, overlaps, only=path)
     focus_values, focus_notes = (), ()
-    if isinstance(element, Lens | CurvedMirror):
+    group = None
+    if path.is_attached:
+        axis = node_at(project, replace(path, attached_index=None))
+        group = cemented_group(axis, path.attached_index, scene.design_wavelength)
+    if group is not None:
+        focus_values, focus_notes = _focus_of_a_group(project, path, axis, group)
+    elif isinstance(element, Lens | CurvedMirror):
         focus_values, focus_notes = _focus(element, scene.design_wavelength)
     if material.kind is not MaterialKind.TRANSPARENT:
         return DerivedValues(values=focus_values, notes=focus_notes, warnings=texts)
@@ -301,7 +310,7 @@ def _of_an_axis(project: Project, path: NodePath) -> DerivedValues:
     if not axis.entries:
         return NOTHING
     system = lens_system(axis, wavelength)
-    if system is None or (system.lens_count == 1 and system.is_afocal):
+    if system is None or (system.group_count == 1 and system.is_afocal):
         if not axis.enabled:
             reason = "none, the Optical Axis is switched off"
         elif others := other_elements(axis):
@@ -317,12 +326,18 @@ def _of_an_axis(project: Project, path: NodePath) -> DerivedValues:
         )
     if system.is_afocal:
         return DerivedValues(values=_afocal_values(system), notes=(_AXIS_NOTE,))
+    return DerivedValues(values=_system_values(system, "the axis"), notes=(_AXIS_NOTE,))
+
+
+def _system_values(system: LensSystem, where: str) -> tuple[DerivedValue, ...]:
+    """The focal length and the Focal points of Lenses that aren't afocal. ``where`` says where
+    they are, for the tooltip."""
     behind, before = system_focal_points(system)
     values = [
         DerivedValue(
             label="Focal length",
             text=_length_text(system.focal_length),
-            tooltip="Of all Lenses on the axis together that are switched on, for rays close to\n"
+            tooltip=f"Of all Lenses on {where} together that are switched on, for rays close to\n"
             "the axis, at the Design Wavelength.\n"
             "Negative if light from far away spreads instead of meeting in a point.",
         )
@@ -340,7 +355,41 @@ def _of_an_axis(project: Project, path: NodePath) -> DerivedValues:
                 "leaves the Lenses.",
             )
         )
-    return DerivedValues(values=tuple(values), notes=(_AXIS_NOTE,))
+    return tuple(values)
+
+
+def _focus_of_a_group(
+    project: Project, path: NodePath, axis: OpticalAxis, group: LensGroup
+) -> tuple[tuple[DerivedValue, ...], tuple[str, ...]]:
+    """The values and the note of a Lens that is cemented to others: those of all together."""
+    wavelength = project.scene.design_wavelength  # [m]
+    names = tree_names(project)
+    members = ", ".join(
+        names[replace(path, attached_index=index)] for index in range(group.first, group.end)
+    )
+    system = lens_system(axis, wavelength, group.first, group.end)
+    if system.is_afocal:  # said of a group only if it has no power at all
+        values = (DerivedValue(label="Focal length", text="none, it doesn't focus"),)
+    else:
+        values = _system_values(system, "the group")
+    alone = focal_points(axis.entries[path.attached_index].element, wavelength)
+    return (
+        DerivedValue(
+            label="Cemented group",
+            text=members,
+            tooltip="These Lenses share their surfaces and act as one Lens. The values below\n"
+            "and the marks in the views are those of all of them together.",
+        ),
+        *(replace(value, label=f"{value.label} (group)") for value in values),
+        DerivedValue(
+            label="Focal length of this Lens alone",
+            text=_length_text(alone[0].focal_length) if alone else "none, it doesn't focus",
+            tooltip="As if it stood in air, without the Lenses that it is cemented to",
+        ),
+    ), (
+        "This Lens is cemented to others. The crosshairs in the views belong to the whole group, "
+        "for rays close to the axis. There is no expected focus (dot) for a group.",
+    )
 
 
 _AXIS_NOTE = (

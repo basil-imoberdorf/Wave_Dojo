@@ -35,7 +35,8 @@ whether it is close enough, by two conditions:
   focused right on the last surface, where a is 0.
 
 A single Lens isn't called afocal, however weak it is, unless it has no power at all: it shows the
-same values as in its own panel.
+same values as in its own panel. The same holds for Lenses that are cemented to one
+(``group_count``), which is no telescope either.
 
 **Any run of Lenses.** ``lens_system`` takes the elements of an axis from one index to another. What
 is Switched off is empty space. Snapping (WP3.13) compares the focal points of the run in front of a
@@ -56,6 +57,7 @@ class LensSystem:
     """Some Lenses on an Optical Axis, and what they do together to rays close to it."""
 
     lens_count: int  # [-]
+    group_count: int  # [-] the same, but cemented ones count as one Lens
     a: float  # [-] A of the module docstring
     b: float  # [m]
     c: float  # [1/m]
@@ -96,7 +98,7 @@ class LensSystem:
         """Whether parallel light leaves parallel, for all that waves can tell."""
         if not self.has_power:
             return True
-        if self.lens_count == 1 or not abs(self.a * self.d - 1) <= MAGNIFICATION_TOLERANCE:
+        if self.group_count == 1 or not abs(self.a * self.d - 1) <= MAGNIFICATION_TOLERANCE:
             return False
         outgoing = self.a * self.beam_half_width  # [m] half width
         return abs(self.distance_behind) >= 2 * outgoing * outgoing / self.wavelength
@@ -131,12 +133,15 @@ def lens_system(
     a, b, c, d = 1.0, 0.0, 0.0, 1.0
     front_vertex = rear_vertex = None  # [m]
     beam_half_width = math.inf  # [m]
-    lens_count = 0
+    lens_count = cemented_count = 0
+    cemented = axis.cemented_indices(wavelength)
     placed = zip(axis.placed_elements(), axis.vertices(), strict=True)
-    for element, (front_place, rear_place) in list(placed)[first:end]:  # [m] along the axis
+    for index, (element, (front_place, rear_place)) in list(enumerate(placed))[first:end]:
+        # both places are in m along the axis
         if not element.enabled:
             continue
         if lens_count:
+            cemented_count += index - 1 in cemented
             way = front_place - rear_vertex  # [m] in vacuum
             a, b = a + way * c, b + way * d
         else:
@@ -157,6 +162,7 @@ def lens_system(
         return None
     return LensSystem(
         lens_count=lens_count,
+        group_count=lens_count - cemented_count,
         a=a,
         b=b,
         c=c,

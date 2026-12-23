@@ -44,7 +44,7 @@ Every panel and either view can be closed. The View menu brings them back, and s
 
 ## Focal points
 
-Two pink marks show where a Lens or curved mirror focuses. The **crosshair** is the textbook focal point. The **dot** is where the light is expected to be brightest, if a plane wave fills the whole aperture. It usually lies a little closer, because of diffraction and because the outer rays are bent more. A shorter or tilted Line Source, or a Point Source, focuses somewhere else. A pale, broken crosshair marks a virtual focal point, from which the light only seems to come. The exact distances are in the Properties panel.
+Two pink marks show where a Lens or curved mirror focuses. The **crosshair** is the textbook focal point. The **dot** is where the light is expected to be brightest, if a plane wave fills the whole aperture. It usually lies a little closer, because of diffraction and because the outer rays are bent more. A shorter or tilted Line Source, or a Point Source, focuses somewhere else. A pale, broken crosshair marks a virtual focal point, from which the light only seems to come. It has no dot, because no light meets there. The exact distances are in the Properties panel.
 
 ## Optical Axes
 
@@ -58,9 +58,11 @@ An Optical Axis is a line on which Lenses, mirrors and shapes stay lined up.
 | Set an exact distance | type the *Gap* in the Properties panel. What is behind moves along |
 | Take it off the axis | drag it well away from the line, or *Edit → Detach from axis* |
 | Move the whole axis | select the axis, then drag its line or anything on it |
-| Cement two Lenses | push them together until they touch, then press *Cement* beside the radius. It copies the surface of the neighbour |
+| Cement two Lenses | push them together until they touch. If the sign is a red "≠", let go and press *Cement* beside the radius: it copies the surface of the neighbour |
 
-**Select the axis** to see where all its Lenses together focus, and their focal length. If parallel light leaves as parallel light, as in a telescope, the Properties panel says *afocal* and gives the magnification. A single Lens on an axis shows its own marks only while it is selected.
+**The sign on the common edge** says how two neighbours meet: "=" they are cemented, "≠" they touch, but their surfaces don't match. While you drag, a green "=" means that letting go docks them, a red "≠" or "×" that they don't match or collide. Without a sign there is a Gap, even if it is too small to see. Alt lets you leave such a small Gap.
+
+**Select the axis** to see all focal points on it. The pink ones belong to all Lenses together. The others have the colour of their Lens, and its name beside them. Cemented Lenses count as one. If parallel light leaves as parallel light, as in a telescope, the Properties panel says *afocal* and gives the magnification. Then the pink marks are missing, because the light meets nowhere. With a single Lens selected, only its own marks show, or those of the whole group if it is cemented.
 
 ## Snapping
 
