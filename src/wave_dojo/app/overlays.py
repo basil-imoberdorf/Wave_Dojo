@@ -177,10 +177,7 @@ def axis_line(axis: OpticalAxis, pixel_size: float, scene: Scene) -> Line:
         )
         if abs(component) > 1e-9
     ]
-    rear = sum(  # [m] of the last element
-        entry.gap + entry.element.axial_extent()[1] - entry.element.axial_extent()[0]
-        for entry in axis.entries
-    )
+    rear = axis.vertices()[-1][1] if axis.entries else 0.0  # [m] of the last element
     return _line(axis.pose, [0.0, max(end, min(exits), rear)], [0.0, 0.0])
 
 

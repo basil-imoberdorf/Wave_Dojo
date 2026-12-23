@@ -37,6 +37,8 @@ Every panel and either view can be closed. The View menu brings them back, and s
 
 **Line Sources and Gaussian Beams are one-sided at first:** they send their wave only in the direction of the arrow. Switch *One-sided* off in the Properties panel, and they send it both ways.
 
+**An amber triangle** marks a place where two items overlap. Point at it to see which ones.
+
 **Conic constant:** the shape of a Lens or mirror surface away from its middle. 0 is a circle, −1 a parabola. The *Aspheric Lens* and the *Parabolic Mirror* in the Builder show what it is good for: they bring parallel light together in one point.
 
 ## Focal points

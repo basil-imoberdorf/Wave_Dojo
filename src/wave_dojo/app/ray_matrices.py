@@ -132,15 +132,9 @@ def lens_system(
     front_vertex = rear_vertex = None  # [m]
     beam_half_width = math.inf  # [m]
     lens_count = 0
-    place = 0.0  # [m] along the axis, the rear vertex of the element before
-    chosen = range(len(axis.entries))[first:end]
-    for index, (entry, element) in enumerate(
-        zip(axis.entries, axis.placed_elements(), strict=True)
-    ):
-        front, rear = element.axial_extent()  # [m]
-        front_place = place + entry.gap  # [m]
-        place = front_place + (rear - front)
-        if index not in chosen or not element.enabled:
+    placed = zip(axis.placed_elements(), axis.vertices(), strict=True)
+    for element, (front_place, rear_place) in list(placed)[first:end]:  # [m] along the axis
+        if not element.enabled:
             continue
         if lens_count:
             way = front_place - rear_vertex  # [m] in vacuum
@@ -157,7 +151,7 @@ def lens_system(
             power = step / radius  # [1/m] of the surface
             c, d = c - power * a, d - power * b
             a, b = a + way * c, b + way * d
-        rear_vertex = place
+        rear_vertex = rear_place
         lens_count += 1
     if not lens_count:
         return None

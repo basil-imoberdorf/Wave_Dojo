@@ -519,14 +519,24 @@ class OpticalAxis:
             },
         )
 
+    def vertices(self) -> tuple[tuple[float, float], ...]:
+        """How far along the axis from its origin [m] every element begins and ends, those Switched
+        off too. A Gap reaches from the end of one to the beginning of the next."""
+        places = []
+        distance = 0.0  # [m] to the rear vertex of the previous element
+        for entry in self.entries:
+            front, rear = entry.element.axial_extent()  # [m] local x
+            front_distance = distance + entry.gap  # [m]
+            distance = front_distance + (rear - front)
+            places.append((front_distance, distance))
+        return tuple(places)
+
     def placed_elements(self) -> tuple[AttachableElement, ...]:
         """The attached elements in order, those Switched off too. Each has its Pose derived from
         the Gaps, and is enabled only if the axis is, too."""
         placed = []
-        distance = 0.0  # [m] along the axis, to the rear vertex of the previous element
-        for entry in self.entries:
-            front, rear = entry.element.axial_extent()  # [m] local x
-            front_distance = distance + entry.gap  # [m]
+        for entry, (front_distance, _) in zip(self.entries, self.vertices(), strict=True):
+            front, _ = entry.element.axial_extent()  # [m] local x
             origin_distance = front_distance - front  # [m]
             x, y = self.pose.to_scene(origin_distance, 0.0)
             placed.append(
@@ -536,7 +546,6 @@ class OpticalAxis:
                     enabled=self.enabled and entry.element.enabled,
                 )
             )
-            distance = front_distance + (rear - front)
         return tuple(placed)
 
     def cemented_indices(self, design_wavelength: float) -> tuple[int, ...]:

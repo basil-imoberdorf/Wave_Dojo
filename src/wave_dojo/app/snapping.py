@@ -274,15 +274,13 @@ class _Slot:
 def _slot(axis: OpticalAxis, index: int, wavelength: float) -> _Slot:
     """The slot in front of the element with this index, or behind the last one."""
     front, rear = -math.inf, math.inf  # [m]
-    for number, element in enumerate(axis.placed_elements()):
-        if not element.enabled:
+    for number, (begin, end) in enumerate(axis.vertices()):
+        if not (axis.enabled and axis.entries[number].element.enabled):
             continue
-        centre, _ = axis.pose.to_local(element.pose.x, element.pose.y)  # [m]
-        ends = [centre + end for end in element.axial_extent()]  # [m]
         if number < index:
-            front = ends[1]
+            front = end
         elif rear == math.inf:
-            rear = ends[0]
+            rear = begin
     foci = []
     # of those in front only the light that goes on, of those behind only that which comes back
     for first, end, where, sign in ((0, index, "in front", 1.0), (index, None, "behind", -1.0)):

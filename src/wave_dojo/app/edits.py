@@ -653,12 +653,10 @@ def place_on_axis(
         element = reversed_element(element)
     element = replace(element, pose=None)
     front, rear = (along + end for end in element.axial_extent())  # [m]
-    index, rear_before, distance = 0, 0.0, 0.0  # [-], [m], [m]
-    for number, entry in enumerate(axis.entries, start=1):
-        other_front = distance + entry.gap  # [m]
-        distance = other_front + _thickness(entry.element)
-        if (other_front + distance) / 2 <= (front + rear) / 2:
-            index, rear_before = number, distance
+    index, rear_before = 0, 0.0  # [-], [m]
+    for number, (other_front, other_rear) in enumerate(axis.vertices(), start=1):
+        if (other_front + other_rear) / 2 <= (front + rear) / 2:
+            index, rear_before = number, other_rear
     gap = front - rear_before  # [m]
     if step is not None:
         gap = round_to_step(gap, step)
