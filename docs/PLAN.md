@@ -183,7 +183,8 @@ Goal: **a white beam, made of red, green and blue, hits a grating and a prism si
 | WP4.1 Study: do grating and prism convince? | done | Go: focused beams, a prism with V = 10, a reflective grating with d = 0.8 µm |
 | WP4.2 The diffraction grating | done | A Basic Shape with any Material, rays of its orders, V7 |
 | WP4.3 Glass for several wavelengths | done | Abbe number, ends of the valid range, n corrected for the grid |
-| WP4.4 One run per wavelength | not started | Precompute, Checkpoints, Previews, playback, estimates |
+| WP4.4a Several waves on one grid | not started | Solvers that act as one, the sum of their waves, ADR 0008, V8 |
+| WP4.4b One run per wavelength | not started | Precompute, Checkpoints, estimates, averaging, notes in the panel |
 | WP4.5 The Spectrum | not started | The wavelengths of the Scene, their colours, the choice on the Source |
 | WP4.6 Colours of light | not started | The coloured picture in both views |
 | WP4.7 Marks and Scope per wavelength | not started | Coloured crosshairs, chromatic shift, curves per wavelength |
@@ -342,43 +343,64 @@ Goal: **a white beam, made of red, green and blue, hits a grating and a prism si
   - **Decided here:** V must be at least 1. n ≥ 1 is checked at every wavelength of the Scene, also of nodes that are off, so that switching on always works. On grids with less than 2 cells per wavelength in the glass, it gets the shortest wave that the grid can carry. Below 2.48 cells in vacuum, n stays as it is.
   - **Until WP4.4 the Abbe number has no effect on the waves.** The field's tooltip and the help say so. Typing one starts a Precompute, which gives the same picture.
   - **For WP4.4:**
-    - Give `indices_on_grid` the wavelength. `index_on_grid` takes one already, and `has_data_at` tells whether the note about missing data is due.
-    - Take the last line out of the tooltip of the Abbe number (`app/properties.py`), and out of the help and SPEC §3.2 what says that the waves don't use it yet. `_dispersion_notes` goes, too.
-    - The cells per wavelength and the resolution warning still use n at the Design Wavelength. With an Abbe number of 10, n is clearly larger for blue.
+    - (4.4a) Give `indices_on_grid` the wavelength. `index_on_grid` takes one already, and `has_data_at` tells whether the note about missing data is due.
+    - (4.4b) Take the last line out of the tooltip of the Abbe number (`app/properties.py`), and out of the help and SPEC §3.2 what says that the waves don't use it yet. `_dispersion_notes` goes, too.
+    - (4.4b) The cells per wavelength and the resolution warning still use n at the Design Wavelength. With an Abbe number of 10, n is clearly larger for blue.
     - A test that compares the solver's Medium with a grid of its own must call `rasterize` with `indices_on_grid(scene)`.
   - **A race in an old test:** `test_a_drag_shows_whether_it_docks_and_leaves_no_trace` failed twice on a busy computer. It takes two pictures and expects them to be alike, but an Outdated picture turns grey 0.2 s after the Edit. With a pause of 0.25 s in between, the last commit fails in the same way. Not fixed here.
   - **Dimensional check:** B = [–] / ([–] · [m⁻²]) = [m²], B / λ² = [–]. n k₀ dx/2 = [–] · [rad/m] · [m] = [rad]. n′ = ([m/s] · [s] / [m]) · [–] / [–] = [–].
   - **Tests:** the suite without `performance` passed, except for that race, which passes alone. All 55 with `performance` passed on an idle GPU (5:15 minutes), so every target of SPEC §8 that they test still holds.
 
-### WP4.4: One run per wavelength
+### WP4.4a: Several waves on one grid
 - [ ] **Status**: not started
 - **Depends on:** WP4.3
-- **The largest package, and the one with the most risk.** The solver stays as it is, and several of them run side by side. But almost everything around it assumes one. If it gets too large, split it: first the simulation without a window (1 to 3), then what the interface shows (4 to 6).
+- **Why WP4.4 is two packages** (decided 2026-12-23): it was the largest one, with the most risk. The cut lies below the `Simulation`, not between simulation and views as first suggested: then a Project with two wavelengths would have shown only one of its waves in between. Playback, Previews and Probes only use the methods of a `Solver` (`render`, `sample_line`, `step`, `step_number`, `medium`). Several solvers that offer the same methods as one leave that code as it is. *WP4.4* anywhere else means both packages.
+- **Nothing changes for the user yet:** the program still computes one run. This package is tested without the `Simulation`.
 - **Deliverables:**
-  1. **One run for every distinct wavelength of the Sources that are on**, each with its own n′ and Sources, on the same grid with the same time step.
-  2. **The Precompute steps them together**, a chunk of each in turn, so that a Preview shows all of them at the same moment. A Checkpoint holds the state of all of them at one step. Cancel, seek and playback work as before.
-  3. **Estimates and limits** (SPEC §4.1, §4.2) count the runs, for time, memory, Checkpoints and the longest seek.
-  4. **The views show the sum** of all Fields and of all Intensities, with the colormaps, scales and Gain of today. The Scope, too.
-  5. **The Intensity average** is 2 Periods in every run, and the rule for beats goes. *Suggestion:* Periods of the run's own wavelength, so that every colour ripples equally little.
-  6. **Notes in the panel:** those about one n for all wavelengths and about the averaging go. A new one names a glass that has no data at a wavelength in use.
-  7. **ADR 0008:** one run per wavelength on a common grid, and not a solver whose glass has a memory, or a grid for each.
-  8. **V8** (SPEC §7): each wavelength leaves a prism in the right direction.
-  9. `GLOSSARY.md`: *Precompute*, *Checkpoint*, *Design Wavelength* and *Intensity view* still speak of one run with one n.
+  1. **The runs of a Scene:** for every distinct wavelength of the Sources that are on, these Sources and every n′ at this wavelength. Without any Source that is on, it is one run at the Design Wavelength, so that there is always a grid to show.
+  2. **The rasterizer with several lists of n.** Overlaps, mirrors and damping are the same for all of them.
+  3. **Several solvers that act as one,** in the solver package, on the same grid with the same time step: load, step, synchronize, reset, save and set the state of all of them, close. The `CudaSolver` itself stays as it is, apart from what 4 needs.
+  4. **The sum of the waves** along a line and in an image, for Field and Intensity.
+  5. **ADR 0008:** one run per wavelength on a common grid, and not a solver whose glass has a memory, or a grid for each.
+  6. **V8** (SPEC §7): each wavelength leaves a prism in the right direction.
 - **Watch out:**
-  - The waves must be added before they are coloured, on the GPU, with one image copied to the host. The auto scale needs the largest value of the *sum*.
+  - The waves must be added before they are coloured, on the GPU, with one image copied to the host. The auto scale needs the largest value of the *sum*. That changes `wave_kernels.cu`, which must be compiled again, and its NumPy version in `rendering.py`. WP4.6 colours each wave before adding, so leave room for that.
   - A saved state fits only the Medium object that it was saved with, and `GpuArray` frees nothing by itself: when the number of runs changes, the old ones must be closed.
   - Rasterizing once per wavelength would cost up to three times 0.08 s. Only n differs, not which element a sample belongs to, so one pass can do all. Overlaps are reported once. Profile before optimizing.
+  - `Medium.from_rasterized` still has the longer average for beats, which the program needs until WP4.4b. A run gets only its own Sources, so it doesn't take effect there.
+  - V8 needs 12 cells per 467 nm, a collimated beam and light along an axis of the grid: 0.45° was measured with a limit of 0.5°, and 0.90° at 10 cells (WP4.1, `studies/white_light.py`).
+- **Acceptance:**
+  - With one wavelength, states, lines and images are the same bits as those of the solver alone, and no slower.
+  - **Without glass**, the sum of the Fields of two wavelengths equals what one common run gives, within 5·10⁻⁵ of the largest value. With glass, each run equals, bit for bit, one that has only its Sources and its n.
+  - The image of a sum equals the NumPy version, also with the auto scale and with raw values. Saving, stepping on and setting the state gives the same bits.
+  - Going from three wavelengths to one gives the GPU memory back.
+  - Measured and noted, on an idle GPU: rasterization with three lists of n, and the images of both views with three waves, at 2048². **If three waves can't be drawn and stepped within a Frame of 1/60 s, stop and tell the user** before WP4.4b builds on it.
+
+### WP4.4b: One run per wavelength
+- [ ] **Status**: not started
+- **Depends on:** WP4.4a
+- **Deliverables:**
+  1. **The Precompute** computes the runs of WP4.4a together, a chunk of each in turn, so that a Preview shows all of them at the same moment. A Checkpoint holds the state of all of them at one step. Cancel, seek and playback work as before.
+  2. **Estimates and limits** (SPEC §4.1, §4.2) count the runs, for time, memory, Checkpoints and the longest seek.
+  3. **The views show the sum** of all Fields and of all Intensities, with the colormaps, scales and Gain of today. The Scope, too.
+  4. **The Intensity average** is 2 Periods in every run, and the rule for beats goes. *Suggestion:* Periods of the run's own wavelength, so that every colour ripples equally little.
+  5. **Notes in the panel:** those about one n for all wavelengths and about the averaging go. A new one names a glass that has no data at a wavelength in use.
+  6. **Cells per wavelength and the resolution warning** take every wavelength in use with its own n.
+  7. **Texts:** `GLOSSARY.md` (*Precompute*, *Checkpoint*, *Design Wavelength* and *Intensity view* still speak of one run with one n), the help, the tooltip of the Abbe number, and the *(planned, WP4.4)* marks in the spec.
+- **Watch out:**
   - *Grid cells* shade glass by its 1/n², which now differs between runs. Take one of them, always the same.
   - What is free on the GPU is read once per Precompute, for all runs together.
+  - The step in chunks of about 25 ms is for all runs together, or cancelling takes longer.
+  - Each run has its own active region, and the estimate follows it: a Source that starts late makes only its own run cheap at first.
 - **Acceptance:**
   - A Project with one wavelength gives the same bits as before, and no Precompute, seek or Frame gets slower.
-  - **Without glass**, the sum of the Fields of two wavelengths equals what one common run gives, within 5·10⁻⁵ of the largest value. With glass, each run equals, bit for bit, a Project that has only its Sources and its n.
-  - GPU memory as estimated within 1 MiB per run, and the Precompute time within 10%.
+  - With several, each run is the same as in WP4.4a, also after seeking.
+  - GPU memory as estimated within 1 MiB per run, and the Precompute time within 10%. Cancelling stops within 0.2 s.
   - 60 Frames per second with three wavelengths in a Scene of 2048² cells. The time from an edit to the first Preview is measured and noted.
 
 ### WP4.5: The Spectrum
 - [ ] **Status**: not started
-- **Depends on:** WP4.4
+- **Depends on:** WP4.4b
 - **Deliverables:**
   1. **Project file** (SPEC §5): the Scene has a `spectrum`, a list of wavelengths, each on or off and with a colour or `null` (automatic). A Source's `wavelength` can also be `"spectrum"`. Without the key, the Spectrum is the default one, so `format_version` stays 1.
   2. **In the Scene's properties:** the list, with wavelength, colour and eye for each entry, *Add wavelength* and delete. At least one entry stays.
