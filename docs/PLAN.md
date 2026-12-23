@@ -112,7 +112,7 @@ The package in brackets has the details in `docs/plan/M2.md`.
 
 **First part: the waves follow an edit at once.** Goal: from an edit to the new waves in about 0.1 to 0.15 s at 1024² and 0.13 to 0.6 s at 2048², instead of 0.85 and 1.9 s. A native CUDA solver replaces Taichi ([ADR 0007](adr/0007-native-cuda-solver-replaces-taichi.md)). Planned with the user on 2026-12-22, **done 2026-12-23** (WP3.1 to WP3.6).
 
-**Second part: optical design** (WP3.7 to WP3.15, below). Goal: build a real optical instrument with the mouse.
+**Second part: optical design** (WP3.7 to WP3.17, below). Goal: build a real optical instrument with the mouse.
 
 **Decided with the user**
 - **Checkpoints stay in GPU memory, and only there.** Solver and Checkpoints may take what is free, except 1 GB, which stays free (until WP3.3 also at most 5 GB, see its notes). If that isn't enough there are fewer Checkpoints, never some in host RAM.
@@ -1122,7 +1122,10 @@ Goal: build a real optical instrument with the mouse, and see what each of its p
     4. Is the outline of what is off easy enough to tell from the others? (WP3.8)
     5. Is it right that the Scope opens with a file that has a Probe, and where it opens? Is it found again after closing? (WP3.10)
     6. Are the conic constants understandable with their names and the tooltip? (WP3.9)
-  - **Open question for the user: should a Probe snap to focal points?** Only a Point Source does (WP3.13). It would put a Probe into the image plane by hand. Not built, because the user hasn't answered yet.
+  - **The user on 2026-12-23, after a first look:** the interface is really nice, not everything is tried yet, but satisfied with what is possible. New wishes are WP3.16 and WP3.17. **Probes are to snap to focal points** (WP3.16).
+  - **Measured afterwards on an idle GPU, with the window in fullscreen on the real screen** (2560 × 1440, Lens at 2048², Scope and five Probes): 62.4 Frames/s, 95% of the intervals below 18.0 ms, longest 24 ms. While a Probe is dragged 62.6, 20.1 and 34 ms. The waves follow an edit after 0.125 s with the playhead at 5% and 0.577 s at 90% (limits 0.17 and 0.65).
+    - All 49 `performance` tests pass (4:48 minutes). The time estimates are −4 to +8% off, the telescope's +5.6%, the triplet's +2.8%. So the 10.1% below came from the load on the GPU.
+    - `gui_scenarios.py --scope`, `--axis --tilt 30` and `--snapping` pass on the real screen. `--scope` needs its program in front: started from the background it can fail its two keyboard checks, and then reports `"this program was in front": false`.
   - **Built:**
     - `cooke_triplet.json` and `telescope.json`, made by `examples/make_examples.py` with the lens data of `studies/showcases.py`. *File → Examples* (`app/examples.py`), the help window (`gui/help.py`) with its only text in `gui/help.md`, README with four new pictures.
     - **Review of `git diff 50bdc4a..HEAD`:** no bug found by reading. Corrected: five places added up the Gaps and thicknesses along an axis themselves, now `OpticalAxis.vertices` does it for all (Poses the same bit for bit, compared on 3000 random axes). SPEC §3.2 called cemented doublets an overlap. The help didn't explain the amber triangle. Left as it is: the reach of 6 px is three constants (`CENTRE_LINE_REACH`, `AXIS_REACH`, `REACH` in `snapping.py`). Change them together.
@@ -1161,7 +1164,7 @@ Goal: build a real optical instrument with the mouse, and see what each of its p
     - Playback at 20 Periods/s, Gain 0.45 and 0.6.
     - The help is a Markdown file, so the README links to it and the menu takes its tooltips from it. The help window can lie behind the editor.
   - **Not tested:**
-    - **Frames per second in fullscreen on the real screen, and `gui_scenarios.py --scope`.** The user was working at the computer. To do: `uv run python tests/gui_scenarios.py --project examples/plano_convex_lens_2048.json --probes 4 --fullscreen`, the same with `--drag 8`, and `--scope`, each alone and with nothing in front of the window.
+    - Fullscreen on the real screen and `--scope` were open here. They are done now, see above.
     - `--axis` (also `--tilt 30`) and `--snapping` (also `--tilt 15`) passed all checks with real waves, but in a window that wasn't put on the screen. The README's pictures were made in the same way. The Scope in the triplet's picture was moved and made smaller, so that it covers less.
     - The help window on the real screen, other screen scalings than 100%.
   - **Dimensional check:** `vertices` adds Gaps [m] and differences of vertices [m]. The examples only convert µm to m. Angles are in rad in the files, in ° in the interface. No other new quantity.
@@ -1188,6 +1191,44 @@ Goal: build a real optical instrument with the mouse, and see what each of its p
   - **For WP3.14:** the README and F1 don't mention the switch yet. The 60 Frames per second of SPEC §8 count with the switch off. A look at playback with it on, at 8 pixels per cell in fullscreen, would be good.
   - **For the trial by hand:** zoom to the rim of a Lens and switch it on. Does it show what "area-weighted" and "staircase" mean? Is 8 pixels per cell the right limit?
   - **Dimensional check:** place of a cell: (view edge − origin) [m] / dx [m] = [–], and back · dx = [m]. Width on screen: dx [m] / zoom [m/px] = [px]. Opacity: 1 − 1/n² [–]. Only the sign of σ [1/s] is used.
+
+### WP3.16: Display: raw values, buttons, colormaps, and Probes that snap to focal points
+- [ ] **Status**: open
+- **Depends on:** WP3.14
+- **Wished by the user on 2026-12-23**, after trying the application.
+- **Deliverables:**
+  1. **Raw values:** a switch that shows the value of each grid point as it is, without interpolation. A pixel then takes the value of the one cell in which its centre lies, with no averaging either when zoomed out. Interpolated stays the default. It needs a second way to sample in the render kernel, with its NumPy reference in `solver/rendering.py`.
+  2. **Buttons in the plotting window** for *Grid cells* and for the raw values, in the header of the views. Both switches act on both views, and both are in the View menu too.
+  3. **Red-Black-Blue is the default of the Field view**, the first in the list, and what all examples use. Project files keep the colormap that they name.
+  4. **More colormaps for the Field view:** a few good diverging ones, with black or white exactly at u = 0, from sources whose licence allows it.
+  5. **Probes snap to focal points**, like a Point Source (WP3.13).
+- **Watch out:**
+  - The header needs at most 600 px (SPEC §6), and is full.
+  - Zoomed out, raw values make false patterns (aliasing). The tooltip has to say so.
+  - The auto scale, Previews, the cache of the last Frame and the colour bar all depend on how a Frame is drawn.
+- **Acceptance:**
+  - With the switch off, every image has the same bits as before. With it on, the pixels of a cell all have the colour of its value, compared with the solver's state, and the kernel agrees with its reference.
+  - Drawing a Frame isn't slower than before, and playback stays at 60 Frames per second.
+  - The new colormaps are 0 at the centre, equally light on both sides where they claim to be, and their sources and licences are recorded.
+  - A Probe dragged near a crosshair or dot ends exactly on it. Alt switches it off.
+
+### WP3.17: Resizing the Scene with the mouse
+- [ ] **Status**: open
+- **Depends on:** WP3.16
+- **Wished by the user on 2026-12-23:** "make the scene height and width also draggable from the plots so one can resize the simulation domain quickly".
+- **Deliverables:**
+  1. **The Edges of the Scene can be dragged** in both views, and its corners for both directions at once. The cursor shows it. The opposite Edge stays where it is on the screen.
+  2. **Right and top Edge** do the same as typing a width or height. *Scale positions* counts here too.
+  3. **Left and bottom Edge:** the Scene starts at (0, 0), so all Sources, Optical Elements, Optical Axes and Probes are moved by the same length. They stay where they are among each other and on the screen, and only their coordinates change.
+  4. During the drag, an outline of the new size, and in the status bar the size and what a Precompute will cost (time, GPU memory, a warning above the limits). The Scene changes at the release, as one Edit. Esc cancels.
+- **Watch out:**
+  - A node, a handle or an Optical Axis at the Edge must stay easy to take. An Optical Axis starts at the left Edge.
+  - The Scene's width is a whole number of cells or is rounded to it. Look up which, and use the tidy step.
+  - After the release the views should keep the scale of the picture, or fit the Scene if they did before.
+- **Acceptance:**
+  - Dragging the right or top Edge gives the same Project as typing the size. Dragging the left or bottom Edge changes no distance between nodes, within 10⁻¹² m, and the waves after it are those of a Scene typed in with the same places.
+  - One undo step, Esc leaves everything, nothing is Precomputed before the release.
+  - A Scene can't be made smaller than its limits.
 
 ## M4: Colour and accuracy upgrades (outline)
 
