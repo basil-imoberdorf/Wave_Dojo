@@ -44,7 +44,8 @@ they start.
 - ``grip_at``, ``handles`` and ``NodeDrag``: moving, rotating and
   reshaping a node with the mouse (the sizes in ``shape_handles.py``),
   ``NewNodeDrag`` and ``middle_of_view``: adding one from the Builder, and
-  ``resting_point``: where a dragged position is rounded to (``node_dragging``).
+  ``resting_point``: where a dragged position is rounded to (``node_dragging``). What other nodes
+  attract, and in which order, is in ``snapping``.
 - ``tree_entries`` and ``tree_names``: what the Project tree lists (``project_tree``).
 - Absorption length, tidy step and cells per vacuum wavelength (``conversions``).
 """

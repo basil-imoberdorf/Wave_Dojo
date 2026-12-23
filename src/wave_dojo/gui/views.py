@@ -632,7 +632,7 @@ class LinkedViews(QSplitter):
             plot = view.plot_widget
             point = plot.point_below(global_position)  # [m]
             if point is not None:
-                self.dragging.move_to(*point, plot.pixel_size(), straight=False, exact=exact)
+                self.dragging.move_to(*point, plot.shown_part(), straight=False, exact=exact)
                 return self.dragging.active
         self.dragging.leave()
         return False

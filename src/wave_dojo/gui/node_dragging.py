@@ -61,7 +61,7 @@ class NodeDragging(QObject):
         self._project = project
         self._overlays = overlays
         self._drag: NodeDrag | NewNodeDrag | None = None
-        self._cursor: tuple[float, float, float] | None = None  # x, y [m], zoom [m per pixel]
+        self._cursor: tuple[float, float, Viewport] | None = None  # x, y [m], what the view shows
         self._placement: Placement | None = None  # at the last mouse move
         self._shown: Placement | None = None  # what the outline shows
         self.outline = MovingOutline()
@@ -111,11 +111,12 @@ class NodeDragging(QObject):
         self._drag = NewNodeDrag(self._project, item)
         self.began.emit()
 
-    def move_to(self, x: float, y: float, pixel_size: float, straight: bool, exact: bool) -> None:
-        """The cursor is at a point [m]. The other arguments are those of ``NodeDrag``."""
+    def move_to(self, x: float, y: float, viewport: Viewport, straight: bool, exact: bool) -> None:
+        """The cursor is at a point [m] in a view. The other arguments are those of ``NodeDrag``."""
         if self._drag is not None:
-            self._cursor = (x, y, pixel_size)
-            self._placement = self._drag.placed_at(x, y, pixel_size, straight, exact)
+            self._cursor = (x, y, viewport)
+            view = viewport.rectangle(0.0)  # [m]
+            self._placement = self._drag.placed_at(x, y, viewport.pixel_size, straight, exact, view)
             if not self._timer.isActive():
                 self._show_placement()
 

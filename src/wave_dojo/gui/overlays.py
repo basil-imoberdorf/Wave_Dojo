@@ -63,6 +63,7 @@ from wave_dojo.app import (
     scene_outlines,
     selected_focal_marks,
 )
+from wave_dojo.app.snapping import Attraction
 from wave_dojo.model import Project, Scene
 from wave_dojo.raster import OverlapPlace, overlap_places
 
@@ -96,7 +97,7 @@ SWITCHED_OFF_DASHES = (4.0, 4.0)  # [px] line and gap of everything that is Swit
 PALE_GREY = 110  # [-] of 255: what is Switched off has its colour mixed with as much of this grey
 CLIP_MARGIN = 12.0  # [px] lines go on this far beyond the picture, so that no end shows
 TILE_SIZE = 64  # [px] device pixels
-MOVING_MARGIN = 14.0  # [px] around the points of a dragged outline, for its lines and its handle
+MOVING_MARGIN = 14.0  # [px] around the points of a dragged outline: its lines, handle and rings
 HANDLE_COLOUR = QColor(255, 255, 255)
 ARROW_RADIUS = 6.0  # [px] of the arrow bent into a circle, on the rotation handle
 ARROW_START = 75.0  # [°] counter-clockwise from the right
@@ -120,6 +121,8 @@ OVERLAP_ICON_SIZE = 17.0  # [px] width and height of the triangle
 GUIDE_COLOUR = QColor(110, 255, 140)  # the centre line or an axis that a dragged node is on
 GUIDE_WIDTH = 2.0  # [px]
 GUIDE_AREAS = 16  # [-] boxes that cover a guide line, as a single one would be the whole view
+SNAP_RING_RADIUS = 11.0  # [px] around the place where a dragged node's focal point meets another
+SNAP_DOT_RADIUS = 3.5  # [px] at the position of another node that a dragged one lines up with
 
 
 class SceneOverlays:
@@ -316,8 +319,9 @@ class OverlayImage:
 
 class MovingOutline:
     """What is drawn while a node is dragged: its outline and its focal marks as they would become,
-    the handle that is dragged, if any, the outlines of what else moves on its Optical Axis, and a
-    guide line while the node is on the Scene's centre line or on an axis. One for both views."""
+    the handle that is dragged, if any, the outlines of what else moves on its Optical Axis, a guide
+    line while the node is on the Scene's centre line or on an axis, and what it has snapped to: a
+    ring where focal points meet, and a line to a node with the same x or y. One for both views."""
 
     def __init__(self) -> None:
         self._moving: tuple[NodePath, Placement, Scene] | None = None
@@ -357,14 +361,33 @@ class MovingOutline:
             return axis_line(placement.guide_axis, pixel_size, scene).points
         return _centre_line(scene) if placement.on_centre_line else None
 
+    def _snap_lines(self) -> list[np.ndarray]:
+        """From the position of every node that the dragged one lines up with to its own [m]."""
+        _, placement, _ = self._moving
+        pose = placement.node.pose
+        return [
+            np.array([snap.point, (pose.x, pose.y)])
+            for snap in placement.snaps
+            if snap.kind is Attraction.POSITION
+        ]
+
+    def _snap_rings(self) -> list[np.ndarray]:
+        """Where the focal points of the dragged node meet others [m]."""
+        _, placement, _ = self._moving
+        return [
+            np.array([snap.point])
+            for snap in placement.snaps
+            if snap.kind is Attraction.FOCAL_POINT
+        ]
+
     def paint(self, painter: QPainter, viewport: Viewport) -> None:
         """The painter's coordinates are logical pixels from the viewport's top left corner."""
         if self._moving is None:
             return
         path, placement, _ = self._moving
         guide = self._guide_line(viewport.pixel_size)
-        if guide is not None:
-            line = viewport.to_pixels(guide)
+        for points in ([] if guide is None else [guide]) + self._snap_lines():
+            line = viewport.to_pixels(points)
             for colour, width in (
                 (HALO_COLOUR, GUIDE_WIDTH + 2 * HALO_WIDTH),
                 (GUIDE_COLOUR, GUIDE_WIDTH),
@@ -375,6 +398,10 @@ class MovingOutline:
         draw_outlines(painter, others, viewport)
         draw_outlines(painter, outlines, viewport, path)
         draw_focal_marks(painter, self._marks, viewport, path)
+        for points in self._snap_lines():
+            _draw_snap_dot(painter, viewport.to_pixels(points)[0])
+        for points in self._snap_rings():
+            _draw_snap_ring(painter, viewport.to_pixels(points)[0])
         if placement.shape_handle is not None:
             _draw_shape_handle(painter, viewport, placement.shape_handle)
         if placement.rotation_handle is not None:
@@ -389,9 +416,10 @@ class MovingOutline:
         groups = [np.concatenate([line.points for each in outlines for line in each.lines])]
         groups += [line.points for each in others for line in each.lines]
         guide = self._guide_line(viewport.pixel_size)
-        if guide is not None:
-            points = np.linspace(*guide, GUIDE_AREAS + 1)
+        for line in ([] if guide is None else [guide]) + self._snap_lines():
+            points = np.linspace(*line, GUIDE_AREAS + 1)
             groups += [points[index : index + 2] for index in range(GUIDE_AREAS)]
+        groups += self._snap_rings()
         if placement.shape_handle is not None:
             handle = placement.shape_handle
             groups.append(np.array([(handle.x, handle.y), handle.foot]))
@@ -493,6 +521,25 @@ def _draw_overlap_icons(
         dot = QPainterPath()
         dot.addEllipse(centre + QPointF(0.0, 0.7 * half), 1.2, 1.2)
         painter.fillPath(dot, OVERLAP_SIGN_COLOUR)
+
+
+def _draw_snap_dot(painter: QPainter, centre: QPointF) -> None:
+    """At a place in the picture [px]: the node here is what a dragged one lines up with."""
+    for colour, radius in (
+        (HALO_COLOUR, SNAP_DOT_RADIUS + HALO_WIDTH),
+        (GUIDE_COLOUR, SNAP_DOT_RADIUS),
+    ):
+        dot = QPainterPath()
+        dot.addEllipse(centre, radius, radius)
+        painter.fillPath(dot, colour)
+
+
+def _draw_snap_ring(painter: QPainter, centre: QPointF) -> None:
+    """At a place in the picture [px]: focal points meet here."""
+    ring = QPainterPath()
+    ring.addEllipse(centre, SNAP_RING_RADIUS, SNAP_RING_RADIUS)
+    painter.strokePath(ring, _pen(HALO_COLOUR, GUIDE_WIDTH + 2 * HALO_WIDTH))
+    painter.strokePath(ring, _pen(GUIDE_COLOUR, GUIDE_WIDTH))
 
 
 def _draw_rotation_handle(

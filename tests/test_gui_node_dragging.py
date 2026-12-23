@@ -47,11 +47,13 @@ from wave_dojo.app import (  # noqa: E402
     EDIT_DELAY,
     SIMULATION_PATH,
     BuilderItem,
+    MarkKind,
     PrecomputePhase,
     add_node,
     builder_node,
     focal_marks,
     handles,
+    lens_system,
     node_at,
     place_node,
     replace_node,
@@ -61,7 +63,7 @@ from wave_dojo.app import (  # noqa: E402
 from wave_dojo.gui import node_dragging  # noqa: E402
 from wave_dojo.gui.dialogs import SaveChoice  # noqa: E402
 from wave_dojo.gui.editor_window import EditorWindow  # noqa: E402
-from wave_dojo.gui.overlays import GUIDE_COLOUR, MARK_COLOUR  # noqa: E402
+from wave_dojo.gui.overlays import GUIDE_COLOUR, MARK_COLOUR, SNAP_RING_RADIUS  # noqa: E402
 from wave_dojo.model import (  # noqa: E402
     AxisEntry,
     BasicShape,
@@ -886,6 +888,137 @@ def test_detach_and_remove_axis_in_the_menus(window):
     settle()
     assert window.document.project.scene.optical_elements == before
     assert window.document.selection is None
+
+
+# ============================================
+# SNAPPING TO OTHER NODES
+# ============================================
+
+
+def painted_beyond(window, view):
+    """(how many pixels the dragged outline changes, whether one of them is outside the area that is
+    painted again, a picture with the outline)."""
+    window.views.overlays.set_visible(False)
+    settle()
+    with_outline = pixels(view)
+    viewport, shown = view.plot_widget._viewport()
+    covered = np.zeros(with_outline.shape[:2], dtype=bool)
+    for area in view.plot_widget._moving_areas:
+        area = area.translated(shown.topLeft())
+        covered[area.top() : area.bottom() + 1, area.left() : area.right() + 1] = True
+    dragging = window.views.dragging
+    outline, dragging.outline = dragging.outline, type(dragging.outline)()
+    changed = np.any(pixels(view) != with_outline, axis=2)
+    dragging.outline = outline
+    window.views.overlays.set_visible(True)
+    return np.count_nonzero(changed), bool(np.any(changed & ~covered)), with_outline
+
+
+def is_green(picture, point):
+    """Whether something in the colour of the guide lines is within 2 px of a point [px]."""
+    row, column = round(point.y()), round(point.x())
+    near = picture[row - 2 : row + 3, column - 2 : column + 3].astype(int)
+    return bool((np.abs(near - np.array(GUIDE_COLOUR.getRgb()[:3])).max(axis=2) < 60).any())
+
+
+def test_a_point_source_snaps_to_a_mark_with_a_ring_around_it(window):
+    view = window.views.field_view
+    lens = replace(node_at(window.document.project, LENS_PATH), pose=Pose(30e-6, 12e-6, 0.3))
+    project = replace_node(window.document.project, LENS_PATH, lens, "").project
+    point = builder_node(BuilderItem.POINT_SOURCE, project.scene, 80e-6, 5e-6)
+    edit = add_node(project, point)
+    window.document.apply(edit)
+    settle()
+    assert window.document.selection == edit.selection
+    mark = next(
+        mark
+        for mark in scene_focal_marks(edit.project.scene)
+        if mark.kind is MarkKind.EXPECTED_FOCUS and mark.x > 30e-6
+    )
+    at_mark, start = position(view, mark.x, mark.y), pixel(view, 80, 5)
+    press(view, start)
+    move(view, start + QPointF(20, 0))
+    move(view, at_mark + QPointF(3, -3))
+    settle()
+    assert window.statusBar().currentMessage().endswith("at the expected focus of Lens 1")
+    changed, beyond, picture = painted_beyond(window, view)
+    assert changed > 150 and not beyond
+    for way in (QPointF(SNAP_RING_RADIUS, 0), QPointF(0, -SNAP_RING_RADIUS)):
+        assert is_green(picture, at_mark + way)
+    release(view, at_mark + QPointF(3, -3))
+    pose = pose_of(window, edit.selection)
+    assert (pose.x, pose.y) == pytest.approx((mark.x, mark.y), rel=0, abs=1e-12)
+    assert window.document.undo_label == "Move Point Source 1" and is_idle(window)
+    window.undo()
+    drag(view, start, at_mark + QPointF(3, -3), modifiers=ALT)
+    assert pose_of(window, edit.selection).x != pytest.approx(mark.x, rel=0, abs=1e-7)
+
+
+def test_a_line_leads_to_the_node_with_the_same_x(window):
+    view = window.views.field_view
+    window.document.apply(place_node(window.document.project, CIRCLE_PATH, Pose(60.03e-6, 6e-6)))
+    window.document.select(LENS_PATH)
+    settle()
+    start, end = pixel(view, 30, 16.5), pixel(view, 60.03, 26) + QPointF(3, 0)
+    press(view, start)
+    move(view, end)
+    settle()
+    assert window.statusBar().currentMessage().endswith("same x as Circle 1")
+    _, beyond, picture = painted_beyond(window, view)
+    assert not beyond
+    assert is_green(picture, pixel(view, 60.03, 6)) and is_green(picture, pixel(view, 60.03, 13))
+    release(view, end)
+    assert pose_of(window).x == 60.03e-6
+    # what the view doesn't show attracts nothing
+    window.undo()
+    window.views.show_area((60.0, 30.0), 0.01)
+    settle()
+    start = pixel(view, 60.3, 29)
+    window.document.apply(place_node(window.document.project, LENS_PATH, Pose(60.3e-6, 28e-6)))
+    settle()
+    drag(view, start, pixel(view, 60.07, 30.5))
+    assert pose_of(window).x == pytest.approx(60.1e-6, rel=0, abs=0.051e-6)
+
+
+def test_two_lenses_on_an_axis_become_afocal_by_a_drag(window):
+    view = window.views.field_view
+    project = window.document.project
+    lens = replace(
+        builder_node(BuilderItem.BICONVEX_LENS, project.scene, 0.0, 0.0),
+        pose=None,
+        clear_aperture=6e-6,
+        centre_thickness=2e-6,
+    )
+    lenses = [replace(lens, radius_1=radius, radius_2=-radius) for radius in (15e-6, 30e-6)]
+    entries = tuple(
+        AxisEntry(gap=gap, element=each) for gap, each in zip((5e-6, 20e-6), lenses, strict=True)
+    )
+    window.document.apply(
+        add_node(project, OpticalAxis(name="Rail", pose=Pose(10e-6, 27e-6), entries=entries))
+    )
+    window.document.select(SECOND)
+    settle()
+
+    def system():
+        axis = node_at(window.document.project, AXIS_PATH)
+        return axis, lens_system(axis, project.scene.design_wavelength)
+
+    axis, before = system()
+    front = lens_system(axis, project.scene.design_wavelength, 0, 1)
+    rear = lens_system(axis, project.scene.design_wavelength, 1)
+    gap = front.distance_behind + rear.distance_before  # [m]
+    assert not before.is_afocal
+    start = position(view, 10e-6 + 28e-6, 27e-6)
+    end = start + QPointF((gap - 20e-6) / (view.scale() * 1e-6) + 4, 0)
+    press(view, start)
+    move(view, end)
+    settle()
+    assert "focal point meets that of Lens" in window.statusBar().currentMessage()
+    release(view, end)
+    axis, after = system()
+    assert axis.entries[1].gap == pytest.approx(gap, rel=0, abs=1e-12) and after.is_afocal
+    window.undo()
+    assert system()[1] == before
 
 
 # ============================================

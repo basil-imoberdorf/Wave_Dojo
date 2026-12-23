@@ -195,6 +195,10 @@ class ScenePlot(pg.PlotWidget):
         )
         return viewport, shown
 
+    def shown_part(self) -> Viewport:
+        """What the plot shows now."""
+        return self._viewport()[0]
+
     def drawForeground(self, painter: QPainter, rect: QRectF) -> None:  # noqa: N802 (Qt override)
         viewport, shown = self._viewport()
         self.overlay_image.paint(painter, viewport, shown.left(), shown.top(), rect)
@@ -281,7 +285,7 @@ class ScenePlot(pg.PlotWidget):
         """What a drag from a pixel does with the selected node. None: it pans."""
         if not self._plot_area().contains(position):
             return None
-        return self._dragging.grip_at(*self._scene_point(position), self._viewport()[0])
+        return self._dragging.grip_at(*self._scene_point(position), self.shown_part())
 
     def _takes_press(self, event: QMouseEvent) -> bool:
         """Whether a press belongs to the selected node, or to a drag that has begun already."""
@@ -339,7 +343,7 @@ class ScenePlot(pg.PlotWidget):
         if self._press is not None and self._dragging.active:
             x, y = self._scene_point(self._press.cursor)  # [m]
             straight, exact = bool(modifiers & _SHIFT), bool(modifiers & _ALT)
-            self._dragging.move_to(x, y, self.pixel_size(), straight, exact)
+            self._dragging.move_to(x, y, self.shown_part(), straight, exact)
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802 (Qt override)
         press = self._press

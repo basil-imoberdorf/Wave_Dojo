@@ -25,6 +25,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+from wave_dojo.app import BuilderItem, NewNodeDrag
 from wave_dojo.app.focal_points import focal_points
 from wave_dojo.model import (
     ContinuousWave,
@@ -34,8 +35,11 @@ from wave_dojo.model import (
     Edges,
     Lens,
     LineSource,
+    PointSource,
     Pose,
+    Project,
     Scene,
+    SimulationSettings,
     Source,
     surface_sag,
 )
@@ -280,3 +284,121 @@ def test_a_parabolic_mirror_is_brightest_at_its_focal_point(solver_class):
         )
         assert abs(simulated - expected) < limit
         assert abs(textbook - closer * WAVELENGTH - simulated) < limit
+
+
+# ============================================
+# A POINT SOURCE AT THE EXPECTED FOCUS
+# ============================================
+
+
+def wave_across(
+    solver_class: type[Solver], element: Lens, source_x: float, size: tuple[float, float], x: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """The steady wave of a Point Source along a line across the Scene.
+
+    Args:
+        element: with its Pose, on the axis at half the height of the Scene.
+        source_x: where the Point Source is, on the axis [m].
+        size: width and height of the Scene [m].
+        x: where the line is [m].
+
+    Returns:
+        y [m] from the axis, and the complex amplitudes [u].
+    """
+    cell_size = WAVELENGTH / CELLS_PER_WAVELENGTH  # [m]
+    scene = Scene(
+        width=size[0],
+        height=size[1],
+        cell_size=cell_size,
+        design_wavelength=WAVELENGTH,
+        edges=Edges.uniform(EdgeKind.ABSORBING),
+        optical_elements=[element],
+        sources=[
+            Source(
+                pose=Pose(source_x, size[1] / 2),
+                amplitude=1.0,
+                shape=PointSource(),
+                time_signal=ContinuousWave.with_default_ramp(WAVELENGTH),
+            )
+        ],
+    )
+    medium = Medium.from_rasterized(rasterize(scene), WAVELENGTH)
+    y = np.arange(-size[1] / 2 + WAVELENGTH, size[1] / 2 - WAVELENGTH, cell_size)  # [m]
+    ends = ((x, size[1] / 2 + y[0]), (x, size[1] / 2 + y[-1]))  # [m]
+    with solver_class(medium) as solver:
+        solver.load_sources(scene.sources, WAVELENGTH)
+        phase_per_step = solver.sources[0].phase_per_step  # [rad]
+        steps_per_period = 2 * math.pi / phase_per_step  # [-]
+        solver.step(round((2 * size[0] / WAVELENGTH + 20) * steps_per_period))
+        phases, samples = [], []  # [rad], [u]
+        for _ in range(round(2 * steps_per_period)):
+            phases.append(solver.step_number * phase_per_step)
+            samples.append(solver.sample_line(*ends, len(y)))
+            solver.step(1)
+    basis = np.column_stack([np.cos(phases), np.sin(phases), np.ones(len(phases))])
+    in_phase, quadrature, _ = np.linalg.lstsq(basis, np.array(samples), rcond=None)[0]
+    return y, in_phase + 1j * quadrature
+
+
+def defocus(y: np.ndarray, wave: np.ndarray, half_width: float) -> float:
+    """By how many wavelengths the wavefronts of a beam are bent [-], from its axis to half_width
+    [m] beside it: a parabola through the phase, weighted with the Intensity, which leaves out the
+    ripples of diffraction."""
+    inside = np.abs(y) <= half_width
+    phase = np.unwrap(np.angle(wave[inside]))  # [rad]
+    weight = np.abs(wave[inside])  # [u]
+    curvature = np.polyfit(y[inside] / half_width, phase, 2, w=weight)[0]  # [rad]
+    return abs(curvature) / (2 * math.pi)
+
+
+def test_a_point_source_snapped_to_the_dot_makes_a_parallel_beam(solver_class):
+    """The acceptance criterion of WP3.13. Rayleigh calls wavefronts flat up to λ/4 from the axis to
+    the rim: beyond that, one could see where the light is going to meet."""
+    element = LENSES["plano-convex, flat side first, NA 0.3"]
+    before = focal_points(element, WAVELENGTH)[1]  # for light from the rear
+    source_x = 5 * WAVELENGTH  # [m]
+    middle = source_x + before.expected_distance + element.centre_thickness / 2  # [m]
+    rear = middle + element.centre_thickness / 2  # [m] vertex
+    size = (rear + 12 * WAVELENGTH, element.clear_aperture + 2 * SIDE_MARGIN)  # [m]
+    placed = _at(element, middle, size[1] / 2)
+
+    # the Point Source gets there by a drag
+    scene = Scene(
+        width=size[0],
+        height=size[1],
+        cell_size=WAVELENGTH / CELLS_PER_WAVELENGTH,
+        design_wavelength=WAVELENGTH,
+        optical_elements=[placed],
+    )
+    project = Project(scene=scene, simulation=SimulationSettings(duration=1e-13))  # [s]
+    pixel_size = size[0] / 1200  # [m per px]
+    drag = NewNodeDrag(project, BuilderItem.POINT_SOURCE)
+    placement = drag.placed_at(
+        source_x + 4 * pixel_size,
+        size[1] / 2 - 3 * pixel_size,
+        pixel_size,
+        view=(0.0, 0.0, *size),
+    )
+    assert placement.text.endswith("at the expected focus of Lens")
+    snapped_x = placement.node.pose.x  # [m]
+    assert snapped_x == pytest.approx(source_x, rel=0, abs=1e-12)
+
+    bent = {}
+    half_width = 0.8 * element.clear_aperture / 2  # [m]
+    for name, x in (
+        ("snapped", snapped_x),
+        ("10% of f too far", snapped_x - 0.1 * before.focal_length),
+        ("10% of f too near", snapped_x + 0.1 * before.focal_length),
+    ):
+        shift = max(0.0, 2 * WAVELENGTH - x)  # [m] so that it stays in the Scene
+        wave = wave_across(
+            solver_class,
+            _at(element, middle + shift, size[1] / 2),
+            x + shift,
+            (size[0] + shift, size[1]),
+            rear + shift + 6 * WAVELENGTH,
+        )
+        bent[name] = defocus(*wave, half_width)
+    print(", ".join(f"{name}: {value:.3f} wavelengths" for name, value in bent.items()))
+    assert bent["snapped"] < 0.25
+    assert min(bent["10% of f too far"], bent["10% of f too near"]) > 2 * bent["snapped"]

@@ -1037,7 +1037,7 @@ Goal: build a real optical instrument with the mouse, and see what each of its p
     - Let two elements overlap, also with the automatic Precompute off. Is the triangle in a good place and of a good size, and does the tooltip say enough?
 
 ### WP3.13: Snapping
-- [ ] **Status**: open
+- [x] **Status**: done (2026-12-23). The user's trial by hand is in WP3.14
 - **Depends on:** WP3.12
 - **Deliverables:**
   1. **Focal points:** a Point Source snaps to a crosshair or a dot. A Lens or Curved Mirror snaps to where its own focal point meets a Point Source or another one's focal point.
@@ -1050,6 +1050,49 @@ Goal: build a real optical instrument with the mouse, and see what each of its p
   - Two Lenses from the Builder become an afocal beam expander by dragging alone.
   - Dragging the telescope's eyepiece with Shift ends at the Gap of 329.7 µm (exactly afocal, calculated in WP3.7. The table there has 330.04).
   - Alt switches all of it off. Dragging stays at 60 Frames per second (measured in WP3.14).
+- **Notes:**
+  - **Built:** all four deliverables. How it behaves is in SPEC §6, *Snapping to other nodes*. The rule is in `app/snapping.py` (no Qt), with the reasons in its docstring. `app/node_dragging.py` calls it, and `MovingOutline` draws a green ring where focal points meet and a green line to a node with the same x or y.
+  - **Acceptance:**
+    - **A Point Source at the dot gives a parallel beam:** `test_a_point_source_snapped_to_the_dot_makes_a_parallel_beam`, with the solver, for a plano-convex Lens of NA 0.3. Over the inner 80% of the aperture the wavefronts are bent by 0.055 wavelengths (Rayleigh's limit is 0.25). With the Source 10% of f too far or too near it is 0.25 and 0.43.
+    - **Two Builder Lenses become an afocal beam expander by dragging alone:** Aspheric and Biconvex Lens, Gap 52.171 µm, magnification −0.59. The focal points meet within 10⁻¹² m, and the axis says "afocal". In the real window at 0° and 15°, and in `test_app_snapping.py` at 0°, 30°, 90° and 180°, for new, moved and Shift-dragged Lenses.
+    - **The telescope's eyepiece** ends at 329.725 µm with Shift, not rounded, and the axis says "afocal", magnification −4.30: `test_the_eyepiece_of_the_telescope_ends_exactly_in_focus`, and in the real window.
+    - **Alt switches all of it off:** `test_alt_switches_all_of_it_off`, and in the window. The 60 Frames per second are for WP3.14.
+  - **Measured** (CPU, telescope, one short run, other programs were open): one mouse move takes 0.30 ms instead of 0.26 ms for the eyepiece with Shift, 0.49 instead of 0.32 ms for a new Lens on the axis, under 0.1 ms otherwise. Everything that attracts is found in the first move, in 8 ms at most.
+  - **Taken from the plan without the user: the order.** An axis or the centre line across, then focal points, positions, the tidy step, and among equals the nearest. *To change it:* `ORDER` and `REACH` in `app/snapping.py`. The docstring says what to do if focal points are to beat the centre line.
+  - **Decided here:**
+    - **Crowded Scenes:** the marks of single Lenses among others on an axis don't attract, and neither do the positions of elements on the same axis. Along the telescope a new Probe is attracted on 5.6% of the way beside the axis, and on 0.7% on it.
+    - **No flicker:** the result depends on the cursor alone, so there is one point where the node jumps from one target to the next, and no memory of the way.
+    - **A place where the element doesn't fit** doesn't attract. The next target counts, or the drag ends at "(limit)" as before.
+    - **Switched-off nodes and targets outside the view** don't attract. "The view" is the one with the cursor. A switched-off axis still attracts elements to its line (WP3.11).
+    - **The node itself** and all that moves along with it don't attract. Once it is off its axis, the elements that stay do.
+    - **Two elements snap only if the light of their focal points comes from opposite sides.** Two foci with light from the same side are of no use together.
+    - **More than the plan asked for:** a dragged Lens also brings its dot to a Point Source, not only its crosshair. Without Shift, its rear focal point meets the common one of the Lenses behind it, so the front Lens of an expander can be dragged too.
+    - Virtual focal points attract like the others, because they are drawn as crosshairs.
+    - On a tilted axis, "position" means beside the other node, measured across the axis.
+    - A dragged Optical Axis snaps only across its line, and only if it is horizontal or vertical.
+    - A focal point counts as on a line up to half a tidy step beside it (0.05 µm).
+    - A double-click in the Builder doesn't snap to other nodes, because nothing shows it beforehand.
+  - **Tests:** the affected files only, 1362 passed, without the `performance` tests. Of the solver's tests only `test_solver_focal_points.py`, because nothing in `solver/` changed.
+  - **Existing checks changed on purpose:** `test_every_item_can_be_dropped_into_every_scene` drops at another x, because a slit of the double slit attracted there. In `gui_scenarios.py --axis`, the Lens is pulled 80 instead of 60 px off the axis: at 30° it snapped to the y of another Lens there.
+  - **Tried in the real window** with `tests/gui_scenarios.py --snapping [--tilt 15] --pictures FOLDER` and `--axis`, with settings of its own. All checks passed, nothing on stderr, pictures looked at. These scenarios fail with a `LookupError` if another window covers the views, as it happened when a browser lay in front.
+  - **Not tested:** Frames per second while dragging, other screen scalings, how all this feels by hand.
+  - **To know:**
+    - A focal point a few px beside the centre line can't be reached while the line attracts. Zoom in, or use Alt.
+    - If a mirror or a shape is among several elements on one side of a Gap, that side has no common focal point, as in WP3.12.
+    - A Lens on no axis doesn't snap to the common focal points of an axis. A Point Source does.
+    - The own marks of the dragged Lens show, but not those of a group dragged with Shift. The ring then stands where no crosshair is, and the status bar explains it.
+    - `placed_at` needs `view`. Without it, no other node attracts.
+  - **For WP3.14:**
+    - **A question for the user:** only a Point Source snaps to focal points. A Probe that did so would be placed in the image plane by hand, which the triplet needs. It wasn't asked for, so it wasn't built. A line in `_foci_of` and one in `_meet` would do it.
+    - Measure the drag of the eyepiece with Shift, and run `gui_scenarios.py --snapping` once with nothing in front of the window.
+    - F1 and the README's table say nothing about snapping to other nodes yet.
+  - **For the trial by hand:**
+    - Build a beam expander from two Lenses on an axis. Is it clear from the ring and the status bar when it is focused?
+    - Focus the telescope's eyepiece with Shift. Is the ring without a crosshair confusing?
+    - Move a Lens near a Point Source and back. Do crosshair and dot lie too close together to choose?
+    - Drag something through a full Scene. Do the x and y of other nodes help, or is it too much? (It is the second thing on the list of what to cut.)
+    - Is it right that the centre line comes before a focal point close to it?
+  - **Dimensional check:** reach [px] · [m/px] = [m]. Gap where focal points meet: present Gap [m] + place along the axis [m] − present place [m] = [m]. Directions, sines and cosines [–]. Defocus: curvature of the phase [rad] / 2π = [–], in wavelengths.
 
 ### WP3.14: Showcases and acceptance
 - [ ] **Status**: open

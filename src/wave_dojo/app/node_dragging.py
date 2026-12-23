@@ -13,15 +13,16 @@ exception, see *Off the axis*). The *result* is rounded, not the distance: a nod
 position ends at a round one.
 
 - *Move:* to the tidy step (``conversions.tidy_step``), and onto the Scene's horizontal centre line
-  within ``CENTRE_LINE_REACH`` of it. ``straight`` (Shift) keeps the node's x or y, whichever the
-  cursor has moved less along, exactly as it was. ``exact`` (Alt) leaves out rounding and centre
-  line.
+  within ``CENTRE_LINE_REACH`` of it. The focal points and positions of other nodes attract too,
+  before the tidy step: the rule is in ``snapping.py``. ``straight`` (Shift) keeps the node's x or
+  y, whichever the cursor has moved less along, exactly as it was. ``exact`` (Alt) leaves out
+  rounding and everything that attracts.
 - *Rotate:* about the Pose's position, by the angle that the cursor has gone around it, to whole
   degrees, and to a right angle (0°, ±90°, 180°) within ``RIGHT_ANGLE_REACH`` of it. With
   ``straight`` to multiples of 15°, also together with ``exact``, which else leaves out both.
 - *Reshape:* one size, by the rules of ``shape_handles.py``. The Pose stays.
 
-``resting_point`` is the rule for positions alone.
+``resting_point`` is the rule for positions alone, without other nodes.
 
 **Optical Axes** attract a moved node within ``AXIS_REACH`` of its Pose's position, before the
 centre line does. The nearest one wins. ``exact`` leaves this out too.
@@ -45,7 +46,8 @@ With ``straight`` it stays on its axis, however far the cursor is.
 
 **A new node.** A ``NewNodeDrag`` brings a Builder item into the Scene, by the same rule and with
 the same methods. The cursor holds it at its Pose's position. ``middle_of_view`` is where an item
-goes that is added without dragging it.
+goes that is added without dragging it. Other nodes don't attract it then, because nothing shows
+that before it happens.
 
 **The rotation handle** (``rotation_handle``) lies ``ROTATION_HANDLE_GAP`` beyond the outline, so
 that it never covers its node, however small. Of the four local directions, +y comes first, and the
@@ -91,6 +93,18 @@ from wave_dojo.app.shape_handles import (
     reshaped,
     visible_handles,
 )
+from wave_dojo.app.snapping import (
+    REACH,
+    SAME_PLACE,
+    SNAP_PRECISION,
+    Focus,
+    Point,
+    Snap,
+    Surroundings,
+    View,
+    own_foci,
+    own_foci_with_those_behind,
+)
 from wave_dojo.model import (
     BasicShape,
     Circle,
@@ -108,7 +122,6 @@ CENTRE_LINE_REACH = 6.0  # [px] the centre line attracts a dragged node from thi
 AXIS_REACH = 6.0  # [px] so does an Optical Axis
 DETACH_DISTANCE = 40.0  # [px] an attached element follows the cursor off its axis from here on
 STEEPEST_SLIDE = 4.0  # [-] with Shift, a node goes at most this many times its distance to an axis
-SAME_PLACE = 1e-12  # [m] what moves by less than this has stayed where it was
 ANGLE_STEP = 1.0  # [°] of a dragged rotation
 STRAIGHT_ANGLE_STEP = 15.0  # [°] with Shift
 RIGHT_ANGLE_REACH = 3.0  # [°] 0°, ±90° and 180° attract a rotation from this far away
@@ -119,8 +132,6 @@ ROTATION_HANDLE_MARGIN = 14.0  # [px] it keeps this distance from the border of 
 
 _HANDLE_DIRECTIONS = ((0.0, 1.0), (0.0, -1.0), (1.0, 0.0), (-1.0, 0.0))  # [-] local, best first
 
-type View = tuple[float, float, float, float]  # [m] (x_min, y_min, x_max, y_max) of what it shows
-type Point = tuple[float, float]  # [m] in the Scene
 type Axes = tuple[tuple[NodePath, OpticalAxis], ...]  # as ``edits.axes_without`` gives them
 
 
@@ -364,9 +375,15 @@ class Placement:
     axis_place: AxisPlace | None = None  # where it is attached. None: it has a Pose of its own
     others: tuple[ListedNode, ...] = ()  # what else moves on that axis, with the new Poses
     guide_axis: OpticalAxis | None = None  # the axis that the node is on or snaps to, to show it
+    snaps: tuple[Snap, ...] = ()  # the other nodes that it has snapped to, to show them
     rotation_handle: Point | None = None  # [m] while it rotates
     shape_handle: ShapeHandle | None = None  # the one that is being dragged
     text: str  # the new values for the user, "x = 12.3 µm, y = 16.5 µm"
+
+
+def _with_snaps(text: str, snaps: tuple[Snap, ...]) -> str:
+    """The new values, and what the node has snapped to."""
+    return ", ".join((text, *(snap.text for snap in snaps)))
 
 
 def _placement_on(place: AxisPlace, without: OpticalAxis, text: str = "", **others) -> Placement:
@@ -394,44 +411,135 @@ def _placement_on(place: AxisPlace, without: OpticalAxis, text: str = "", **othe
     )
 
 
-def _snapped_to_an_axis(
-    node: ListedNode,
-    axes: Axes,
-    point: Point,
-    pixel_size: float,
-    step: float,
-    way: Point | None = None,
-    turn: bool = False,
-) -> Placement | None:
-    """The node on the Optical Axis that attracts it, or None if there is none.
+class _Snapping:
+    """What attracts one dragged node: Optical Axes, the centre line and other nodes.
 
     Args:
-        node: a Source, Probe or Optical Element with a Pose. An axis doesn't snap to another.
-        axes: all of them, without the node.
-        point: where its position would be [m].
-        step: the tidy step [m].
-        way: with Shift, the direction in which it moves. Nothing is rounded then, so that the
-            other coordinate stays as it was.
-        turn: a Source or Probe takes the direction of the axis.
+        project: with all nodes.
+        node: with a Pose of its own.
+        path: where the node is in the Project. None: it is new.
     """
-    if isinstance(node, OpticalAxis):
-        return None
-    near = _nearest_axis(axes, *point, AXIS_REACH * pixel_size, way)
-    if near is None:
-        return None
-    path, axis, along = near
-    if isinstance(node, ATTACHABLE_ELEMENT_TYPES):
-        place = place_on_axis(path, axis, node, along, None if way else step)
-        return _placement_on(place, axis)
-    if way is None:
-        along = round_to_step(along, step)
-    x, y = axis.pose.to_scene(along, 0.0)  # [m]
-    pose = Pose(x, y, axis.pose.angle if turn else node.pose.angle)
-    return Placement(
-        node=replace(node, pose=pose),
-        guide_axis=axis,
-        text=f"{_position_text(x, y)}, on {display_name(axis)}",
-    )
+
+    def __init__(self, project: Project, node: ListedNode, path: NodePath | None = None) -> None:
+        self._scene = project.scene
+        self._node = node
+        self._step = tidy_step(project.scene.design_wavelength)  # [m]
+        self.axes = axes_without(project, path)
+        self.around = Surroundings(project, self.axes, path)
+        self._own: dict[NodePath | None, tuple[Focus, ...]] = {}
+
+    def _own_foci(self, axis_path: NodePath | None, node: ListedNode) -> tuple[Focus, ...]:
+        """What the node brings along, on an axis or on none. On an axis it is turned."""
+        if axis_path not in self._own:
+            self._own[axis_path] = own_foci(node, self._scene.design_wavelength)
+        return self._own[axis_path]
+
+    def on_an_axis(
+        self,
+        point: Point,
+        pixel_size: float,
+        view: View | None,
+        way: Point | None = None,
+        turn: bool = False,
+    ) -> Placement | None:
+        """The node on the Optical Axis that attracts it, or None if there is none.
+
+        Args:
+            point: where its position would be [m].
+            pixel_size: the zoom [m per logical pixel].
+            view: what the view with the cursor shows [m]. None: no other node attracts.
+            way: with Shift, the direction in which it moves. Then nothing decides where on the axis
+                it goes, so that the other coordinate stays as it was.
+            turn: a Source or Probe takes the direction of the axis.
+        """
+        node, step = self._node, self._step
+        if isinstance(node, OpticalAxis):
+            return None  # an axis doesn't snap to another
+        near = _nearest_axis(self.axes, *point, AXIS_REACH * pixel_size, way)
+        if near is None:
+            return None
+        path, axis, along = near
+        reach = REACH * pixel_size  # [m]
+        if isinstance(node, ATTACHABLE_ELEMENT_TYPES):
+            place = place_on_axis(path, axis, node, along, None if way else step)
+            if way is None and view is not None:
+                own = self._own_foci(path, place.element)
+                for found in self.around.in_slot(path, axis, place.index, own, along, reach, view):
+                    snapped = place_on_axis(path, axis, node, found.place, SNAP_PRECISION)
+                    pose = snapped.element.pose
+                    is_there = (
+                        abs(axis.pose.to_local(pose.x, pose.y)[0] - found.place) <= SAME_PLACE
+                    )
+                    text = _with_snaps(_gaps_text(snapped), (found.snap,))
+                    placement = _placement_on(snapped, axis, text, snaps=(found.snap,))
+                    if is_there and snapped.index == place.index and not placement.others:
+                        return placement
+            return _placement_on(place, axis)
+        snaps = ()
+        if way is None:
+            found = []
+            if view is not None:
+                own = self._own_foci(None, node)
+                found = self.around.on_line_of(path, axis, own, along, reach, view)
+            if found and found[0].place >= 0:
+                along, snaps = found[0].place, (found[0].snap,)
+            else:
+                along = round_to_step(along, step)
+        x, y = axis.pose.to_scene(along, 0.0)  # [m]
+        pose = Pose(x, y, axis.pose.angle if turn else node.pose.angle)
+        return Placement(
+            node=replace(node, pose=pose),
+            guide_axis=axis,
+            snaps=snaps,
+            text=_with_snaps(f"{_position_text(x, y)}, on {display_name(axis)}", snaps),
+        )
+
+    def free_placement(
+        self,
+        point: Point,
+        pixel_size: float,
+        view: View | None,
+        exact: bool,
+        in_x: bool = True,
+        in_y: bool = True,
+        prefix: str = "",
+    ) -> Placement:
+        """The node on no Optical Axis.
+
+        Args:
+            point: where its position would be [m].
+            pixel_size: the zoom [m per logical pixel].
+            view: what the view with the cursor shows [m]. None: no other node attracts.
+            exact: nothing attracts, and nothing is rounded.
+            in_x, in_y: whether it can be moved that way. The other coordinate stays as it is.
+            prefix: for the text.
+        """
+        node, centre = self._node, self._scene.height / 2  # [m]
+        rounded = resting_point(self._scene, *point, pixel_size, exact)  # [m]
+        x, y = rounded[0] if in_x else point[0], rounded[1] if in_y else point[1]
+        snaps = ()
+        if not exact and view is not None:
+            on_centre_line = y == centre
+            attracted_in_x, attracted_in_y = in_x, in_y and not on_centre_line
+            if isinstance(node, OpticalAxis):  # only across its line
+                attracted_in_x &= abs(math.cos(node.pose.angle)) < 1e-9
+                attracted_in_y &= abs(math.sin(node.pose.angle)) < 1e-9
+            snapped_x, snapped_y, snaps = self.around.near_point(
+                self._own_foci(None, node),
+                (point[0], centre if on_centre_line else point[1]),
+                REACH * pixel_size,
+                view,
+                attracted_in_x,
+                attracted_in_y,
+            )
+            x = x if snapped_x is None else snapped_x
+            y = y if snapped_y is None else snapped_y
+        return Placement(
+            node=replace(node, pose=replace(node.pose, x=x, y=y)),
+            on_centre_line=not exact and y == centre,
+            snaps=snaps,
+            text=_with_snaps(prefix + _position_text(x, y), snaps),
+        )
 
 
 class NodeDrag:
@@ -451,13 +559,20 @@ class NodeDrag:
             raise ValueError("a node on an Optical Axis has the direction of the axis")
         self.project, self.path, self.grip = project, path, grip
         self._node = free_node(project, path)
-        self._axes = axes_without(project, path)
         self._start = (x, y)  # [m]
+        self._snapping = _Snapping(project, self._node, path)
+        self._own_foci: dict[bool, tuple[Focus, ...]] = {}  # on its axis, with Shift or without
         self._step = tidy_step(project.scene.design_wavelength)  # [m]
         self._has_left = False  # an attached node was taken off its axis on the way
 
     def placed_at(
-        self, x: float, y: float, pixel_size: float, straight: bool = False, exact: bool = False
+        self,
+        x: float,
+        y: float,
+        pixel_size: float,
+        straight: bool = False,
+        exact: bool = False,
+        view: View | None = None,
     ) -> Placement:
         """Where the node is with the cursor at a point [m].
 
@@ -465,60 +580,104 @@ class NodeDrag:
             pixel_size: the zoom [m per logical pixel], for everything that attracts.
             straight: Shift is down.
             exact: Alt is down.
+            view: what the view with the cursor shows [m]. Only the nodes in it attract, and without
+                a view none does.
         """
         if isinstance(self.grip, ShapeHandle):
             return self._reshaped(x, y, pixel_size, straight, exact)
         if self.grip is Grip.ROTATE:
             return self._rotated(x, y, pixel_size, straight, exact)
-        return self._moved(x, y, pixel_size, straight, exact)
+        return self._moved(x, y, pixel_size, straight, exact, view)
 
     def _own_axis(self) -> tuple[NodePath, OpticalAxis, OpticalAxis]:
         """The path of the axis that the node was on, the axis, and the axis without the node."""
         path = replace(self.path, attached_index=None)
-        return path, node_at(self.project, path), dict(self._axes)[path]
+        return path, node_at(self.project, path), dict(self._snapping.axes)[path]
 
     def _moved(
-        self, x: float, y: float, pixel_size: float, straight: bool, exact: bool
+        self,
+        x: float,
+        y: float,
+        pixel_size: float,
+        straight: bool,
+        exact: bool,
+        view: View | None,
     ) -> Placement:
-        scene, pose = self.project.scene, self._node.pose
+        pose = self._node.pose
         shift_x, shift_y = x - self._start[0], y - self._start[1]  # [m]
         if self.path.is_attached:
             along, across = replace(pose, x=0.0, y=0.0).to_local(shift_x, shift_y)  # [m]
             near = abs(across) <= DETACH_DISTANCE * pixel_size
             if straight or (near and not self._has_left):
-                return self._moved_along(along, straight, exact)
+                return self._moved_along(along, pixel_size, straight, exact, view)
             self._has_left = True
         way = None  # [-]
         if straight:
             way = (1.0, 0.0) if abs(shift_x) >= abs(shift_y) else (0.0, 1.0)
             shift_x, shift_y = shift_x * way[0], shift_y * way[1]
         point = (pose.x + shift_x, pose.y + shift_y)  # [m]
-        if not exact and (
-            snapped := _snapped_to_an_axis(
-                self._node, self._axes, point, pixel_size, self._step, way
-            )
-        ):
+        if not exact and (snapped := self._snapping.on_an_axis(point, pixel_size, view, way)):
             return snapped
-        new_x, new_y = resting_point(scene, *point, pixel_size, exact)  # [m]
-        if straight:  # the other coordinate exactly as it was
-            new_x, new_y = (new_x, pose.y) if way[0] else (pose.x, new_y)
-        return Placement(
-            node=replace(self._node, pose=replace(pose, x=new_x, y=new_y)),
-            on_centre_line=not exact and new_y == scene.height / 2,
-            text="Detached: " * self.path.is_attached + _position_text(new_x, new_y),
-        )
+        in_x, in_y = way is None or way[0] == 1.0, way is None or way[1] == 1.0
+        prefix = "Detached: " * self.path.is_attached
+        return self._snapping.free_placement(point, pixel_size, view, exact, in_x, in_y, prefix)
 
-    def _moved_along(self, distance: float, with_those_behind: bool, exact: bool) -> Placement:
+    def _moved_along(
+        self,
+        distance: float,
+        pixel_size: float,
+        with_those_behind: bool,
+        exact: bool,
+        view: View | None,
+    ) -> Placement:
         """On its axis, this far [m] from where it was, or as far as there is room."""
         axis_path, axis, without = self._own_axis()
         index = self.path.attached_index
         gap = axis.entries[index].gap + distance  # [m]
+        if not exact and view is not None:
+            snapped = self._snapped_along(distance, REACH * pixel_size, with_those_behind, view)
+            if snapped is not None:
+                return snapped
         if not exact:
             gap = round_to_step(gap, self._step)
         moved = moved_along(axis, index, gap, with_those_behind)
         place = AxisPlace(axis_path=axis_path, axis=moved, index=index)
         stopped = moved.entries[index].gap != gap
         return _placement_on(place, without, _gaps_text(place) + " (limit)" * stopped)
+
+    def _snapped_along(
+        self, distance: float, reach: float, with_those_behind: bool, view: View
+    ) -> Placement | None:
+        """The same where another node attracts it from within reach [m], if any does, and if there
+        is room."""
+        axis_path, axis, without = self._own_axis()
+        index = self.path.attached_index
+        present, _ = axis.pose.to_local(self._node.pose.x, self._node.pose.y)  # [m]
+        if with_those_behind not in self._own_foci:
+            wavelength = self.project.scene.design_wavelength  # [m]
+            self._own_foci[with_those_behind] = (
+                own_foci_with_those_behind(axis, index, wavelength)
+                if with_those_behind
+                else own_foci(axis.placed_elements()[index], wavelength)
+            )
+        staying = replace(axis, entries=axis.entries[:index]) if with_those_behind else without
+        for found in self._snapping.around.in_slot(
+            axis_path,
+            staying,
+            index,
+            self._own_foci[with_those_behind],
+            present + distance,
+            reach,
+            view,
+        ):
+            gap = axis.entries[index].gap + found.place - present  # [m]
+            gap = round_to_step(gap, SNAP_PRECISION)
+            moved = moved_along(axis, index, gap, with_those_behind)
+            if abs(moved.entries[index].gap - gap) <= SAME_PLACE:
+                place = AxisPlace(axis_path=axis_path, axis=moved, index=index)
+                text = _with_snaps(_gaps_text(place), (found.snap,))
+                return _placement_on(place, without, text, snaps=(found.snap,))
+        return None
 
     def _rotated(
         self, x: float, y: float, pixel_size: float, straight: bool, exact: bool
@@ -578,31 +737,29 @@ class NewNodeDrag:
     def __init__(self, project: Project, item: BuilderItem) -> None:
         self.project = project
         self._node = builder_node(item, project.scene, 0.0, 0.0)
-        self._axes = axes_without(project)
+        self._snapping = _Snapping(project, self._node)
         self.path = add_node(project, self._node).selection  # what it gets when it is dropped
 
     def placed_at(
-        self, x: float, y: float, pixel_size: float, straight: bool = False, exact: bool = False
+        self,
+        x: float,
+        y: float,
+        pixel_size: float,
+        straight: bool = False,
+        exact: bool = False,
+        view: View | None = None,
     ) -> Placement:
         """Where the node is with the cursor at a point [m]. The arguments are those of
         ``NodeDrag.placed_at``. ``straight`` has no meaning, as the node comes from nowhere. An
         Optical Axis stays at the left Edge, and the cursor only sets its height."""
-        scene = self.project.scene
-        step = tidy_step(scene.design_wavelength)  # [m]
         if not exact and (
-            snapped := _snapped_to_an_axis(
-                self._node, self._axes, (x, y), pixel_size, step, turn=True
-            )
+            snapped := self._snapping.on_an_axis((x, y), pixel_size, view, turn=True)
         ):
             return snapped
-        x, y = resting_point(scene, x, y, pixel_size, exact)  # [m]
-        if isinstance(self._node, OpticalAxis):
+        is_axis = isinstance(self._node, OpticalAxis)
+        if is_axis:
             x = self._node.pose.x
-        return Placement(
-            node=replace(self._node, pose=replace(self._node.pose, x=x, y=y)),
-            on_centre_line=not exact and y == scene.height / 2,
-            text=_position_text(x, y),
-        )
+        return self._snapping.free_placement((x, y), pixel_size, view, exact, in_x=not is_axis)
 
     def placed_in(self, view: View, pixel_size: float) -> Placement:
         """Where the node goes without being dragged: to the ``middle_of_view``, by the same rules.

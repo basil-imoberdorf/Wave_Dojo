@@ -161,7 +161,7 @@ def test_every_item_can_be_dropped_into_every_scene(open_window, path):
     before, area = window.document.project, shown_area(window)
     scene = before.scene
     step = tidy_step(scene.design_wavelength)
-    x, y = 0.3 * scene.width, 0.3 * scene.height  # [m]
+    x, y = 0.4 * scene.width, 0.3 * scene.height  # [m] nothing is near, so nothing attracts
     for index, item in enumerate(BuilderItem):
         view = window.views.views[index % 2]
         add_item(window, item, view, x, y)

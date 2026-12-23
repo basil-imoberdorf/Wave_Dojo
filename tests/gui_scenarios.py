@@ -18,6 +18,7 @@ Usage:
     python tests/gui_scenarios.py --new-machine [--offscreen]
     python tests/gui_scenarios.py --scope [--pictures FOLDER]
     python tests/gui_scenarios.py --axis [--tilt DEGREES] [--pictures FOLDER]
+    python tests/gui_scenarios.py --snapping [--tilt DEGREES] [--pictures FOLDER]
 
 Arguments:
     --project       Project file to open (str), default examples/plano_convex_lens.json
@@ -47,9 +48,10 @@ Arguments:
     --new-machine   start without a machine calibration instead (see below)
     --scope         try the Scope's window instead (see below)
     --axis          build and change an Optical Axis with the mouse instead (see below)
-    --tilt          with --axis: the angle of the axis [°] (float), default 0
-    --pictures      with --scope or --axis: save pictures of the windows there (str, path of a
-                    folder)
+    --snapping      build a beam expander by dragging alone instead (see below)
+    --tilt          with --axis or --snapping: the angle of the axis [°] (float), default 0
+    --pictures      with --scope, --axis or --snapping: save pictures of the windows there (str,
+                    path of a folder)
 
 Measures the acceptance criteria of WP1.10, which WP2.2 keeps:
     - the longest stall of the GUI event loop during the Precompute (a 5 ms timer's late ticks),
@@ -90,6 +92,10 @@ the real mouse.
 then attaching, moving with and without Shift, a limit, a thickness, detaching, and Undo of
 everything. With ``--pictures`` it saves the window before each release. It never moves the real
 mouse either, but the Builder needs a window that nothing covers.
+
+``--snapping`` does the same for WP3.13: a beam expander of two Lenses from the Builder, whose radii
+and distance are only dragged, a Point Source at the dot of a Lens, a node with the x of another
+one, and the eyepiece of the telescope.
 
 ``--new-machine`` opens the same Project with a calibration path that doesn't exist yet.
 """
@@ -135,6 +141,7 @@ def main() -> None:
     parser.add_argument("--previews", action="store_true")
     parser.add_argument("--scope", action="store_true")
     parser.add_argument("--axis", action="store_true")
+    parser.add_argument("--snapping", action="store_true")
     parser.add_argument("--tilt", type=float, default=0.0)
     parser.add_argument("--pictures", type=Path, default=None)
     arguments = parser.parse_args()
@@ -155,6 +162,8 @@ def main() -> None:
             report = try_scope(Path(folder), arguments.pictures)
         elif arguments.axis:
             report = try_axis(Path(folder), arguments.tilt, arguments.pictures)
+        elif arguments.snapping:
+            report = try_snapping(Path(folder), arguments.tilt, arguments.pictures)
         elif arguments.new_machine:
             report = start_on_a_new_machine(Path(folder))
         else:
@@ -1523,10 +1532,11 @@ def try_axis(user_folder: Path, tilt: float, pictures: Path | None) -> dict:
         undone = document.project.scene
         dragged("09_held", point(32, 0), point(32, 35))
         checks["35 px away it is still attached"] = document.project.scene == undone
-        dragged("10_detaching", point(32, 0), point(34, 60))
+        beside = point(34, 80)  # nothing is near, so nothing attracts
+        dragged("10_detaching", point(32, 0), beside)
         free = NodePath(NodeGroup.OPTICAL_ELEMENTS, 1)
         checks["it is detached and selected"] = document.selection == free
-        dragged("11_before_attaching", point(34, 60), point(8, 20))
+        dragged("11_before_attaching", beside, point(8, 20))
         checks["20 px away it stays free"] = document.selection == free
         dragged("12_attaching", point(8, 20), point(8, 4))
         checks["it is attached before the others"] = document.selection == NodePath(
@@ -1546,6 +1556,201 @@ def try_axis(user_folder: Path, tilt: float, pictures: Path | None) -> dict:
         picture("13_axis_removed")
         checks["the elements are still there"] = len(document.project.scene.optical_elements) == 3
         desk.wait_until(desk.shows_the_present_scene)
+        report["status"] = "ok" if all(checks.values()) else "some checks failed"
+        for name, passed in checks.items():
+            checks[name] = bool(passed)
+    finally:
+        desk.close()
+    return report
+
+
+# ============================================
+# SNAPPING
+# ============================================
+
+
+def try_snapping(user_folder: Path, tilt: float, pictures: Path | None) -> dict:
+    """Snapping to focal points and positions, used as a user would, on an axis at an angle [°].
+    Returns the report: what was checked, and whether it was so."""
+    import math
+
+    from gui_mouse import carry_item, drop_item, move, position, press, release
+    from PySide6.QtCore import QPointF, Qt
+
+    from wave_dojo.app import (
+        BuilderItem,
+        MarkKind,
+        NodeGroup,
+        NodePath,
+        lens_system,
+        new_project,
+        node_at,
+        place_node,
+        scene_focal_marks,
+    )
+    from wave_dojo.model import Pose
+    from wave_dojo.model.project_json import save_project
+
+    sys.path.insert(0, str(ROOT / "studies"))
+    import showcases
+
+    desk = EditingDesk(user_folder, copied_calibration(user_folder), new_project(1800))
+    window, document = desk.window, desk.window.document
+    view = window.views.field_view
+    axis_path = NodePath(NodeGroup.OPTICAL_ELEMENTS, 0)
+    first, second = (replace(axis_path, attached_index=index) for index in (0, 1))
+    no_key = Qt.KeyboardModifier.NoModifier
+    shift, alt = Qt.KeyboardModifier.ShiftModifier, Qt.KeyboardModifier.AltModifier
+    checks: dict[str, bool] = {}
+    texts: dict[str, str] = {}  # what the status bar said before each release
+    numbers: dict[str, float] = {}
+    report: dict = {"status": "failed", "checks": checks, "texts": texts, "numbers": numbers}
+
+    def picture(name: str) -> None:
+        desk.wait(0.15)
+        texts[name] = window.statusBar().currentMessage()
+        if pictures is not None:
+            pictures.mkdir(parents=True, exist_ok=True)
+            window.grab().save(str(pictures / f"{name}.png"))
+
+    def point(along: float, pixels: float = 0.0) -> QPointF:
+        """At a distance along the axis [m] and across it [px], in the view [px]."""
+        axis = node_at(document.project, axis_path)
+        return position(view, *axis.pose.to_scene(along, pixels * view.scale() * 1e-6))
+
+    def drop(name: str, item, *ends: QPointF) -> None:
+        carry_item(window, item, view, *ends)
+        picture(name)
+        drop_item(window, item, view, ends[-1])
+
+    def dragged(name: str, start: QPointF, end: QPointF, keys=no_key) -> None:
+        press(view, start, keys)
+        move(view, start + (end - start) / 2, keys)
+        move(view, end, keys)
+        picture(name)
+        release(view, end, keys)
+        desk.wait(0.05)
+
+    def system(begin: int = 0, end: int | None = None):
+        axis = node_at(document.project, axis_path)
+        return lens_system(axis, document.project.scene.design_wavelength, begin, end)
+
+    def middle_of(path) -> float:
+        """Where an attached element is along the axis [m]."""
+        axis = node_at(document.project, axis_path)
+        pose = axis.placed_elements()[path.attached_index].pose
+        return axis.pose.to_local(pose.x, pose.y)[0]
+
+    def exactly_afocal() -> bool:
+        """Whether the focal points of both Lenses meet within 10⁻¹² m."""
+        front, rear = system(0, 1), system(1)
+        way = rear.front_vertex - rear.distance_before - front.rear_vertex  # [m]
+        return abs(way - front.distance_behind) < 1e-12 and system().is_afocal
+
+    try:
+        window.start()
+        window.activateWindow()
+        height = document.project.scene.height  # [m]
+        near = position(view, 40e-6, height / 2) + QPointF(0, 4)
+        drop("01_new_axis", BuilderItem.OPTICAL_AXIS, near)
+        if tilt:
+            pose = Pose(5e-6, 0.12 * height, math.radians(tilt))
+            document.apply(place_node(document.project, axis_path, pose))
+
+        # A beam expander: nothing but five drags
+        drop("02_beam", BuilderItem.GAUSSIAN_BEAM, point(4e-6, 4))
+        drop("03_first_lens", BuilderItem.ASPHERIC_LENS, point(12e-6, 4))
+        front = system()
+        far = front.rear_vertex + front.distance_behind + 38e-6  # [m] 5 µm too far
+        drop("04_second_lens_beside", BuilderItem.BICONVEX_LENS, point(far, 3))
+        checks["it is no expander yet"] = not system().is_afocal
+        document.select(second)
+        axis = node_at(document.project, axis_path)
+        rear = system(1)
+        gap = front.distance_behind + rear.distance_before  # [m]
+        numbers["afocal gap [µm]"] = gap * 1e6
+        way = gap - axis.entries[1].gap  # [m]
+        pixel = view.scale() * 1e-6  # [m]
+        start = middle_of(second)  # [m]
+        dragged("05_expander", point(start, 30), point(start + way + 4 * pixel, 30))
+        checks["dragging makes it exactly afocal"] = exactly_afocal()
+        document.select(axis_path)
+        checks["the axis says afocal"] = "afocal" in repr(window._derived_values())
+        numbers["magnification [-]"] = system().magnification
+        desk.wait_until(desk.shows_the_present_scene)
+        window.player.pause()
+        window.player.seek(window.result.last_step)
+        desk.wait(0.5)
+        picture("06_waves")
+        afocal = document.project.scene
+        document.select(second)
+        start = middle_of(second)
+        dragged("07_away", point(start, 30), point(start + 3e-6, 30))
+        dragged("08_back_with_alt", point(start + 3e-6, 30), point(start + 4 * pixel, 30), alt)
+        checks["Alt switches it off"] = not exactly_afocal()
+        window.undo()
+        dragged("09_back_with_shift", point(start + 3e-6, 30), point(start - 4 * pixel, 30), shift)
+        checks["and back again"] = exactly_afocal()
+        window.undo()
+        window.undo()
+        checks["every drag was one Edit"] = document.project.scene == afocal
+        document.select(first)
+        start = middle_of(first)
+        dragged("10_the_front_one", point(start, 30), point(start - 2e-6, 30))
+        dragged("11_the_front_one_back", point(start - 2e-6, 30), point(start + 4 * pixel, 30))
+        checks["the front one can do it as well"] = exactly_afocal()
+
+        # a Point Source at the dot of a Lens, and a Probe with the same x as another node
+        document.select(axis_path)
+        window.delete_action.trigger()
+        drop("12_free_lens", BuilderItem.BICONVEX_LENS, position(view, 50e-6, 0.4 * height))
+        dot = next(
+            mark
+            for mark in scene_focal_marks(document.project.scene)
+            if mark.kind is MarkKind.EXPECTED_FOCUS
+        )
+        at_dot = position(view, dot.x, dot.y)
+        drop("13_point_source", BuilderItem.POINT_SOURCE, at_dot + QPointF(4, 3))
+        pose = node_at(document.project, document.selection).pose
+        checks["the Point Source is at the dot"] = math.dist((pose.x, pose.y), (dot.x, dot.y)) < (
+            1e-12
+        )
+        drop("14_same_x", BuilderItem.CIRCLE, position(view, 50e-6, 0.85 * height) + QPointF(5, 0))
+        checks["the circle has the x of the Lens"] = math.isclose(
+            node_at(document.project, document.selection).pose.x,
+            node_at(document.project, axis_path).pose.x,
+            abs_tol=1e-15,
+        )
+
+        # the eyepiece of the telescope, with the automatic Precompute off
+        telescope = showcases.telescope_project("gaussian", ("straight",), 10)
+        axis = node_at(telescope, axis_path)
+        entries = list(axis.entries)
+        entries[3] = replace(entries[3], gap=310e-6)
+        telescope = replace(
+            telescope,
+            scene=replace(
+                telescope.scene, optical_elements=(replace(axis, entries=tuple(entries)),)
+            ),
+            simulation=replace(telescope.simulation, auto_precompute=False),
+        )
+        path = user_folder / "telescope.json"
+        save_project(telescope, path)
+        window.file_menu._open(path)  # without asking about the changes so far
+        desk.wait(0.2)
+        eyepiece = replace(axis_path, attached_index=3)
+        document.select(eyepiece)
+        pixel = view.scale() * 1e-6  # [m]
+        start = middle_of(eyepiece)
+        end = start + 19.72e-6 + 4 * pixel  # [m]
+        dragged("15_eyepiece", point(start, 0), point(end, 0), shift)
+        numbers["telescope gap [µm]"] = node_at(document.project, axis_path).entries[3].gap * 1e6
+        checks["the eyepiece ends at 329.72 µm"] = np.isclose(
+            numbers["telescope gap [µm]"], 329.72, atol=0.005
+        )
+        document.select(axis_path)
+        picture("16_telescope")
+        checks["the telescope says afocal"] = "afocal" in repr(window._derived_values())
         report["status"] = "ok" if all(checks.values()) else "some checks failed"
         for name, passed in checks.items():
             checks[name] = bool(passed)
