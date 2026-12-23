@@ -112,7 +112,7 @@ The package in brackets has the details in `docs/plan/M2.md`.
 
 **First part: the waves follow an edit at once.** Goal: from an edit to the new waves in about 0.1 to 0.15 s at 1024² and 0.13 to 0.6 s at 2048², instead of 0.85 and 1.9 s. A native CUDA solver replaces Taichi ([ADR 0007](adr/0007-native-cuda-solver-replaces-taichi.md)). Planned with the user on 2026-12-22, **done 2026-12-23** (WP3.1 to WP3.6).
 
-**Second part: optical design** (WP3.7 to WP3.17, below). Goal: build a real optical instrument with the mouse.
+**Second part: optical design** (WP3.7 to WP3.18, below). Goal: build a real optical instrument with the mouse.
 
 **Decided with the user**
 - **Checkpoints stay in GPU memory, and only there.** Solver and Checkpoints may take what is free, except 1 GB, which stays free (until WP3.3 also at most 5 GB, see its notes). If that isn't enough there are fewer Checkpoints, never some in host RAM.
@@ -1094,7 +1094,7 @@ Goal: build a real optical instrument with the mouse, and see what each of its p
   - **Dimensional check:** reach [px] · [m/px] = [m]. Gap where focal points meet: present Gap [m] + place along the axis [m] − present place [m] = [m]. Directions, sines and cosines [–]. Defocus: curvature of the phase [rad] / 2π = [–], in wavelengths.
 
 ### WP3.14: Showcases and acceptance
-- [ ] **Status**: built 2026-12-23, waits for the user's rebuild of the telescope
+- [x] **Status**: done (2026-12-23)
 - **Depends on:** WP3.7 to WP3.13
 - **Deliverables:**
   1. **Both showcases** as example files, made by `examples/make_examples.py`. The triplet comes with the single Lens, switched off, and a Probe in the image plane. The telescope is the variant that the user chose after WP3.7: Gaussian Beams with w₀ = 13 µm, one star at a time (the other one switched off), a Scene of 462 × 60 µm and 1400 Periods.
@@ -1107,6 +1107,7 @@ Goal: build a real optical instrument with the mouse, and see what each of its p
   - **The user rebuilds the telescope from the table in WP3.7, without help.** At the end the axis says "afocal", and a beam at 2° leaves at about 8.6°, upside down. What was awkward is fixed here or noted for M4.
   - All tests pass, and the targets of SPEC §8 hold.
 - **Notes:**
+  - **The user rebuilt the telescope by hand on 2026-12-23.** The axis says "afocal", magnification −4.332. At their Design Wavelength of 450 nm the table gives −4.289. The rest comes from a Gap of 0.34 µm that was left between Lens 4 and Lens 5 without anybody noticing. Calculated for light along the axis, this film of air reflects 18% (cemented: 0.1%), nearly the most that it can. What was awkward is WP3.18. In the saved file the beam runs along the axis, so the 2° beam isn't checked in it.
   - **Trial guide for the user:**
     1. *File → Examples → Telescope*, press Play, and look at it. Select *Telescope* in the tree: it says "afocal", magnification −4.3. Then the *Cooke triplet*: switch the triplet off and the single Lens on, with the eyes in the tree, and watch the Scope.
     2. *File → New*. Scene 462 × 60 µm, duration 1400 Periods. Switch *Automatic* off (bottom right) until the Lenses are in place.
@@ -1313,6 +1314,29 @@ Goal: build a real optical instrument with the mouse, and see what each of its p
     - Zoom in, drag the left Edge, and undo it: does the picture stay where it is?
     - Is the text in the status bar short enough to read during the drag?
   - **Dimensional check:** size and shift: [m] ± [m], tidy steps · step [m] = [m]. Off the cells: shift [m] / dx [m] = [–]. Zones: [px] · zoom [m/px] = [m]. Displacement of images: [m] / 10⁻⁶ m per µm = [µm], the unit of the view. No new physical quantity.
+
+### WP3.18: Docking signs, and focal marks that say whose they are
+- [ ] **Status**: open
+- **Depends on:** WP3.12, WP3.13
+- **Wished by the user on 2026-12-23**, after rebuilding the telescope:
+  - *Docking:* a small symbol like "=" that crosses the edge where Lenses connect. While dragging it becomes green when letting go would dock, and red when it would lead to a collision or the surfaces don't match.
+  - *Focal marks:* the ring that aligns foci is there, but the pale crosshairs beside it don't overlap, which is confusing, and they have no dot. It isn't clear whether a click on the first Lens of a group shows the focus of the whole cemented group. "Maybe if the optical axis is clicked then all involved foci are displayed, where combined ones are in a different colour and the individual ones also different colour, such that it is possible to see which is from which."
+- **How it is today:** a selected Lens on an axis shows its own marks, as if it stood alone in air, also inside a cemented group. The ring stands where the *common* focal points of the Lenses on both sides meet, and those have no marks. Pale crosshairs are virtual focal points. They have no dot, because no light comes together there.
+- **Deliverables:**
+  1. **A sign at every place where two neighbours on an axis touch**, across their common edge: cemented, or touching at the vertices with surfaces that don't match. A Gap that is nearly but not quite 0 must be told from a real contact.
+  2. **During a drag** the sign shows at the edge that would touch: green if the release docks both, red if the surfaces don't match or the elements would collide. The status bar says which.
+  3. **Contact attracts:** within the usual reach of 6 px a dragged element snaps to a Gap of exactly 0, also when it is dropped or attached. Alt switches it off.
+  4. **A cemented group counts as one Lens:** its members show the marks of the group.
+  5. **With the axis selected, all foci show:** those of all Lenses together in one colour, and those of each single Lens or cemented group in a colour of its own, with something at the Lens that says whose they are.
+  6. **During a drag that aligns foci,** the two common focal points that the ring is about are visible as marks, so that one sees them meet.
+- **Watch out:**
+  - The telescope shows 3 µm of glass on 6 px. Signs and marks must stay readable there and not hide the waves, and the seven Lenses must not bring back 28 marks (four groups: objective, two halves of the eyepiece).
+  - Green, red, pink, amber, violet, cyan and the Probes' colours have meanings already. Red against green alone doesn't work for everybody, so the shape has to differ too.
+- **Acceptance:**
+  - In the user's telescope the sign is missing between Lens 4 and Lens 5 (Gap 0.34 µm) and there between all others that are cemented. Dragging Lens 5 with Shift closes it to exactly 0.
+  - Green, red and nothing are right for: cemented, touching with other radii, colliding, apart, switched off, on a tilted axis, with Shift.
+  - The marks of a group are those of `lens_system` for its members. When the ring shows, two marks lie on each other within 10⁻¹² m.
+  - No drag gets slower than 60 Frames per second.
 
 ## M4: Colour and accuracy upgrades (outline)
 
