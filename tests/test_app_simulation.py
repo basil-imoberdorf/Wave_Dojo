@@ -451,9 +451,15 @@ def test_seeking_takes_under_0_1_s_at_2048(simulation_2048):
     )
 
 
-def example_project(name: str, visible_cells: int) -> Project:
-    """An example Project with its cell size changed to give visible_cells across its width."""
+SHOWCASES = ("cooke_triplet", "telescope")
+
+
+def example_project(name: str, visible_cells: int | None) -> Project:
+    """An example Project with its cell size changed to give visible_cells across its width. None:
+    as it is in the file."""
     project = load_project(EXAMPLES_FOLDER / f"{name}.json")
+    if visible_cells is None:
+        return project
     scene = replace(project.scene, cell_size=project.scene.width / visible_cells)
     return replace(project, scene=scene)
 
@@ -461,7 +467,9 @@ def example_project(name: str, visible_cells: int) -> Project:
 @pytest.mark.performance
 @pytest.mark.parametrize(
     ("name", "visible_cells"),
-    [(name, size) for size in (1024, 2048) for name in EXAMPLE_NAMES]
+    [(name, size) for size in (1024, 2048) for name in EXAMPLE_NAMES if name not in SHOWCASES]
+    # wide and flat: 1024 cells across are too few for the wavelength
+    + [(name, None) for name in SHOWCASES]
     + [("plano_convex_lens", 4096)]
     # sizes for which the calibration has no grid
     + [("plano_convex_lens", 1500), ("concave_mirror", 3000)],
@@ -474,8 +482,9 @@ def test_the_precompute_time_estimate_holds_for_the_examples(simulation_2048, na
     simulation_2048.precompute(project)
     times = [simulation_2048.precompute(project).elapsed_time for _ in range(5)]  # [s]
     measured = statistics.median(times)  # [s]
+    size = f"{visible_cells}²" if visible_cells else "its own size"
     print(
-        f"{name} at {visible_cells}², {estimate.total_steps} steps, "
+        f"{name} at {size}, {estimate.total_steps} steps, "
         f"{estimate.checkpoint_plan.checkpoint_count} Checkpoints: estimated "
         f"{estimate.precompute_time * 1e3:.0f} ms, measured {measured * 1e3:.0f} ms "
         f"({min(times) * 1e3:.0f} to {max(times) * 1e3:.0f}): "

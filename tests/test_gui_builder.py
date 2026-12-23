@@ -162,8 +162,9 @@ def test_every_item_can_be_dropped_into_every_scene(open_window, path):
     scene = before.scene
     step = tidy_step(scene.design_wavelength)
     x, y = 0.4 * scene.width, 0.3 * scene.height  # [m] nothing is near, so nothing attracts
+    views = window.views.visible_views  # the telescope shows only the Intensity
     for index, item in enumerate(BuilderItem):
-        view = window.views.views[index % 2]
+        view = views[index % len(views)]
         add_item(window, item, view, x, y)
         project, selection = window.document.project, window.document.selection
         node = node_at(project, selection)
