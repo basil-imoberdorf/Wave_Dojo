@@ -50,6 +50,10 @@ While the new waves are being computed, the old ones are shown in grey with stri
 - **Cooke triplet:** three Lenses that make a flat image, and a single Lens to exchange them with.
 - **Telescope:** a cemented objective and an eyepiece of four Lenses. The light of a star that arrives at 2° leaves at about 8.6°, on the other side of the axis.
 
+![The Cooke triplet: a straight and a 20° beam meet in the image plane, where a Probe lies. The Scope plots both foci](docs/images/cooke_triplet.png)
+
+![The telescope: the light of a star at 2° leaves the eyepiece downwards, at a larger angle](docs/images/telescope.png)
+
 ## For development
 
 - Design: [docs/SPEC.md](docs/SPEC.md)
