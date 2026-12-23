@@ -10,7 +10,8 @@ and it lies f (1 − (n − 1) t / (n R₁)) behind the rear vertex. For light f
 Lens is turned around: −R₂ and −R₁ take the places of R₁ and R₂. The focal length f is the same, but
 not the distance from the glass. That of a mirror lies |R|/2 in front of a concave one and behind a
 convex one. Where the light only seems to come from the focal point, it is *virtual*, and its
-distance here is negative.
+distance here is negative. Conic constants change nothing about it, because close to its vertex
+every surface is like a circle.
 
 **Expected focus:** where the brightest point should really be (``expected_focus.py``). Only for a
 focal point that isn't virtual.
@@ -51,8 +52,10 @@ def _lens_focal_point(lens: Lens, index: float, wavelength: float, front: bool):
     thickness = lens.centre_thickness  # [m]
     # as the light meets them, with x along its way [m]
     first, second = lens.radius_1, lens.radius_2
+    conics = lens.conic_1, lens.conic_2  # [-]
     if not front:
         first, second = -second, -first
+        conics = conics[::-1]
     power = (index - 1) * (
         1 / first - 1 / second + (index - 1) * thickness / (index * first) / second
     )  # [1/m]
@@ -64,7 +67,7 @@ def _lens_focal_point(lens: Lens, index: float, wavelength: float, front: bool):
     if distance > 0:
         half_aperture = lens.clear_aperture / 2  # [m]
         expected = expected_focus_of_lens(
-            first, second, thickness, half_aperture, index, wavelength
+            first, second, thickness, half_aperture, index, wavelength, *conics
         )
     along = 1.0 if front else -1.0  # [-] the way of the light, on the local x axis
     return FocalPoint(
@@ -83,7 +86,9 @@ def _mirror_focal_point(mirror: CurvedMirror, wavelength: float) -> FocalPoint |
     distance = -mirror.radius / 2  # [m] R < 0 is concave toward the light
     expected = None
     if distance > 0:
-        expected = expected_focus_of_mirror(-mirror.radius, mirror.clear_aperture / 2, wavelength)
+        expected = expected_focus_of_mirror(
+            -mirror.radius, mirror.clear_aperture / 2, wavelength, mirror.conic
+        )
     vertex = -mirror.thickness / 2  # [m]
     return FocalPoint(
         from_front=True,

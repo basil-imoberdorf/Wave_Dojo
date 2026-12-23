@@ -70,7 +70,7 @@ def typed(micrometres):
     return math.inf if micrometres == math.inf else float(f"{float(micrometres):.12f}e-6")
 
 
-def lens(radius_1=20.0, radius_2=-20.0, thickness=6.0, aperture=20.0, angle=0.0):
+def lens(radius_1=20.0, radius_2=-20.0, thickness=6.0, aperture=20.0, angle=0.0, **conics):
     """All in µm. Infinity stays infinity."""
     return Lens(
         pose=Pose(X, Y, angle),
@@ -79,6 +79,7 @@ def lens(radius_1=20.0, radius_2=-20.0, thickness=6.0, aperture=20.0, angle=0.0)
         centre_thickness=typed(thickness),
         clear_aperture=typed(aperture),
         material=GLASS,
+        **conics,
     )
 
 
@@ -271,6 +272,45 @@ def test_bending_a_surface_through_flat(kind, angle):
     assert np.all(steps < 0) and steps.min() / steps.max() < 1.1  # evenly, without a jump
 
 
+@pytest.mark.parametrize("conic", [-1.0, -2.25, -6.0, -0.5, 0.8])
+@pytest.mark.parametrize("kind", ["front", "rear", "mirror"])
+def test_bending_a_conic_surface_keeps_its_conic_constant(kind, conic):
+    """The new surface h² = 2 R s − (1 + K) s² goes through the handle, which has moved with the
+    cursor."""
+    if kind == "mirror":
+        node = CurvedMirror(
+            pose=Pose(X, Y, 0.7),
+            radius=30 * UM,
+            conic=conic,
+            clear_aperture=20 * UM,
+            thickness=2 * UM,
+        )
+        quantity, vertex_x = "radius", -1.0
+    elif kind == "front":  # the other surface has another conic constant
+        node = lens(30.0, 40.0, 12.0, angle=0.7, conic_1=conic, conic_2=0.3)
+        quantity, vertex_x = "radius_1", -6.0
+    else:
+        node = lens(-30.0, 30.0, 12.0, angle=0.7, conic_1=0.3, conic_2=conic)
+        quantity, vertex_x = "radius_2", 6.0
+    handle = handle_of(node, quantity)
+    x, y = (value / UM for value in node.pose.to_local(handle.x, handle.y))
+    sag = x - vertex_x
+    assert abs(y) == pytest.approx(7.0)
+    assert 60 * sag - (1 + conic) * sag**2 == pytest.approx(49.0)  # it is on the surface
+    for shift in (0.6, 0.1, -0.7, -1.3, -2.1):  # [µm], through flat
+        radius, placed = bent(node, quantity, shift, exact=True)
+        new = sag + shift
+        assert 2 * radius * new - (1 + conic) * new**2 == pytest.approx(49.0)
+        assert "(limit)" not in placed.text
+        assert replace(placed.node, **{quantity: getattr(node, quantity)}) == node
+        # rounded, it stays below the cursor within half a pixel, or half a tidy step of the radius
+        rounded, placed = bent(node, quantity, shift)
+        follows = placed.shape_handle
+        local_x, _ = (value / UM for value in node.pose.to_local(follows.x, follows.y))
+        assert abs(local_x - vertex_x - new) < max(0.55 * NEAR / UM, 0.06 * new**2 * 2 / 49)
+        assert abs(rounded - radius) < 0.051 * max(abs(radius), 1.0)
+
+
 @pytest.mark.parametrize("pixel_size", [FAR, NEAR])
 def test_flat_attracts_from_a_few_pixels_away(pixel_size):
     node = lens(math.inf, math.inf)
@@ -323,6 +363,45 @@ def test_a_surface_can_be_bent_to_a_half_circle():
             radius, placed = bent(thick, quantity, shift * far)
             assert radius == pytest.approx(shift * 10.0, rel=1e-12)
             assert placed.text.endswith("(limit)")
+
+
+def test_a_conic_surface_can_be_bent_as_far_as_its_curve_goes():
+    """An ellipse spans the aperture of 20 µm down to |R| = √(1 + K) · 10 µm. A parabola and a
+    hyperbola end nowhere, and stop at the smallest size, a tidy step."""
+    for conic, smallest in ((3.0, 20.0), (0.44, 12.0), (-0.75, 5.0), (-1.0, 0.1), (-2.0, 0.1)):
+        for sign in (1, -1):
+            node = lens(100.0, 100.0, 9000.0, conic_1=conic, conic_2=conic)
+            if smallest == 0.1:
+                node = replace(node, clear_aperture=typed(20))
+            for quantity in ("radius_1", "radius_2"):
+                for far in (800, 1e6):
+                    radius, placed = bent(node, quantity, sign * far)
+                    assert radius == pytest.approx(sign * smallest, rel=1e-9), (conic, far)
+                    assert placed.text.endswith("(limit)")
+    # like a circle, it follows the cursor back from there without a jump
+    node = lens(100.0, math.inf, 40.0, conic_1=-0.75)
+    radii = [
+        bent(node, "radius_1", shift, exact=True)[0] for shift in np.arange(0, 60, 0.25).tolist()
+    ]
+    assert all(later <= earlier + 1e-9 for earlier, later in zip(radii, radii[1:], strict=False))
+    assert radii[-1] == pytest.approx(5.0, rel=1e-9)
+
+
+@pytest.mark.parametrize("conic", [0.0, 0.7, -0.4])
+def test_a_surface_that_is_bent_to_its_limit_can_be_dragged_again(conic):
+    """There, rounding could make the present radius too small for the aperture, also of a half
+    circle."""
+    generator = np.random.default_rng(5)
+    for _ in range(60):
+        aperture = float(generator.uniform(3, 30))
+        thick = lens(400.0, math.inf, 90.0, aperture, conic_1=conic)
+        node = bent(thick, "radius_1", 500.0, exact=True)[1].node
+        limit = math.sqrt(1 + conic) * aperture / 2
+        assert node.radius_1 / UM == pytest.approx(limit, rel=1e-9)
+        for shift in (0.0, 1e-9, 0.3, 40.0):
+            for exact in (False, True):
+                again, _ = bent(node, "radius_1", shift, exact=exact)
+                assert again == pytest.approx(limit, abs=0.11)
 
 
 def test_surfaces_do_not_cross():
@@ -533,6 +612,17 @@ def test_a_node_can_be_moved_by_its_middle_at_every_zoom(kind, angle):
         for index, point in enumerate(points):
             for other in points[:index]:
                 assert math.dist(point, other) >= 0.999 * HANDLE_DISTANCE * pixel_size
+
+
+def test_a_deep_mirror_can_be_bent_only_when_its_handle_is_clear_of_its_middle():
+    """The handle on the front of a Parabolic Mirror passes close by the node's middle, which moves
+    the whole node. It waits until the user zooms in, and its other handles don't."""
+    node = item(BuilderItem.PARABOLIC_MIRROR)
+    handle = handle_of(node, "radius")
+    away = math.hypot(handle.x - X, handle.y - Y)  # [m]
+    for pixels, shown in ((CLEAR_CENTRE * 0.98, False), (CLEAR_CENTRE * 1.02, True)):
+        found = {each.quantity for each in shown_handles(node, away / pixels)}
+        assert found == {"clear_aperture", "thickness"} | ({"radius"} if shown else set())
 
 
 def test_a_small_node_has_no_shape_handles():

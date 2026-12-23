@@ -1,6 +1,7 @@
 """Impossible states are rejected with clear messages when model objects are built (WP1.2)."""
 
 import math
+from dataclasses import replace
 
 import pytest
 
@@ -233,6 +234,56 @@ def test_lens_edge_thickness():
 def test_curved_mirror_radius_smaller_than_half_aperture_is_rejected():
     with pytest.raises(ProjectError, match="half the clear_aperture"):
         CurvedMirror(pose=Pose(), radius=-2e-6, clear_aperture=5e-6, thickness=1e-6)
+
+
+@pytest.mark.parametrize("conic", [math.nan, math.inf, "0", None])
+def test_a_conic_constant_is_a_finite_number(conic):
+    for name in ("conic_1", "conic_2"):
+        with pytest.raises(ProjectError, match=rf"Lens\.{name}"):
+            make_lens(**{name: conic})
+    with pytest.raises(ProjectError, match=r"CurvedMirror\.conic"):
+        CurvedMirror(radius=-9e-6, clear_aperture=5e-6, thickness=1e-6, conic=conic)
+
+
+def test_a_conic_surface_has_to_reach_the_rim():
+    """The curve ends where (1 + K) h² = R²: a circle at R, an ellipse with K = 3 at R / 2, one with
+    K = −0.75 at 2 R, and a parabola or hyperbola nowhere."""
+
+    def mirror(radius, conic, half_aperture):
+        return CurvedMirror(
+            radius=radius, conic=conic, clear_aperture=2 * half_aperture, thickness=1e-6
+        )
+
+    for conic, reach in ((0.0, 1.0), (3.0, 0.5), (-0.75, 2.0)):
+        for radius in (8e-6, -8e-6):
+            half_aperture = reach * abs(radius)  # [m]
+            assert mirror(radius, conic, half_aperture).conic == conic
+            with pytest.raises(ProjectError, match=r"CurvedMirror\.radius .*half the\s+clear_aper"):
+                mirror(radius, conic, half_aperture * 1.0001)
+    for conic in (-1.0, -1.0001, -50.0):
+        mirror(-1e-6, conic, 100e-6)
+    with pytest.raises(
+        ProjectError, match=r"Lens\.radius_2 .* too small for Lens\.conic_2 \(4\.0\)"
+    ):
+        make_lens(conic_1=4.0, conic_2=4.0, radius_1=math.inf, clear_aperture=10e-6)
+    # a flat surface has no use for its conic constant, and keeps it
+    assert make_lens(radius_1=math.inf, conic_1=1e6).conic_1 == 1e6
+
+
+def test_the_edge_thickness_with_conic_surfaces():
+    """A parabola has the sag h² / 2R, and h² = 2 R s − (1 + K) s² with K = −5, R = 5 µm, s = 1 µm
+    is at h² = 14 µm²."""
+    lens = make_lens(
+        radius_1=9e-6,
+        conic_1=-1.0,
+        radius_2=-5e-6,
+        conic_2=-5.0,
+        clear_aperture=2 * math.sqrt(14) * 1e-6,
+        centre_thickness=3e-6,
+    )
+    assert lens.edge_thickness == pytest.approx((3 - 14 / 18 - 1) * 1e-6, rel=1e-12)
+    with pytest.raises(ProjectError, match="edge thickness"):
+        replace(lens, centre_thickness=1.7e-6)
 
 
 # ============================================

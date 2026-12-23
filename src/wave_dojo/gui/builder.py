@@ -57,10 +57,20 @@ DESCRIPTIONS = {
     BuilderItem.MENISCUS_LENS: (
         "Both sides are curved the same way, the left one more. Brings parallel light to a focus."
     ),
+    BuilderItem.ASPHERIC_LENS: (
+        "Flat on the left, a hyperbola on the right. Brings all parallel light from the left to "
+        "one point, also from far off its axis, where a circle would miss it. Its conic constant "
+        "is −n², and it stays as it is when you choose another glass or Design Wavelength. "
+        "Then change it, too."
+    ),
     BuilderItem.CONCAVE_MIRROR: (
         "Hollow on the left. Sends parallel light from the left back to a focus."
     ),
     BuilderItem.CONVEX_MIRROR: "Bulges to the left. Spreads the light that it sends back.",
+    BuilderItem.PARABOLIC_MIRROR: (
+        "Hollow on the left, as a parabola. Sends all parallel light from the left back to one "
+        "point, also from far off its axis, where a circle would miss it."
+    ),
     BuilderItem.RECTANGLE: f"A block of glass. {_MATERIALS}",
     BuilderItem.CIRCLE: f"A disc of glass. {_MATERIALS}",
     BuilderItem.ELLIPSE: f"An oval of glass. {_MATERIALS}",

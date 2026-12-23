@@ -13,6 +13,10 @@ away than that from the simulated brightest point in every case here, so it woul
 **What the calculation leaves out** is small here, as the Fresnel numbers a²/(λ f) are 8 or more and
 the rims thin. For less, the simulated focus lies closer to the Lens by up to 3% of f, on any grid
 (WP2.11 notes), since a wave is weaker along a rim, and near the ends of a Line Source.
+
+**The Aspheric Lens** (WP3.9) has no aberration for light from its flat side, so its brightest point
+is close to its focal point, which there can't be told from the Expected focus on this grid. What it
+is made for is tested instead: it is brighter than the same Lens with a circle.
 """
 
 import math
@@ -47,13 +51,14 @@ GLASS = CustomIndexMaterial(refractive_index=1.5)
 SIDE_MARGIN = 10 * WAVELENGTH  # [m] between the rim and the Edges
 
 
-def lens(radius_1: float, radius_2: float, half_aperture: float) -> Lens:
+def lens(radius_1: float, radius_2: float, half_aperture: float, conic_2: float = 0.0) -> Lens:
     """A Lens with the given sizes [wavelengths], and a rim 1 wavelength thick."""
-    bulge = surface_sag(radius_1, half_aperture) - surface_sag(radius_2, half_aperture)
+    bulge = surface_sag(radius_1, half_aperture) - surface_sag(radius_2, half_aperture, conic_2)
     return Lens(
         pose=Pose(0.0, 0.0),
         radius_1=radius_1 * WAVELENGTH,
         radius_2=radius_2 * WAVELENGTH,
+        conic_2=conic_2,
         centre_thickness=(bulge + 1) * WAVELENGTH,
         clear_aperture=2 * half_aperture * WAVELENGTH,
         material=GLASS,
@@ -127,16 +132,17 @@ def brightest(x: np.ndarray, wave: np.ndarray) -> float:
     return x[peak] + 0.5 * (left - right) / (left - 2 * middle + right) * (x[1] - x[0])
 
 
-def compare_lens(
+def wave_behind(
     solver_class: type[Solver], element: Lens, cells_per_wavelength: float
-) -> tuple[float, float, float]:
-    """(textbook, expected, simulated) distance [m] of the focus behind a Lens for light along
+) -> tuple[np.ndarray, np.ndarray]:
+    """The distances from the rear vertex [m] of a Lens, and the wave [u] there, for light along
     +x."""
     behind = focal_points(element, WAVELENGTH)[0]
     half_aperture = element.clear_aperture / 2  # [m]
-    front = 6 * WAVELENGTH + max(0.0, -surface_sag(element.radius_1, half_aperture))  # [m] vertex
+    front_sag = surface_sag(element.radius_1, half_aperture, element.conic_1)  # [m]
+    front = 6 * WAVELENGTH + max(0.0, -front_sag)  # [m] vertex
     rear = front + element.centre_thickness  # [m] vertex
-    rim = rear + max(0.0, surface_sag(element.radius_2, half_aperture))  # [m]
+    rim = rear + max(0.0, surface_sag(element.radius_2, half_aperture, element.conic_2))  # [m]
     width = rear + behind.distance + 15 * WAVELENGTH  # [m]
     height = element.clear_aperture + 2 * SIDE_MARGIN  # [m]
     placed = _at(element, (front + rear) / 2, height / 2)
@@ -149,7 +155,17 @@ def compare_lens(
         (rim + WAVELENGTH, width - WAVELENGTH),
         cells_per_wavelength,
     )
-    return behind.distance, behind.expected_distance, brightest(x, wave) - rear
+    return x - rear, wave
+
+
+def compare_lens(
+    solver_class: type[Solver], element: Lens, cells_per_wavelength: float
+) -> tuple[float, float, float]:
+    """(textbook, expected, simulated) distance [m] of the focus behind a Lens for light along
+    +x."""
+    behind = focal_points(element, WAVELENGTH)[0]
+    simulated = brightest(*wave_behind(solver_class, element, cells_per_wavelength))
+    return behind.distance, behind.expected_distance, simulated
 
 
 def compare_mirror(solver_class: type[Solver], element: CurvedMirror, cells_per_wavelength: float):
@@ -213,3 +229,54 @@ def test_a_lens_is_brightest_at_the_expected_focus(solver_class, name):
 def test_a_concave_mirror_is_brightest_at_the_expected_focus(solver_class):
     distances = compare_mirror(solver_class, MIRROR, CELLS_PER_WAVELENGTH)
     check(*distances, abs(MIRROR.radius) / 2, ALLOWED * MIRROR_GRID_ERROR)
+
+
+def test_an_aspheric_lens_is_much_brighter_than_the_same_lens_with_a_circle(solver_class):
+    """The Preset in a new Scene: f = 36 wavelengths (20 µm at 550 nm) and an aperture as wide as f,
+    R₂ = −(n − 1) f and K₂ = −n². At least 1.5 times as bright (SPEC §6), at the Expected focus.
+
+    With a circle, the Lens is half a disc, and its outer third reflects all light. Its dot isn't
+    compared: it is 3.3% of f too far away, and still 2.7% on a grid of 32 cells per wavelength
+    (WP3.9 notes). So the calculation is less accurate there, as it was before WP3.9."""
+    index, focal_length, half_aperture = GLASS.refractive_index, 36.0, 18.0
+    radius_2 = -(index - 1) * focal_length  # [wavelengths]
+    heights = []  # [u²]
+    for conic_2 in (-(index**2), 0.0):
+        element = lens(math.inf, radius_2, half_aperture, conic_2)
+        (focus, _) = focal_points(element, WAVELENGTH)
+        distances, wave = wave_behind(solver_class, element, CELLS_PER_WAVELENGTH)
+        simulated = brightest(distances, wave)  # [m]
+        heights.append((np.abs(wave) ** 2).max())
+        difference = (simulated - focus.expected_distance) / focus.focal_length  # [-]
+        print(
+            f"K = {conic_2}: textbook {focus.distance / WAVELENGTH:.2f}, expected "
+            f"{focus.expected_distance / WAVELENGTH:.2f}, simulated {simulated / WAVELENGTH:.2f} "
+            f"wavelengths, difference {difference:+.2%} of f, |U|² = {heights[-1]:.2f}"
+        )
+        assert focus.focal_length == pytest.approx(focal_length * WAVELENGTH, rel=1e-9)
+        if conic_2:
+            assert abs(difference) < ALLOWED * LENS_GRID_ERROR
+    print(f"{heights[0] / heights[1]:.2f} times as bright")
+    assert heights[0] > 1.5 * heights[1]
+
+
+def test_a_parabolic_mirror_is_brightest_at_its_focal_point(solver_class):
+    """The Preset in a new Scene, f = 21 wavelengths: at the Expected focus, which is at the Focal
+    point. With a circle, both are 1.5 wavelengths closer to the mirror."""
+    focal_length = 21 * WAVELENGTH  # [m]
+    limit = ALLOWED * MIRROR_GRID_ERROR * focal_length  # [m]
+    for conic, closer in ((-1.0, 0.0), (0.0, 1.5)):  # [-], [wavelengths]
+        element = CurvedMirror(
+            pose=Pose(0.0, 0.0),
+            radius=-2 * focal_length,
+            conic=conic,
+            clear_aperture=48 * WAVELENGTH,
+            thickness=2 * WAVELENGTH,
+        )
+        textbook, expected, simulated = compare_mirror(solver_class, element, CELLS_PER_WAVELENGTH)
+        print(
+            f"K = {conic}: textbook {textbook / WAVELENGTH:.2f}, expected "
+            f"{expected / WAVELENGTH:.2f}, simulated {simulated / WAVELENGTH:.2f} wavelengths"
+        )
+        assert abs(simulated - expected) < limit
+        assert abs(textbook - closer * WAVELENGTH - simulated) < limit

@@ -378,6 +378,17 @@ def test_the_flat_button(hands):
     assert hands.node.radius_1 != float("inf")
 
 
+def test_a_typed_conic_constant_names_the_curve_beside_it(hands):
+    line = hands.line("conic_1")
+    assert (hands.widget("conic_1").text(), line.unit.text()) == ("0", "circle")
+    hands.type("-2.25", "conic_1")
+    assert hands.node == replace(LENS, conic_1=-2.25) and hands.edits == 1
+    assert line.unit.text() == "hyperbola" and hands.line("conic_2").unit.text() == "flat"
+    # the name follows a change of the radius, too
+    hands.click(hands.line("radius_1").special_button)
+    assert hands.line("conic_1").unit.text() == "flat" and hands.node.conic_1 == -2.25
+
+
 def test_a_button_applies_what_is_being_typed_first(hands):
     hands.begin("12", "pose", "x")
     hands.click(hands.line("radius_1").special_button)

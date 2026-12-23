@@ -23,13 +23,13 @@ works on the worker thread.
 Element description (all arrays indexed by the element's position among the located elements,
 in tree order):
 - ``kinds`` (int64): one of the ``KIND_*`` constants below.
-- ``parameters`` (float64, n × 4), per kind:
-    Lens: half aperture [m], half centre thickness [m], R₁ [m], R₂ [m]
-    Curved Mirror: half aperture [m], thickness [m], R [m], unused
-    Rectangle: half width [m], half height [m], unused, unused
-    Circle: radius [m], unused × 3
-    Ellipse: semi-axis x [m], semi-axis y [m], unused, unused
-    Polygon: unused × 4 (vertices in ``polygon_vertices``)
+- ``parameters`` (float64, n × 6), per kind, the rest unused:
+    Lens: half aperture [m], half centre thickness [m], R₁ [m], K₁ [-], R₂ [m], K₂ [-]
+    Curved Mirror: half aperture [m], thickness [m], R [m], K [-]
+    Rectangle: half width [m], half height [m]
+    Circle: radius [m]
+    Ellipse: semi-axis x [m], semi-axis y [m]
+    Polygon: none (vertices in ``polygon_vertices``)
 - ``poses`` (float64, n × 4): x [m], y [m], cos(angle) [-], sin(angle) [-].
 - ``sample_boxes`` (int64, n × 4): first and last sample along x, first and last along y,
   inclusive, on the visible Scene's sample grid. Samples outside the box are never tested.
@@ -57,10 +57,11 @@ STRIP_CELLS = 8  # [-] cell columns per parallel work item
 
 
 @numba.njit(cache=True, inline="always")
-def _surface_sag(radius, height):
-    """Same as ``geometry.surface_sag_array``: y² / (R (1 + √(1 − y²/R²))) [m]."""
+def _surface_sag(radius, height, conic):
+    """Same as ``geometry.surface_sag_array``: y² / (R (1 + √(1 − (1 + K) y²/R²))) [m]."""
     height_squared = height * height  # [m²]
-    return height_squared / (radius * (1.0 + math.sqrt(1.0 - height_squared / (radius * radius))))
+    scaled = (1.0 + conic) * height_squared  # [m²]
+    return height_squared / (radius * (1.0 + math.sqrt(1.0 - scaled / (radius * radius))))
 
 
 @numba.njit(cache=True, inline="always")
@@ -81,8 +82,10 @@ def _contains(
             return False
         half_thickness = parameters[element, 1]  # [m]
         height = _clip(local_y, -half_aperture, half_aperture)  # [m]
-        front = -half_thickness + _surface_sag(parameters[element, 2], height)  # [m]
-        rear = half_thickness + _surface_sag(parameters[element, 3], height)  # [m]
+        front_sag = _surface_sag(parameters[element, 2], height, parameters[element, 3])  # [m]
+        rear_sag = _surface_sag(parameters[element, 4], height, parameters[element, 5])  # [m]
+        front = -half_thickness + front_sag  # [m]
+        rear = half_thickness + rear_sag  # [m]
         return local_x >= front and local_x <= rear
     if kind == KIND_CURVED_MIRROR:
         half_aperture = parameters[element, 0]  # [m]
@@ -90,7 +93,8 @@ def _contains(
             return False
         thickness = parameters[element, 1]  # [m]
         height = _clip(local_y, -half_aperture, half_aperture)  # [m]
-        front = -thickness / 2 + _surface_sag(parameters[element, 2], height)  # [m]
+        front_sag = _surface_sag(parameters[element, 2], height, parameters[element, 3])  # [m]
+        front = -thickness / 2 + front_sag  # [m]
         return local_x >= front and local_x <= front + thickness
     if kind == KIND_RECTANGLE:
         return abs(local_x) <= parameters[element, 0] and abs(local_y) <= parameters[element, 1]

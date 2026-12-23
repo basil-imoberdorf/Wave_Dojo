@@ -96,6 +96,8 @@ def test_every_item_is_valid_in_every_scene_height(item, wavelength):
 @pytest.mark.parametrize("wavelength", WAVELENGTHS)
 @pytest.mark.parametrize("item", LENS_PRESETS)
 def test_lens_presets_have_the_scene_height_as_focal_length(item, wavelength):
+    """Only the Aspheric Lens is stronger: 0.6 H."""
+    strength = 0.6 if item is BuilderItem.ASPHERIC_LENS else 1.0  # [-]
     diverging = item in (BuilderItem.BICONCAVE_LENS, BuilderItem.PLANO_CONCAVE_LENS)
     for height in range(34, 134):
         scene = scene_of_height(height, wavelength)
@@ -104,7 +106,7 @@ def test_lens_presets_have_the_scene_height_as_focal_length(item, wavelength):
         index = lens.material.refractive_index_at(wavelength)  # [-]
         power = (index - 1) * (1 / lens.radius_1 - 1 / lens.radius_2)  # [1/m]
         expected = -scene.height if diverging else scene.height  # [m]
-        assert 1 / power == pytest.approx(expected, rel=0.05)
+        assert 1 / power == pytest.approx(strength * expected, rel=0.05)
         thinnest = min(lens.centre_thickness, lens.edge_thickness)  # [m]
         assert thinnest == pytest.approx(2 * wavelength, abs=0.51 * tidy_step(wavelength))
         aperture = lens.clear_aperture / scene.height  # [-]
@@ -127,7 +129,20 @@ def test_lens_presets_have_their_shapes():
         BuilderItem.BICONCAVE_LENS: (-1, 1),
         BuilderItem.PLANO_CONCAVE_LENS: (-1, 0),
         BuilderItem.MENISCUS_LENS: (1, 1),
+        BuilderItem.ASPHERIC_LENS: (0, -1),
     }
+
+
+def test_only_two_items_have_conic_surfaces():
+    """A hyperbola with K = −n² at the Design Wavelength, and a parabola."""
+    scene = scene_of_height(60)
+    for item in LENS_PRESETS:
+        lens = builder_node(item, scene, 0.0, 0.0)
+        index = lens.material.refractive_index_at(WAVELENGTH)  # [-]
+        rear = pytest.approx(-(index**2), abs=5.1e-5) if item is BuilderItem.ASPHERIC_LENS else 0
+        assert (lens.conic_1, lens.conic_2) == (0, rear)
+    conics = [builder_node(item, scene, 0.0, 0.0).conic for item in CURVED_MIRRORS]
+    assert conics == [0.0, 0.0, -1.0]
 
 
 def test_sizes_are_whole_tidy_steps():
@@ -143,10 +158,11 @@ def test_sizes_are_whole_tidy_steps():
 
 def test_curved_mirrors_are_reflective_and_concave_toward_the_light():
     scene = scene_of_height(60)
-    concave, convex = (builder_node(item, scene, 0.0, 0.0) for item in CURVED_MIRRORS)
+    concave, convex, parabolic = (builder_node(item, scene, 0.0, 0.0) for item in CURVED_MIRRORS)
     assert concave.radius == -66e-6
     assert convex.radius == 66e-6
-    assert concave.thickness == 1.1e-6
+    assert concave.thickness == parabolic.thickness == 1.1e-6
+    assert (parabolic.radius, parabolic.clear_aperture) == (-23.1e-6, 26.4e-6)  # 0.7 H, 0.8 H
 
 
 def test_the_polygon_is_an_equilateral_prism_around_its_centroid():
@@ -187,6 +203,8 @@ def test_new_items_get_the_lowest_free_number():
 
     assert add(BuilderItem.BICONVEX_LENS) == "Lens 1"
     assert add(BuilderItem.MENISCUS_LENS) == "Lens 2"  # Presets are all Lenses
+    assert add(BuilderItem.ASPHERIC_LENS) == "Lens 3"
     assert add(BuilderItem.CONCAVE_MIRROR) == "Curved Mirror 1"
+    assert add(BuilderItem.PARABOLIC_MIRROR) == "Curved Mirror 2"
     assert add(BuilderItem.CIRCLE) == "Circle 1"
     assert add(BuilderItem.GAUSSIAN_BEAM) == "Gaussian Beam 1"

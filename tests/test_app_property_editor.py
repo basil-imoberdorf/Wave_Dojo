@@ -242,6 +242,8 @@ CASES = {
     (Lens, "name"): (LENS, ELEMENT, ("name",), "Collimator", replace(LENS, name="Collimator")),
     (Lens, "radius_1"): (LENS, ELEMENT, ("radius_1",), "12.3", replace(LENS, radius_1=12.3e-6)),
     (Lens, "radius_2"): (LENS, ELEMENT, ("radius_2",), "-21.7", replace(LENS, radius_2=-21.7e-6)),
+    (Lens, "conic_1"): (LENS, ELEMENT, ("conic_1",), "-0.6", replace(LENS, conic_1=-0.6)),
+    (Lens, "conic_2"): (LENS, ELEMENT, ("conic_2",), "2", replace(LENS, conic_2=2.0)),
     (Lens, "centre_thickness"): (
         LENS,
         ELEMENT,
@@ -265,6 +267,7 @@ CASES = {
     ),
     (CurvedMirror, "name"): (MIRROR, ELEMENT, ("name",), "M", replace(MIRROR, name="M")),
     (CurvedMirror, "radius"): (MIRROR, ELEMENT, ("radius",), "31", replace(MIRROR, radius=31e-6)),
+    (CurvedMirror, "conic"): (MIRROR, ELEMENT, ("conic",), "-1", replace(MIRROR, conic=-1.0)),
     (CurvedMirror, "clear_aperture"): (
         MIRROR,
         ELEMENT,
@@ -909,6 +912,60 @@ def test_radius_first_then_the_aperture_is_one_edit():
     assert desk.edit_count() == 1 and desk.document.undo_label == "Change Lens 1"
     desk.document.undo()
     assert desk.document.project == before
+
+
+def test_a_conic_constant_that_ends_the_surface_too_early_says_so():
+    desk = Desk(project_with(LENS), ELEMENT)
+    desk.type(("conic_1",), "3")  # an ellipse of half the height
+    assert desk.editor.has_draft and desk.editor.message == (
+        "Front radius R₁ (10 µm) is too small for Conic constant K₁ (3.0): the surface ends 5 µm "
+        "from the axis, before half the Clear aperture (7.5 µm)."
+    )
+    desk.type(("clear_aperture",), "9")
+    assert desk.node == replace(LENS, conic_1=3.0, clear_aperture=9e-6)
+
+
+def test_the_name_of_the_curve_stands_beside_the_conic_constant():
+    desk = Desk(project_with(LENS), ELEMENT)
+    field = desk.field("conic_1")
+    for text, name in (
+        ("0", "circle"),
+        ("-1", "parabola"),
+        ("-2.25", "hyperbola"),
+        ("-1.0001", "hyperbola"),
+        ("-0.9999", "ellipse"),
+        ("0.5", "ellipse"),
+    ):
+        desk.type(("conic_1",), text)
+        assert not desk.editor.has_draft
+        assert (desk.editor.text(field), desk.editor.unit_text(field)) == (text, name)
+    desk.type(("conic_1",), "3")  # impossible with this radius, and still an ellipse
+    assert desk.editor.has_draft and desk.editor.unit_text(field) == "ellipse"
+    desk.type(("conic_1",), "three")
+    assert desk.editor.unit_text(field) == ""
+    desk.editor.discard()
+    # the rear surface is flat, whatever its conic constant, until it gets a radius
+    rear = desk.field("conic_2")
+    desk.type(("conic_2",), "-1")
+    assert desk.node.conic_2 == -1.0 and desk.editor.unit_text(rear) == "flat"
+    desk.type(("radius_2",), "-20")
+    assert desk.editor.unit_text(rear) == "parabola"
+    mirror = Desk(project_with(MIRROR), ELEMENT)
+    assert mirror.editor.unit_text(mirror.field("conic")) == "circle"
+
+
+def test_a_flat_surface_gets_a_radius_that_suits_its_conic_constant():
+    """An ellipse with K = 80 reaches only R / 9 from the axis."""
+    lens = replace(LENS, radius_1=math.inf, conic_1=80.0, radius_2=math.inf, conic_2=80.0)
+    desk = Desk(project_with(lens), ELEMENT)
+    for name in ("radius_1", "radius_2"):
+        desk.editor.set_special(desk.field(name), False)
+        assert not desk.editor.has_draft, desk.editor.message
+        assert math.isfinite(getattr(desk.node, name)) and desk.node.conic_1 == 80.0
+    mirror = replace(MIRROR, radius=math.inf, conic=80.0)
+    desk = Desk(project_with(mirror), ELEMENT)
+    desk.editor.set_special(desk.field("radius"), False)
+    assert not desk.editor.has_draft and math.isfinite(desk.node.radius)
 
 
 def test_the_label_of_a_single_change_names_the_field():

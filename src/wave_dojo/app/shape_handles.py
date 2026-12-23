@@ -7,15 +7,17 @@ length of a Line Source, the waist of a Gaussian Beam. The Pose never changes, s
 it grows evenly to both sides, twice as fast as the cursor moves.
 
 **A radius is changed by bending its surface.** The handle sits on the surface at a height h off the
-axis and moves along the node's x axis, while the vertex stays. The surface has the sag s there, and
-R = (s² + h²) / (2 s). At s = 0 it is flat (R = ∞), and beyond that it curves the other way.
+axis and moves along the node's x axis, while the vertex and the conic constant K stay. The surface
+has the sag s there, and R = (h² + (1 + K) s²) / (2 s). At s = 0 it is flat (R = ∞), and beyond that
+it curves the other way. A conic constant is only typed.
 
 **Which ones are shown** (``visible_handles``). A handle must not get in the way of the others, nor
 of moving the node, so it depends on the zoom:
 
 - none on a node smaller than ``SMALLEST_NODE``,
 - each stays ``CLEAR_CENTRE`` away from the node's middle, which is where one takes hold of it to
-  move it. The handle of a thinner node floats beside it (``ShapeHandle.gap``),
+  move it. The handle of a thinner node floats beside it (``ShapeHandle.gap``), and the one that
+  bends a surface waits until the user zooms in,
 - each keeps ``HANDLE_DISTANCE`` to those before it in the list. Most sizes can be changed at either
   side of the node, so the second side is tried too, also if the first one is outside the view.
 
@@ -64,6 +66,8 @@ CLEAR_CENTRE = 16.0  # [px] a handle stays this far away from the middle of its 
 SMALLEST_NODE = 40.0  # [px] a node whose longer side is shorter has no shape handles
 BENDING_HEIGHT = 0.7  # [-] of half the aperture: how far off the axis a surface is bent
 FLAT_REACH = 3.0  # [px] a surface this close to flat, at its handle, becomes flat
+
+CONIC_OF = {"radius_1": "conic_1", "radius_2": "conic_2", "radius": "conic"}  # of a surface
 
 _BISECTIONS = 50  # [-] halvings that find a limit, down to rounding errors
 _STEPS_BACK = 20  # [-] tidy steps that a vertex goes back from a limit in search of a valid one
@@ -116,9 +120,11 @@ def _with_size(node: ListedNode, quantity: str, value: object) -> ListedNode | N
 # ============================================
 
 
-def _sag(radius: float, height: float) -> float:
-    """The sag [m] of a surface at a height [m] off the axis, accurate also for a huge radius."""
-    return float(surface_sag_array(radius, np.float64(height)))
+def _sag(node: Lens | CurvedMirror, quantity: str, height: float) -> float:
+    """The sag [m] at a height [m] off the axis of the surface whose radius is that attribute,
+    accurate also for a huge radius."""
+    radius, conic = getattr(node, quantity), getattr(node, CONIC_OF[quantity])  # [m], [-]
+    return float(surface_sag_array(radius, np.float64(height), conic))
 
 
 def _places(node: ListedNode, pixel_size: float) -> list[list[tuple[ShapeHandle, ...]]]:
@@ -162,7 +168,7 @@ def _places(node: ListedNode, pixel_size: float) -> list[list[tuple[ShapeHandle,
     def bending(quantity: str, vertex_x: float, aperture: float, upper_first: bool):
         """On a surface with its vertex at a local x [m]."""
         height = BENDING_HEIGHT * aperture / 2  # [m]
-        x = vertex_x + _sag(getattr(node, quantity), height)  # [m]
+        x = vertex_x + _sag(node, quantity, height)  # [m]
         heights = (height, -height) if upper_first else (-height, height)
         return tuple(at(quantity, i, 1.0, x, y, (1.0, 0.0), True) for i, y in enumerate(heights))
 
@@ -184,7 +190,7 @@ def _places(node: ListedNode, pixel_size: float) -> list[list[tuple[ShapeHandle,
             return [along_y("waist", waist, 1.0)]
         case Lens(clear_aperture=aperture, centre_thickness=thickness) as lens:
             half = thickness / 2  # [m]
-            sags = _sag(lens.radius_1, aperture / 2), _sag(lens.radius_2, aperture / 2)  # [m]
+            sags = (_sag(lens, name, aperture / 2) for name in ("radius_1", "radius_2"))  # [m]
             return [
                 along_y("clear_aperture", aperture / 2, 2.0, x=sum(sags) / 2),
                 along_x("centre_thickness", half, 2.0),
@@ -195,7 +201,7 @@ def _places(node: ListedNode, pixel_size: float) -> list[list[tuple[ShapeHandle,
                 ],
             ]
         case CurvedMirror(clear_aperture=aperture, thickness=thickness) as mirror:
-            rim_x = _sag(mirror.radius, aperture / 2)  # [m] the middle of the rim
+            rim_x = _sag(mirror, "radius", aperture / 2)  # [m] the middle of the rim
             return [
                 along_y("clear_aperture", aperture / 2, 2.0, x=rim_x),
                 along_x("thickness", thickness / 2, 2.0),
@@ -231,6 +237,7 @@ def visible_handles(
         return ()
     x_min, y_min, x_max, y_max = view
     margin = SHAPE_HANDLE_REACH * pixel_size  # [m]
+    middle, clear = (node.pose.x, node.pose.y), CLEAR_CENTRE * pixel_size  # [m]
     taken, shown = list(others), []
     for group in groups:
         chosen = []
@@ -244,7 +251,8 @@ def visible_handles(
             free = [
                 place
                 for place in in_view
-                if all(
+                if not (place.bends and math.dist((place.x, place.y), middle) < clear)
+                and all(
                     math.dist((place.x, place.y), other) >= HANDLE_DISTANCE * pixel_size
                     for other in (*taken, *((each.x, each.y) for each in chosen))
                 )
@@ -391,24 +399,33 @@ def _bent_radius(
     """The radius [m] of a surface whose handle has moved by a distance [m] along the local x axis,
     and whether a limit stopped it."""
     height = BENDING_HEIGHT * node.clear_aperture / 2  # [m] h
+    squash = 1.0 + getattr(node, CONIC_OF[handle.quantity])  # [-] 1 + K
 
     def radius_at(sag: float) -> float:
         if abs(sag) <= 1e-9 * height:  # R would be a billion times the aperture
             return math.inf
-        return (sag * sag + height * height) / (2 * sag)
+        if sag == present:  # as it is, because one that rounding makes smaller can be invalid
+            return getattr(node, handle.quantity)
+        return (squash * sag * sag + height * height) / (2 * sag)
 
-    present = _sag(getattr(node, handle.quantity), height)  # [m]
+    present = _sag(node, handle.quantity, height)  # [m]
     wanted = present + distance  # [m]
     if not exact and abs(wanted) <= FLAT_REACH * pixel_size:
         wanted = 0.0
-    # a surface can't go beyond a half circle, where the formula would give larger radii again
-    target = min(max(wanted, -height), height)
+    # Beyond half an ellipse the formula would give larger radii again, and beyond the straight
+    # lines that a hyperbola approaches, radii of the other sign. A parabola has no such limit, but
+    # like every size, |R| stays above 0.
+    smallest = max(pixel_size if exact else step, math.sqrt(max(squash, 0.0)) * height)  # [m]
+    furthest = height * height / smallest  # [m] the sag of that radius, times 1 + the root
+    furthest /= 1.0 + math.sqrt(max(1.0 - squash * (height / smallest) ** 2, 0.0))
+    target = min(max(wanted, -furthest), furthest)
     sag = _last_valid(lambda value: build(radius_at(value)), present, target)  # [m]
     radius, stopped = radius_at(sag), sag != wanted
     if exact or math.isinf(radius):
         return radius, stopped
-    # |dR/ds| = |s² − h²| / (2 s²) [-]
-    change_per_pixel = abs(sag * sag - height * height) / (2 * sag * sag) * pixel_size  # [m]
+    # |dR/ds| = |(1 + K) s² − h²| / (2 s²) [-]
+    change = abs(squash * sag * sag - height * height) / (2 * sag * sag)  # [-]
+    change_per_pixel = change * pixel_size  # [m]
     if change_per_pixel > step:
         step = round_number_below(change_per_pixel)
     return _rounded(build, radius, step), stopped

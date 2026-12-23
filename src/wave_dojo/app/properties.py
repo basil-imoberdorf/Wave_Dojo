@@ -299,6 +299,8 @@ class NumberField(Field):
     stored_as: str | None = None
     # for a wavelength or frequency, where None stands for the Design Wavelength
     follows_design_wavelength: bool = False
+    # what stands beside the number instead of a unit, from the neighbours: the name of a curve
+    remark: Callable[[Read], str] | None = None
     # typed only while the panel's ``type_frequency`` is on (True) or off (False), otherwise only
     # shown. None: always typed
     typed_as_frequency: bool | None = None
@@ -379,7 +381,15 @@ def _starting_radius(read: Read, project: Project, name: str, sign: float) -> fl
     radius = builder_node(BuilderItem.BICONVEX_LENS, project.scene, 0.0, 0.0).radius_1  # [m]
     values = {
         attribute: read(attribute)
-        for attribute in ("radius_1", "radius_2", "centre_thickness", "clear_aperture", "material")
+        for attribute in (
+            "radius_1",
+            "radius_2",
+            "conic_1",
+            "conic_2",
+            "centre_thickness",
+            "clear_aperture",
+            "material",
+        )
     }
     return _first_valid(
         sign * radius, lambda candidate: Lens(**(values | {name: candidate})), doublings=40
@@ -389,13 +399,9 @@ def _starting_radius(read: Read, project: Project, name: str, sign: float) -> fl
 def _starting_mirror_radius(read: Read, project: Project) -> float:
     """The radius [m] of the concave Preset, or a multiple of it if the mirror is too high."""
     radius = builder_node(BuilderItem.CONCAVE_MIRROR, project.scene, 0.0, 0.0).radius  # [m]
-    aperture, thickness = read("clear_aperture"), read("thickness")  # [m]
+    values = {name: read(name) for name in ("conic", "clear_aperture", "thickness")}
     return _first_valid(
-        radius,
-        lambda candidate: CurvedMirror(
-            radius=candidate, clear_aperture=aperture, thickness=thickness
-        ),
-        doublings=40,
+        radius, lambda candidate: CurvedMirror(radius=candidate, **values), doublings=40
     )
 
 
@@ -521,6 +527,35 @@ def _flat(start: Callable[[Read, Project], float]) -> Special:
         shown="∞",
         tooltip="A flat surface: its radius is infinite. Type a number to curve it again.",
         start=start,
+    )
+
+
+def curve_name(radius: float, conic: float) -> str:
+    """What the curve of a surface is called, from its radius [m] and conic constant [-]."""
+    if math.isinf(radius):
+        return "flat"
+    if conic == 0.0:
+        return "circle"
+    if conic == -1.0:
+        return "parabola"
+    return "hyperbola" if conic < -1.0 else "ellipse"
+
+
+def _conic(name: str, label: str, radius_name: str) -> NumberField:
+    """The conic constant of the surface whose radius is another attribute."""
+    return NumberField(
+        name=name,
+        label=label,
+        unit=PLAIN_NUMBER,
+        remark=lambda read: curve_name(read(radius_name), read(name)),
+        tooltip=(
+            "Which curve the surface follows. The radius holds in its middle, and the conic\n"
+            "constant says how it goes on from there to the rim:\n"
+            "0 is a circle. −1 is a parabola: a mirror of it sends parallel light to one point.\n"
+            "Between them lie ellipses, flatter toward the rim than a circle, and below −1\n"
+            "hyperbolas, still flatter. Above 0, ellipses that curve more toward the rim.\n"
+            "Without effect on a flat surface."
+        ),
     )
 
 
@@ -780,6 +815,7 @@ FIELDS: dict[type, tuple[Entry, ...]] = {
             heading="Shape",
             special=_flat(_starting_front_radius),
         ),
+        _conic("conic_1", "Conic constant K₁", "radius_1"),
         _length(
             "radius_2",
             "Rear radius R₂",
@@ -787,6 +823,7 @@ FIELDS: dict[type, tuple[Entry, ...]] = {
             "Negative: it bulges outwards, as in a biconvex Lens. Positive: it is hollow.",
             special=_flat(_starting_rear_radius),
         ),
+        _conic("conic_2", "Conic constant K₂", "radius_2"),
         _length(
             "centre_thickness",
             "Centre thickness",
@@ -796,7 +833,7 @@ FIELDS: dict[type, tuple[Entry, ...]] = {
             "clear_aperture",
             "Clear aperture",
             "The full height of the Lens across its axis. It can't be larger than twice\n"
-            "a surface's radius.",
+            "a surface's radius, less for a conic constant above 0, more for one below.",
         ),
         _material(TRANSPARENT_OPTIONS),
     ),
@@ -812,11 +849,12 @@ FIELDS: dict[type, tuple[Entry, ...]] = {
             heading="Shape",
             special=_flat(_starting_mirror_radius),
         ),
+        _conic("conic", "Conic constant K", "radius"),
         _length(
             "clear_aperture",
             "Clear aperture",
             "The full height of the mirror across its axis. It can't be larger than twice\n"
-            "the radius.",
+            "the radius, less for a conic constant above 0, more for one below.",
         ),
         _length("thickness", "Thickness", "Thickness along the axis, the same everywhere"),
         _material(REFLECTIVE_OPTIONS),

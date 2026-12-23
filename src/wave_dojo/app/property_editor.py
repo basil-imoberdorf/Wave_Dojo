@@ -197,7 +197,10 @@ class PropertyEditor:
         return position_unit(field.extent, extent, self.preferences.relative_positions)
 
     def unit_text(self, placed: PlacedField) -> str:
-        """The unit beside a number, with its value in a second unit: "Periods (5.5 fs)"."""
+        """The unit beside a number, with its value in a second unit: "Periods (5.5 fs)". Or a
+        remark, such as the name of a curve."""
+        if placed.field.remark is not None:
+            return "" if placed.path in self._texts else placed.field.remark(self._reader(placed))
         unit = self._unit(placed.field)
         value = self.value(placed.value_path)
         if unit.note is None or placed.path in self._texts or self.is_special(placed):

@@ -2,8 +2,8 @@
 
 ``new_project(plot_width)`` is the empty Project of File → New. ``builder_node(item, scene, x, y)``
 makes the node that dropping a Builder item at (x, y) adds. Its sizes follow the Scene height H and
-are rounded to the tidy step. A Preset only sets starting values, so all five Lens Presets give
-plain Lenses.
+are rounded to the tidy step. A Preset only sets starting values, so all six Lens Presets give
+plain Lenses, also the Aspheric Lens, and the Parabolic Mirror is a plain Curved Mirror.
 
 The Builder's Optical Axis and Probe come in M3 and have no defaults yet.
 """
@@ -121,8 +121,10 @@ class BuilderItem(StrEnum):
     BICONCAVE_LENS = "Biconcave Lens"
     PLANO_CONCAVE_LENS = "Plano-concave Lens"
     MENISCUS_LENS = "Meniscus Lens"
+    ASPHERIC_LENS = "Aspheric Lens"
     CONCAVE_MIRROR = "Concave Mirror"
     CONVEX_MIRROR = "Convex Mirror"
+    PARABOLIC_MIRROR = "Parabolic Mirror"
     RECTANGLE = "Rectangle"
     CIRCLE = "Circle"
     ELLIPSE = "Ellipse"
@@ -138,8 +140,13 @@ LENS_PRESETS = (
     BuilderItem.BICONCAVE_LENS,
     BuilderItem.PLANO_CONCAVE_LENS,
     BuilderItem.MENISCUS_LENS,
+    BuilderItem.ASPHERIC_LENS,
 )
-CURVED_MIRRORS = (BuilderItem.CONCAVE_MIRROR, BuilderItem.CONVEX_MIRROR)
+CURVED_MIRRORS = (
+    BuilderItem.CONCAVE_MIRROR,
+    BuilderItem.CONVEX_MIRROR,
+    BuilderItem.PARABOLIC_MIRROR,
+)
 BASIC_SHAPES = (
     BuilderItem.RECTANGLE,
     BuilderItem.CIRCLE,
@@ -157,8 +164,11 @@ BUILDER_GROUPS: dict[str, tuple[BuilderItem, ...]] = {
 LENS_APERTURE = 0.6
 LENS_FOCAL_LENGTH = 1.0
 MENISCUS_FRONT_RADIUS = 0.4
+ASPHERIC_FOCAL_LENGTH = 0.6  # behind the rear vertex. A weak one can't be told from a circle
 MIRROR_APERTURE = 0.6
 MIRROR_RADIUS = 2.0  # a mirror's focal length is half its radius
+PARABOLIC_APERTURE = 0.8
+PARABOLIC_RADIUS = 0.7
 RECTANGLE_SIZE = (0.2, 0.6)  # along x and y
 CIRCLE_RADIUS = 0.15
 ELLIPSE_SEMI_AXES = (0.1, 0.2)  # along x and y
@@ -168,6 +178,7 @@ GAUSSIAN_BEAM_WAIST = 0.1
 
 MINIMUM_THICKNESS = 2.0  # [Design Wavelengths] of a Lens at its thinnest place, and of a mirror
 SOURCE_AMPLITUDE = 1.0  # [u]
+CONIC_DECIMALS = 4  # [-] of a calculated conic constant: right to 0.001 wavelengths at the rim
 
 
 class _TidyLengths:
@@ -193,11 +204,17 @@ def _lens(item: BuilderItem, scene: Scene, lengths: _TidyLengths) -> Lens:
     """A Lens Preset with the thin-lens focal length ±H: 1/f = (n − 1)(1/R₁ − 1/R₂) [1/m].
 
     A plano Lens has its curved side toward −x, where the light comes from (least spherical
-    aberration for a collimated beam)."""
+    aberration for a collimated beam).
+
+    The Aspheric Lens has its flat side there, which leaves parallel light as it is. Its rear
+    surface then brings all of it to one point, at the distance f behind the vertex: n s + √((f −
+    s)² + h²) = f for every height h, with the sag s < 0. That is h² = 2 R s − (1 + K) s² with
+    R = −(n − 1) f and K = −n², a hyperbola. It holds for any f, but only for this n."""
     glass = default_glass(scene.design_wavelength)
     index_step = glass.refractive_index_at(scene.design_wavelength) - 1.0  # [-] n − 1
     plano_radius = index_step * LENS_FOCAL_LENGTH  # [Scene heights] one surface does all
     flat = math.inf
+    rear_conic = 0.0  # [-]
     match item:
         case BuilderItem.BICONVEX_LENS:
             radii = (2.0 * plano_radius, -2.0 * plano_radius)
@@ -210,15 +227,20 @@ def _lens(item: BuilderItem, scene: Scene, lengths: _TidyLengths) -> Lens:
         case BuilderItem.MENISCUS_LENS:
             rear_curvature = 1.0 / MENISCUS_FRONT_RADIUS - 1.0 / plano_radius  # [1/H] 1/R₂
             radii = (MENISCUS_FRONT_RADIUS, 1.0 / rear_curvature)
+        case BuilderItem.ASPHERIC_LENS:
+            radii = (flat, -index_step * ASPHERIC_FOCAL_LENGTH)
+            rear_conic = round(-((1.0 + index_step) ** 2), CONIC_DECIMALS)
         case _:
             raise ValueError(f"{item} is not a Lens Preset")
     radius_1, radius_2 = (lengths.heights(radius) for radius in radii)  # [m]
     aperture = lengths.heights(LENS_APERTURE)  # [m]
     # how much thicker the centre is than the rim, negative for a diverging Lens
-    bulge = surface_sag(radius_1, aperture / 2) - surface_sag(radius_2, aperture / 2)  # [m]
+    front_sag = surface_sag(radius_1, aperture / 2)  # [m]
+    bulge = front_sag - surface_sag(radius_2, aperture / 2, rear_conic)  # [m]
     return Lens(
         radius_1=radius_1,
         radius_2=radius_2,
+        conic_2=rear_conic,
         centre_thickness=lengths.tidy(lengths.minimum_thickness + max(0.0, bulge)),
         clear_aperture=aperture,
         material=glass,
@@ -226,11 +248,20 @@ def _lens(item: BuilderItem, scene: Scene, lengths: _TidyLengths) -> Lens:
 
 
 def _curved_mirror(item: BuilderItem, lengths: _TidyLengths) -> CurvedMirror:
-    # concave toward light arriving from −x: R < 0 (SPEC §5)
-    sign = -1.0 if item is BuilderItem.CONCAVE_MIRROR else 1.0
+    aperture, conic = MIRROR_APERTURE, 0.0
+    match item:  # concave toward light arriving from −x: R < 0 (SPEC §5)
+        case BuilderItem.CONCAVE_MIRROR:
+            radius = -MIRROR_RADIUS
+        case BuilderItem.CONVEX_MIRROR:
+            radius = MIRROR_RADIUS
+        case BuilderItem.PARABOLIC_MIRROR:
+            radius, aperture, conic = -PARABOLIC_RADIUS, PARABOLIC_APERTURE, -1.0
+        case _:
+            raise ValueError(f"{item} is not a Curved Mirror")
     return CurvedMirror(
-        radius=lengths.heights(sign * MIRROR_RADIUS),
-        clear_aperture=lengths.heights(MIRROR_APERTURE),
+        radius=lengths.heights(radius),
+        conic=conic,
+        clear_aperture=lengths.heights(aperture),
         thickness=lengths.tidy(lengths.minimum_thickness),
     )
 

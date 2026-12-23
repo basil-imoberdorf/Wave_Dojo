@@ -7,7 +7,7 @@ import math
 import numpy as np
 import pytest
 
-from wave_dojo.app import expected_focus
+from wave_dojo.app import BuilderItem, builder_node, expected_focus
 from wave_dojo.app.expected_focus import (
     MINIMUM_BRIGHTNESS,
     ExitRays,
@@ -18,6 +18,8 @@ from wave_dojo.app.expected_focus import (
     rays_from_mirror,
     rays_through_lens,
 )
+from wave_dojo.model import Scene
+from wave_dojo.raster.geometry import surface_sag_array
 
 
 def plane_exit(half_aperture: float, focal_length: float) -> ExitRays:
@@ -138,6 +140,168 @@ def test_every_ray_obeys_snells_law_and_is_as_long_as_its_way():
     assert np.allclose(np.sin(angle_outside - rear), index * np.sin(angle_inside - rear))
 
 
+CONICS = {  # of the front and of the rear surface [-]
+    "circles": (0.0, 0.0),
+    "parabolas": (-1.0, -1.0),
+    "hyperbolas": (-2.5, -6.0),
+    "ellipses": (-0.6, 1.5),
+}
+
+
+@pytest.mark.parametrize("conics", CONICS.values(), ids=CONICS)
+def test_every_ray_through_conic_surfaces_obeys_snells_law(conics):
+    """The points lie on the curves, whose tangents come from the numerical derivative of the sag.
+    So nothing here uses the formulas of the rays."""
+    radii, thickness, index = (60.0, -45.0), 18.0, 1.6
+    rays = rays_through_lens(*radii, thickness, 25.0, index, 1.0, *conics)
+    entry_y, exit_y = rays.entry_height, rays.y
+
+    def sag_and_tangent(surface, height):
+        sag, above, below = (
+            surface_sag_array(radii[surface], height + step, conics[surface])
+            for step in (0.0, 1e-4, -1e-4)
+        )
+        length = np.hypot((above - below) / 2e-4, 1.0)
+        return sag, (above - below) / 2e-4 / length, 1.0 / length
+
+    front_sag, *front_tangent = sag_and_tangent(0, entry_y)
+    rear_sag, *rear_tangent = sag_and_tangent(1, exit_y)
+    assert np.allclose(rays.x, rear_sag, atol=1e-10)
+    entry_x = front_sag - thickness
+    inside_x, inside_y = rays.x - entry_x, exit_y - entry_y
+    inside = np.hypot(inside_x, inside_y)
+    assert np.allclose(rays.optical_path, front_sag + index * inside)
+    # Snell: the component along the surface, times the index, stays
+    along = index * (inside_x * front_tangent[0] + inside_y * front_tangent[1]) / inside
+    assert np.allclose(front_tangent[0], along, atol=1e-7)
+    along = index * (inside_x * rear_tangent[0] + inside_y * rear_tangent[1]) / inside
+    leaving = rays.direction_x * rear_tangent[0] + rays.direction_y * rear_tangent[1]
+    assert np.allclose(leaving, along, atol=1e-7)
+    assert np.allclose(np.hypot(rays.direction_x, rays.direction_y), 1.0)
+    # the normal, at a right angle to the surface
+    assert np.allclose(
+        rays.normal_x * rear_tangent[0] + rays.normal_y * rear_tangent[1], 0, atol=1e-7
+    )
+    assert np.allclose(np.hypot(rays.normal_x, rays.normal_y), 1.0)
+    # Fresnel, TE: T = 1 − ((n₁ cos₁ − n₂ cos₂) / (n₁ cos₁ + n₂ cos₂))² at both surfaces
+    power = np.ones_like(entry_y)
+    for tangent, before, after in (
+        (front_tangent, (1.0, 0.0), (index * inside_x / inside, index * inside_y / inside)),
+        (
+            rear_tangent,
+            (index * inside_x / inside, index * inside_y / inside),
+            (rays.direction_x, rays.direction_y),
+        ),
+    ):
+        first, second = (each[0] * tangent[1] - each[1] * tangent[0] for each in (before, after))
+        power *= 1 - ((first - second) / (first + second)) ** 2
+    leaving = rays.direction_x * rays.normal_x + rays.direction_y * rays.normal_y
+    assert np.allclose(rays.transmission * leaving, power)
+
+
+def distances_and_paths_to(rays: ExitRays, x: float) -> tuple[np.ndarray, np.ndarray]:
+    """How far each ray passes from the point x on the axis, and its optical path to there."""
+    to_x, to_y = x - rays.x, -rays.y
+    beside = to_x * rays.direction_y - to_y * rays.direction_x
+    return np.abs(beside), rays.optical_path + np.hypot(to_x, to_y)
+
+
+@pytest.mark.parametrize("index", [1.3, 1.5, 1.8, 2.4])
+def test_an_aspheric_lens_brings_all_light_from_its_flat_side_to_one_point(index):
+    """R₂ = −(n − 1) f and K₂ = −n², up to an aperture as wide as f is long: in one point, at f
+    behind the rear vertex, with equal optical paths. For no other conic constant, and not for light
+    from the other side."""
+    focal_length, half_aperture = 60.0, 30.0
+    radius = -(index - 1) * focal_length
+    thickness = 1.0 - float(surface_sag_array(radius, np.array(half_aperture), -(index**2)))
+
+    def rays(conic_2):
+        return rays_through_lens(
+            math.inf, radius, thickness, half_aperture, index, 1.0, 0.0, conic_2
+        )
+
+    exact = rays(-(index**2))
+    assert exact.entry_height[-1] == half_aperture
+    beside, paths = distances_and_paths_to(exact, focal_length)
+    assert beside.max() < 1e-10 and np.ptp(paths) < 1e-10  # wavelengths
+    for conic in (-(index**2) + 0.2, -(index**2) - 0.2, -1.0):
+        beside, paths = distances_and_paths_to(rays(conic), focal_length)
+        assert beside.max() > 0.1 and np.ptp(paths) > 0.02
+    turned = rays_through_lens(
+        -radius, math.inf, thickness, half_aperture, index, 1.0, -(index**2), 0.0
+    )
+    textbook = focal_length - thickness / index
+    beside, paths = distances_and_paths_to(turned, textbook)
+    assert beside.max() > 0.1 and np.ptp(paths) > 0.1
+
+
+def test_a_parabolic_mirror_brings_all_light_to_one_point():
+    """At half its radius, from any height, even from behind the focus. A circle with this radius
+    does so only near its axis."""
+    radius = 84.0
+    for half_aperture in (48.0, 300.0):
+        beside, paths = distances_and_paths_to(
+            rays_from_mirror(radius, half_aperture, 1.0, -1.0), radius / 2
+        )
+        assert len(beside) > 2 * half_aperture and beside.max() < 1e-9 and np.ptp(paths) < 1e-9
+    beside, paths = distances_and_paths_to(rays_from_mirror(radius, 48.0, 1.0), radius / 2)
+    assert beside.max() > 5.0 and np.ptp(paths) > 1.0
+
+
+def test_the_presets_with_conic_surfaces_bring_the_light_to_one_point():
+    """With their sizes and conic constants rounded: the paths differ by less than 1/1000
+    wavelength. With circles it is 1/100 (Lens) and 1/60 (mirror) of the Scene height, so 0.6 and
+    1.0 wavelengths in a Scene of 60."""
+    for height in (34, 60, 133):  # wavelengths
+        wavelength = 550e-9  # [m]
+        scene = Scene(
+            width=3 * height * wavelength,
+            height=height * wavelength,
+            cell_size=wavelength / 10,
+            design_wavelength=wavelength,
+        )
+        lens = builder_node(BuilderItem.ASPHERIC_LENS, scene, 0.0, 0.0)
+        mirror = builder_node(BuilderItem.PARABOLIC_MIRROR, scene, 0.0, 0.0)
+        index = lens.material.refractive_index_at(wavelength)  # [-]
+        for circles in (False, True):
+            through = rays_through_lens(
+                lens.radius_1,
+                lens.radius_2,
+                lens.centre_thickness,
+                lens.clear_aperture / 2,
+                index,
+                wavelength,
+                0.0,
+                0.0 if circles else lens.conic_2,
+            )
+            back = rays_from_mirror(
+                -mirror.radius,
+                mirror.clear_aperture / 2,
+                wavelength,
+                0.0 if circles else mirror.conic,
+            )
+            for rays, focus in (
+                (through, -lens.radius_2 / (index - 1)),
+                (back, -mirror.radius / 2),
+            ):
+                difference = np.ptp(distances_and_paths_to(rays, focus)[1]) / wavelength  # [-]
+                print(f"H = {height}, circles: {circles}, paths differ by {difference:.5f}")
+                assert difference > 0.009 * height if circles else difference < 0.001
+
+
+@pytest.mark.parametrize("conic", [0.0, 0.8, -0.4, -0.9])
+def test_a_ray_from_the_outermost_height_of_a_mirror_crosses_the_axis_at_its_vertex(conic):
+    radius = 80.0
+    rays = rays_from_mirror(radius, 1e4 if conic < 0 else 1e3, 1.0, conic)
+    crossing = (rays.x - rays.y * rays.direction_x / np.where(rays.y > 0, rays.direction_y, -1.0))[
+        1:
+    ]
+    assert crossing[-1] == pytest.approx(0.0, abs=1e-9 * radius)
+    assert np.all(np.diff(crossing) < 0) and crossing[0] == pytest.approx(radius / 2, rel=1e-3)
+    if conic == 0.0:
+        assert rays.entry_height[-1] == pytest.approx(radius * math.sin(math.radians(60)))
+
+
 def test_the_rays_of_a_mirror_cross_the_axis_where_geometry_says():
     radius = 80.0
     rays = rays_from_mirror(radius, 40.0, 1.0)
@@ -176,7 +340,9 @@ def test_the_search_finds_the_highest_of_all_points_on_the_axis():
         curvatures = generator.uniform(-0.8, 0.8, 2) / half_aperture
         thickness = half_aperture * generator.uniform(0.9, 1.5)
         index = generator.uniform(1.3, 1.9)
+        conics = generator.choice([0.0, -1.0, -2.5, 0.5], 2)
         sizes = (1 / curvatures[0], 1 / curvatures[1], thickness, half_aperture, index, 1.0)
+        sizes = (*sizes, *(float(conic) for conic in conics))
         peak = expected_focus_of_lens(*sizes)
         if peak is None:
             continue

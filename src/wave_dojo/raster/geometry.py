@@ -34,14 +34,17 @@ MAXIMUM_OUTLINE_POINTS = 100_000  # [-] per curve, reached only by shapes far la
 type PlacedElement = Lens | CurvedMirror | BasicShape
 
 
-def surface_sag_array(radius: float, height: np.ndarray) -> np.ndarray:
+def surface_sag_array(radius: float, height: np.ndarray, conic: float) -> np.ndarray:
     """Axial distance [m] from a surface's vertex to the surface at each height [m].
 
-    Same result as ``surface_sag``, written as y² / (R (1 + √(1 − y²/R²))) so it stays accurate
-    when |R| ≫ y and gives 0 for a flat surface (R = inf). Heights must satisfy |y| <= |R|.
+    Same result as ``surface_sag``, written as y² / (R (1 + √(1 − (1 + K) y²/R²))) so it stays
+    accurate when |R| ≫ y and gives 0 for a flat surface (R = inf). Heights must satisfy
+    (1 + K) y² <= R². The factor 1 + K comes first: it is exactly 1 for a circle, whose cells must
+    keep their bits.
     """
     height_squared = height * height  # [m²]
-    return height_squared / (radius * (1.0 + np.sqrt(1.0 - height_squared / (radius * radius))))
+    scaled = (1.0 + conic) * height_squared  # [m²]
+    return height_squared / (radius * (1.0 + np.sqrt(1.0 - scaled / (radius * radius))))
 
 
 def local_bounds(element: PlacedElement) -> tuple[float, float, float, float]:
@@ -50,8 +53,10 @@ def local_bounds(element: PlacedElement) -> tuple[float, float, float, float]:
         case Lens():
             half_aperture = element.clear_aperture / 2  # [m]
             half_thickness = element.centre_thickness / 2  # [m]
-            front_rim = -half_thickness + surface_sag(element.radius_1, half_aperture)  # [m]
-            rear_rim = half_thickness + surface_sag(element.radius_2, half_aperture)  # [m]
+            front_sag = surface_sag(element.radius_1, half_aperture, element.conic_1)  # [m]
+            rear_sag = surface_sag(element.radius_2, half_aperture, element.conic_2)  # [m]
+            front_rim = -half_thickness + front_sag  # [m]
+            rear_rim = half_thickness + rear_sag  # [m]
             # a surface's sag grows monotonically with |y|: its extremes are at the vertex or rim
             return (
                 min(-half_thickness, front_rim),
@@ -62,7 +67,8 @@ def local_bounds(element: PlacedElement) -> tuple[float, float, float, float]:
         case CurvedMirror():
             half_aperture = element.clear_aperture / 2  # [m]
             half_thickness = element.thickness / 2  # [m]
-            front_rim = -half_thickness + surface_sag(element.radius, half_aperture)  # [m]
+            front_sag = surface_sag(element.radius, half_aperture, element.conic)  # [m]
+            front_rim = -half_thickness + front_sag  # [m]
             return (
                 min(-half_thickness, front_rim),
                 max(-half_thickness, front_rim) + element.thickness,
@@ -100,14 +106,17 @@ def contains(element: PlacedElement, local_x: np.ndarray, local_y: np.ndarray) -
             half_thickness = element.centre_thickness / 2  # [m]
             within_aperture = np.abs(local_y) <= half_aperture
             height = np.clip(local_y, -half_aperture, half_aperture)  # [m] keeps the sqrt real
-            front = -half_thickness + surface_sag_array(element.radius_1, height)  # [m]
-            rear = half_thickness + surface_sag_array(element.radius_2, height)  # [m]
+            front_sag = surface_sag_array(element.radius_1, height, element.conic_1)  # [m]
+            rear_sag = surface_sag_array(element.radius_2, height, element.conic_2)  # [m]
+            front = -half_thickness + front_sag  # [m]
+            rear = half_thickness + rear_sag  # [m]
             return within_aperture & (local_x >= front) & (local_x <= rear)
         case CurvedMirror():
             half_aperture = element.clear_aperture / 2  # [m]
             within_aperture = np.abs(local_y) <= half_aperture
             height = np.clip(local_y, -half_aperture, half_aperture)  # [m]
-            front = -element.thickness / 2 + surface_sag_array(element.radius, height)  # [m]
+            front_sag = surface_sag_array(element.radius, height, element.conic)  # [m]
+            front = -element.thickness / 2 + front_sag  # [m]
             return within_aperture & (local_x >= front) & (local_x <= front + element.thickness)
         case BasicShape(geometry=Rectangle() as rectangle):
             return (np.abs(local_x) <= rectangle.width / 2) & (
@@ -153,17 +162,17 @@ def boundary_points(element: PlacedElement, spacing: float) -> tuple[np.ndarray,
             half_aperture = element.clear_aperture / 2  # [m]
             half_thickness = element.centre_thickness / 2  # [m]
             front_x, front_y = _surface_points(
-                element.radius_1, -half_thickness, half_aperture, spacing
+                element.radius_1, element.conic_1, -half_thickness, half_aperture, spacing
             )
             rear_x, rear_y = _surface_points(
-                element.radius_2, half_thickness, half_aperture, spacing
+                element.radius_2, element.conic_2, half_thickness, half_aperture, spacing
             )
-            rims = _rims(front_x, rear_x, front_y, spacing)  # both surfaces share the heights
+            rims = _rims(front_x, rear_x, front_y, spacing)  # both surfaces end at the same heights
             return _join([(front_x, front_y), (rear_x, rear_y), *rims])
         case CurvedMirror():
             half_aperture = element.clear_aperture / 2  # [m]
             front_x, front_y = _surface_points(
-                element.radius, -element.thickness / 2, half_aperture, spacing
+                element.radius, element.conic, -element.thickness / 2, half_aperture, spacing
             )
             rear_x = front_x + element.thickness  # [m]
             return _join(
@@ -198,13 +207,13 @@ def outline_points(element: PlacedElement, tolerance: float) -> tuple[np.ndarray
     match element:
         case Lens():
             surfaces = (
-                (element.radius_1, -element.centre_thickness / 2),
-                (element.radius_2, element.centre_thickness / 2),
+                (element.radius_1, element.conic_1, -element.centre_thickness / 2),
+                (element.radius_2, element.conic_2, element.centre_thickness / 2),
             )
         case CurvedMirror():
             surfaces = (
-                (element.radius, -element.thickness / 2),
-                (element.radius, element.thickness / 2),
+                (element.radius, element.conic, -element.thickness / 2),
+                (element.radius, element.conic, element.thickness / 2),
             )
         case BasicShape(geometry=Rectangle() as rectangle):
             half_width = rectangle.width / 2  # [m]
@@ -214,11 +223,13 @@ def outline_points(element: PlacedElement, tolerance: float) -> tuple[np.ndarray
                 np.array([-half_height, -half_height, half_height, half_height]),
             )
         case BasicShape(geometry=Circle(radius=radius)):
-            x, y = _ellipse_points(radius, radius, _chord_length(radius, tolerance))
+            chord = _chord_length(radius, 2 * math.pi * radius, tolerance)  # [m]
+            x, y = _ellipse_points(radius, radius, chord)
             return x[:-1], y[:-1]
         case BasicShape(geometry=Ellipse(semi_axis_x=semi_axis_x, semi_axis_y=semi_axis_y)):
             # An ellipse is a squeezed circle, and squeezing only brings the chords closer.
-            chord = _chord_length(max(semi_axis_x, semi_axis_y), tolerance)  # [m]
+            radius = max(semi_axis_x, semi_axis_y)  # [m]
+            chord = _chord_length(radius, 2 * math.pi * radius, tolerance)  # [m]
             x, y = _ellipse_points(semi_axis_x, semi_axis_y, chord)
             return x[:-1], y[:-1]
         case BasicShape(geometry=Polygon() as polygon):
@@ -228,20 +239,38 @@ def outline_points(element: PlacedElement, tolerance: float) -> tuple[np.ndarray
             raise TypeError(f"Cannot outline a {type(element).__name__}")
     half_aperture = element.clear_aperture / 2  # [m]
     (front_x, front_y), (rear_x, rear_y) = (
-        _surface_points(radius, vertex_x, half_aperture, _chord_length(radius, tolerance))
-        for radius, vertex_x in surfaces
+        _surface_points(
+            radius,
+            conic,
+            vertex_x,
+            half_aperture,
+            _surface_chord_length(radius, conic, half_aperture, tolerance),
+        )
+        for radius, conic, vertex_x in surfaces
     )
     # up along the front surface and down along the rear one; the rims are the lines between
     return np.concatenate([front_x, rear_x[::-1]]), np.concatenate([front_y, rear_y[::-1]])
 
 
-def _chord_length(radius: float, tolerance: float) -> float:
-    """The longest step [m] along an arc of this radius [m] whose chord stays within a tolerance
-    [m] of the arc: an arc of length a bulges by at most a² / (8 |R|)."""
+def _chord_length(smallest_radius: float, curve_length: float, tolerance: float) -> float:
+    """The longest step [m] along a curve whose chord stays within a tolerance [m] of the curve: an
+    arc of length a bulges by at most a² / (8 ρ), with the smallest radius of curvature ρ [m]. No
+    curve gets more than ``MAXIMUM_OUTLINE_POINTS`` steps over its length [m]."""
+    return max(math.sqrt(8 * smallest_radius * tolerance), curve_length / MAXIMUM_OUTLINE_POINTS)
+
+
+def _surface_chord_length(
+    radius: float, conic: float, half_aperture: float, tolerance: float
+) -> float:
+    """``_chord_length`` for a surface, all in m but the conic constant. Its radius of curvature at
+    the height h is (R² − K h²)^(3/2) / R²: smallest at the vertex, or at the rim if K > 0."""
     if math.isinf(radius):
         return math.inf
-    longest_curve = 2 * math.pi * abs(radius)  # [m]
-    return max(math.sqrt(8 * abs(radius) * tolerance), longest_curve / MAXIMUM_OUTLINE_POINTS)
+    slope_squared = (half_aperture / radius) ** 2  # [-]
+    narrowing = max(1.0 - max(conic, 0.0) * slope_squared, 0.0)  # [-]
+    smallest_radius = abs(radius) * narrowing**1.5  # [m]
+    curve_length = 2 * (half_aperture + abs(surface_sag(radius, half_aperture, conic)))  # [m]
+    return _chord_length(smallest_radius, curve_length, tolerance)
 
 
 def _point_count(length: float, spacing: float) -> int:
@@ -249,19 +278,31 @@ def _point_count(length: float, spacing: float) -> int:
     return max(2, math.ceil(length / spacing) + 1)
 
 
-def _surface_points(radius: float, vertex_x: float, half_aperture: float, spacing: float):
-    """Points [m] on a spherical surface (vertex at (vertex_x, 0)) over |y| ≤ half_aperture,
-    evenly spaced in arc length, x from the same sag formula as the inside test."""
+def _surface_points(
+    radius: float, conic: float, vertex_x: float, half_aperture: float, spacing: float
+):
+    """Points [m] on a surface (vertex at (vertex_x, 0)) over |y| ≤ half_aperture, at most
+    ``spacing`` apart along it, x from the same sag formula as the inside test.
+
+    From the vertex outwards they are evenly spaced in w = |s| + |y|, with the sag s. A piece of
+    the surface is never longer than its extents along x and y together, and those add up to the
+    step of w. That holds for every conic, also a deep one, and takes at most √2 times as many
+    points as necessary. With y = w − |s|, the conic y² = 2 |R| s − (1 + K) s² gives
+
+        |s| = w² / (|R| + w + √(R² + 2 |R| w − (1 + K) w²)).
+    """
     if math.isinf(radius):
         count = _point_count(2 * half_aperture, spacing)
         height = np.linspace(-half_aperture, half_aperture, count)  # [m]
-    else:
-        half_angle = math.asin(min(1.0, half_aperture / abs(radius)))  # [rad]
-        angle = np.linspace(
-            -half_angle, half_angle, _point_count(2 * abs(radius) * half_angle, spacing)
-        )  # [rad]
-        height = np.clip(abs(radius) * np.sin(angle), -half_aperture, half_aperture)  # [m]
-    return vertex_x + surface_sag_array(radius, height), height
+        return np.full(count, vertex_x), height
+    size = abs(radius)  # [m]
+    extent = half_aperture + abs(surface_sag(radius, half_aperture, conic))  # [m]
+    way = np.linspace(0.0, extent, _point_count(extent, spacing))  # [m] w
+    root = np.sqrt(size * size + 2.0 * size * way - (1.0 + conic) * way * way)  # [m]
+    upper = np.clip(way - way * way / (size + way + root), 0.0, half_aperture)  # [m]
+    upper[-1] = half_aperture  # exactly, for the rims
+    height = np.concatenate([-upper[:0:-1], upper])  # [m] the vertex once
+    return vertex_x + surface_sag_array(radius, height, conic), height
 
 
 def _rims(front_x: np.ndarray, rear_x: np.ndarray, height: np.ndarray, spacing: float):

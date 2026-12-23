@@ -256,8 +256,8 @@ Project
 │   ├── design_wavelength                   [m]   vacuum; for n, the Sponge Layer and the Periods, and for Sources without their own
 │   ├── edges: periodic_x, periodic_y; left/right/bottom/top ∈ {reflective, absorbing}
 │   ├── optical_elements  (ordered = tree order; later wins in overlaps; each with an optional name, and enabled (bool))
-│   │     ├── Lens:          pose, R1, R2 [m, ±∞ allowed], centre_thickness [m], clear_aperture [m], material
-│   │     ├── Curved Mirror: pose, R [m], clear_aperture [m], thickness [m], material (reflective)
+│   │     ├── Lens:          pose, R1, R2 [m, ±∞ allowed], K1, K2 [–] (`conic_1`, `conic_2`), centre_thickness [m], clear_aperture [m], material
+│   │     ├── Curved Mirror: pose, R [m], K [–] (`conic`), clear_aperture [m], thickness [m], material (reflective)
 │   │     ├── Basic Shape:   pose, rectangle | circle | ellipse | polygon (local vertices), material
 │   │     └── Optical Axis:  pose, [ (gap [m], element), … ]
 │   ├── sources: name, enabled, pose, amplitude, wavelength [m] (null = Design Wavelength),
@@ -268,13 +268,11 @@ Project
                 intensity_gain and intensity_scale_mode (null = linked), playback speed, visible views
 ```
 
-Not in the tree above yet: `conic_1` and `conic_2` [–] of a Lens and `conic` [–] of a Curved Mirror *(planned, WP3.9)*.
-
 Geometry conventions:
 
 - **Lens:** the local origin is midway between the two vertices on the axis, local +x is the direction light travels, and the vertices sit at ∓t/2. The radius sign follows optics convention: R > 0 when the centre of curvature lies on the +x side. A biconvex lens has R₁ > 0 and R₂ < 0, and a flat surface has R = ∞.
 - **Curved Mirror:** the same frame as a Lens. The front surface (vertex at −t/2, radius R) is the reflecting one, and the rear surface is the front surface shifted by t along x, so the axial thickness is t everywhere. A mirror that is concave toward light arriving from −x has R < 0.
-- **Conic constant K** *(planned, WP3.9)*: every surface of a Lens or Curved Mirror has one, 0 by default. At the height h above the axis the surface lies s(h) = h² / (R (1 + √(1 − (1 + K) h²/R²))) behind its vertex, [m²]/[m] = [m]. R is the radius of curvature at the vertex. K = 0 is a circle, −1 < K < 0 and K > 0 are ellipses, K = −1 is a parabola, and K < −1 a hyperbola. The surface must span the aperture: (1 + K) h² ≤ R² at the rim, which is always so for K ≤ −1. A flat surface ignores K. Polynomial terms are a deliberate omission.
+- **Conic constant K** (WP3.9): every surface of a Lens or Curved Mirror has one, 0 by default. At the height h above the axis the surface lies s(h) = h² / (R (1 + √(1 − (1 + K) h²/R²))) behind its vertex, [m²]/[m] = [m]. R is the radius of curvature at the vertex. K = 0 is a circle, −1 < K < 0 is an ellipse stretched along the axis, K > 0 one stretched across it, K = −1 is a parabola, and K < −1 a hyperbola. The surface must span the aperture: (1 + K) h² ≤ R² at the rim, which is always so for K ≤ −1. A flat surface ignores K, but keeps it. Polynomial terms are a deliberate omission.
 - **Switched off:** `enabled` is `false`. On an Optical Axis the element keeps its Gap and its thickness, so the ones behind it stay in place. What is on a switched-off axis is off, whatever its own setting, which stays as it is. An element that is off must still suit the Design Wavelength (§3.2), so that it can be switched on at any time.
 - **Basic Shape:** rectangle (width along local x, height along local y), circle and ellipse (semi-axes along local x and y) are centred on the local origin. Polygon vertices are given in the local frame and must not cross themselves.
 - **Probe:** a segment of the given length along local y, centred on the Probe's position, like a Line Source.
@@ -291,7 +289,7 @@ File encoding:
 - **Names** (M2) are optional text, not necessarily unique, and may be empty. They only label an entry in the Project tree. An attached element has its own name.
 - **Linked display settings** (M2): `intensity_gain` and `intensity_scale_mode` are either both `null`, and the Intensity view uses `gain` and `scale_mode`, or both set, and `gain` and `scale_mode` belong to the Field view alone (§6).
 - **`one_sided`** (WP2.5a), in the `shape` of a Line Source or Gaussian Beam: `true` or `false`. Without the key, the Source is two-sided, so older files keep their picture.
-- **Missing keys of M3:** without `enabled` a node is on, and without a conic constant it is 0 *(the conic constants are planned, WP3.9)*.
+- **Missing keys of M3:** without `enabled` a node is on, and without a conic constant it is 0 (a circle).
 - These keys all have defaults, so `format_version` stays 1 and files from M1 still load.
 
 **A new Project** (File → New, M2):
@@ -371,7 +369,7 @@ Dark theme throughout: the window background, panels, menus, dialogs and control
 - A Probe is sampled only inside the visible Scene.
 
 **Right section: the Builder**, with three groups whose items are dragged onto a view:
-1. **Optical Elements:** Lens presets (biconvex, plano-convex, biconcave, plano-concave, meniscus, and aspheric *(planned, WP3.9)*), Curved Mirror (concave, convex, and parabolic *(planned, WP3.9)*), and Basic Shapes (rectangle, circle, ellipse, polygon), plus an Optical Axis *(planned, WP3.11)*.
+1. **Optical Elements:** Lens presets (biconvex, plano-convex, biconcave, plano-concave, meniscus, aspheric), Curved Mirror (concave, convex, parabolic), and Basic Shapes (rectangle, circle, ellipse, polygon), plus an Optical Axis *(planned, WP3.11)*.
 2. **Sources:** Point Source, Line Source, Gaussian Beam.
 3. **Probes** *(planned, WP3.10)*.
 
@@ -392,8 +390,8 @@ The defaults follow the Scene height H and are rounded to the tidy step (see *Ed
 |---|---|
 | Lens presets | clear aperture 0.6 H, thin-lens focal length ±H from f = 1 / ((n − 1)(1/R₁ − 1/R₂)), which puts the numerical aperture near 0.3. Meniscus: R₁ = 0.4 H. Plano Lenses have their curved side toward −x, where the light comes from. The thinnest place (rim or centre) is 2 λ thick |
 | Curved Mirrors | clear aperture 0.6 H, focal length H (radius 2 H), 2 λ thick |
-| Aspheric Lens *(planned, WP3.9)* | flat front, clear aperture 0.6 H, focal length f = 0.6 H, R₂ = −(n − 1) f and K₂ = −n², which focuses parallel light in one point. Strongly curved, because a weak one can't be told from a circle |
-| Parabolic Mirror *(planned, WP3.9)* | clear aperture 0.8 H, focal length 0.35 H, K = −1. A circle would be about one wavelength off at the rim |
+| Aspheric Lens | flat front, clear aperture 0.6 H, focal length f = 0.6 H, R₂ = −(n − 1) f and K₂ = −n² (rounded to 4 decimals), which focuses parallel light that arrives on the flat side in one point, at f behind the rear vertex. Strongly curved, because a weak one can't be told from a circle. K₂ belongs to this n: it stays as it is when the glass or the Design Wavelength changes |
+| Parabolic Mirror | clear aperture 0.8 H, focal length 0.35 H, K = −1. A circle would be about one wavelength off at the rim |
 | Probe *(planned, WP3.10)* | length 0.6 H, upright |
 | Optical Axis *(planned, WP3.11)* | horizontal, from the left Edge. Dropping it sets only the height, a double-click puts it on the centre line |
 | Rectangle, circle, ellipse, polygon | rectangle 0.2 × 0.6 H, circle of radius 0.15 H, ellipse with semi-axes 0.1 and 0.2 H, equilateral triangle (a prism) with side 0.5 H |
@@ -428,11 +426,11 @@ A new item is named after its type with the lowest free number ("Lens 1").
 
 **Focal points** (WP2.11). Every Lens and Curved Mirror with some power shows them, also those on an Optical Axis. Those of the selected one are a little larger.
 - **The Focal point** (crosshair) is the textbook one, for rays close to the axis: 1/f = (n − 1) (1/R₁ − 1/R₂ + (n − 1) t / (n R₁ R₂)), at the distance f (1 − (n − 1) t / (n R₁)) behind the rear vertex, with n at the Design Wavelength. For light from the other side, −R₂ and −R₁ take the places of R₁ and R₂. A mirror has one, R/2 from its front surface. It is virtual where the light only seems to come from it: at a diverging Lens or a convex mirror, or inside the glass.
-- **The Expected focus** (dot) is the brightest point on the axis for a plane wave along the axis that fills the whole aperture, at the Design Wavelength. It is calculated without the solver, from exact rays through both surfaces and the interference of what leaves the glass (`app/expected_focus.py`). A Lens has one on each side, for light from the other. They differ for an asymmetric Lens.
+- **The Expected focus** (dot) is the brightest point on the axis for a plane wave along the axis that fills the whole aperture, at the Design Wavelength. It is calculated without the solver, from exact rays through both surfaces and the interference of what leaves the glass (`app/expected_focus.py`). Conic constants change it, but not the Focal point. A Lens has one on each side, for light from the other. They differ for an asymmetric Lens.
 - **No dot** where the light spreads, where the brightest point is within a wavelength of the glass, or where it is less than 3.6 times as bright as the incident wave. That is twice what an empty slit reaches by diffraction alone. A half aperture above 1000 wavelengths isn't calculated.
 - **They ignore everything else in the Scene**, also the Sources that are there. The Properties panel says so. Its calculated values are the focal length and the distance of each mark from the vertex on its side.
 - **Of a whole Optical Axis** *(planned, WP3.12)*: while an axis is selected, crosshairs show the focal points of all its Lenses together, for rays close to the axis and at the Design Wavelength. The Properties panel gives the focal length and the distances from the outer vertices, or "afocal" with the magnification when parallel light leaves parallel. There is no Expected focus for them. Lenses that are switched off don't count. If anything else than a Lens is on the axis, there is no value, and the panel says why.
-- **Accuracy of the dot**, in % of f: for four Lenses (NA 0.2 to 0.4) and a mirror with Fresnel numbers a²/(λ f) of 8 or more (a: half aperture), the simulated focus is within 0.5% at 24 cells per wavelength, and 1.0% at 12. The Presets in a new Project have Fresnel numbers around 3, and the simulated focus lies 0.3 to 1.6% closer than the dot at 20 cells per wavelength, and 1.5 to 2.7% (about 0.9 µm at most) at the usual 10. Part of that is the grid. The rest is real and left out of the dot: the wave is weaker near the ends of a Line Source and along the rim of the glass. The brightness changes little over such a distance.
+- **Accuracy of the dot**, in % of f: for four Lenses (NA 0.2 to 0.4) and a mirror with Fresnel numbers a²/(λ f) of 8 or more (a: half aperture), the simulated focus is within 0.5% at 24 cells per wavelength, and 1.0% at 12. The Presets in a new Project have Fresnel numbers around 3, and the simulated focus lies 0.3 to 1.6% closer than the dot at 20 cells per wavelength, and 1.5 to 2.7% (about 0.9 µm at most) at the usual 10. Part of that is the grid. The rest is real and left out of the dot: the wave is weaker near the ends of a Line Source and along the rim of the glass. The brightness changes little over such a distance. **The Presets with conic surfaces** (WP3.9), both with an aperture angle far beyond that: for the Aspheric Lens (NA 0.5) the simulated focus lies 2.6% closer than the dot at 10 cells per wavelength, 1.5% at 12 and 0.9% at 24. For the Parabolic Mirror (60° at the rim) it is 0.35%, 0.24% and 0.05%. A Lens as strong as that with circles is 3.6% off at 10 and still 2.7% at 32, so there the dot itself is wrong by that much.
 - The mouse goes through the marks. While a node is dragged, they follow its outline.
 
 **Mouse and keyboard**, the same in both views:
@@ -465,9 +463,9 @@ A new item is named after its type with the lowest free number ("Lens 1").
   | Line Source, Gaussian Beam | length at the end of the line. Waist at w₀ from the middle, where the amplitude is 1/e, not at the end of the line |
 
   - The size changes by what the cursor has moved since the press, so nothing jumps. A centred length grows twice as fast, and its handle stays under the cursor. Movement across a handle's direction does nothing.
-  - **A radius is changed by bending its surface.** The handle sits at h = 0.7 of half the aperture (R₁ above the axis, R₂ below it) and moves along the node's x axis, while the vertex stays: R = (s² + h²) / (2 s) with the sag s at the handle. Within 3 px of s = 0 the surface becomes flat (R = ∞), and beyond that it curves the other way.
-  - **Limits stop the drag:** a size stays at its last valid value, and the status bar adds "(limit)". Lengths are at least one tidy step, |R| at least half the aperture, and the surfaces of a Lens don't cross. A vertex stops before an edge would cross another one, but may be dragged past it to where nothing crosses.
-  - **They don't get in the way.** A node whose longer side is under 40 px has none. Every other one can be moved by its middle: handles keep 16 px away from it, so that of a thinner node floats beside it with a short line. Handles keep 20 px away from each other. Where that is impossible at the first place, or this is outside the view, the opposite side of the node is used, and otherwise the handle is missing until the user zooms in. R₁ and R₂ are left out together. Both views can differ in this.
+  - **A radius is changed by bending its surface.** The handle sits at h = 0.7 of half the aperture (R₁ above the axis, R₂ below it) and moves along the node's x axis, while the vertex and the conic constant stay: R = (h² + (1 + K) s²) / (2 s) with the sag s at the handle. The conic constant has no handle. Within 3 px of s = 0 the surface becomes flat (R = ∞), and beyond that it curves the other way.
+  - **Limits stop the drag:** a size stays at its last valid value, and the status bar adds "(limit)". Lengths are at least one tidy step, |R| at least √(1 + K) times half the aperture (half the aperture for a circle, one tidy step for K ≤ −1), and the surfaces of a Lens don't cross. A vertex stops before an edge would cross another one, but may be dragged past it to where nothing crosses.
+  - **They don't get in the way.** A node whose longer side is under 40 px has none. Every other one can be moved by its middle: handles keep 16 px away from it, so that of a thinner node floats beside it with a short line. Handles keep 20 px away from each other. Where that is impossible at the first place, or this is outside the view, the opposite side of the node is used, and otherwise the handle is missing until the user zooms in. R₁ and R₂ are left out together. The handle that bends a surface doesn't float: where a deep mirror passes too close by its own middle, it is missing until the user zooms in. Both views can differ in this.
   - A click on a handle does nothing. Elements on an Optical Axis, the axis itself, Probes and Point Sources have none.
 - Shift keeps a move horizontal or vertical, and a rotation at multiples of 15°. In a move, the other coordinate stays exactly as it was, also off the tidy step. The same holds for a vertex, along the node's own axes. Other shape handles ignore Shift. Shift, Alt and Esc can be pressed at any time during the drag.
 - Delete deletes, Ctrl+D duplicates, and the arrow keys move the selected node by one tidy step. The arrow keys do so only while a view has the keyboard: in the tree they walk through the entries, and in a text field they belong to the text. They add a step to the present position without rounding it.
@@ -487,7 +485,7 @@ A new item is named after its type with the lowest free number ("Lens 1").
   - There is no snapping to a grid, because the tidy step does that, nor to rims or equal distances.
 - **Switched off:** a node can be switched off and on again, to see what it does. The waves ignore it, and so do the estimates, the warnings and the overlaps. The grid and the colour scale stay as if it were on, so that both pictures can be compared. It is an Edit like any other. A Draft in the Properties panel stays open.
   - The eye in the Project tree switches its own node. The menus and H switch the selected one. H works while a view or the tree has the keyboard, but not during a drag.
-- **Reverse** turns an Optical Element front to back, as if it were rotated by 180°, but its Pose stays. A Lens gets R₁ = −R₂ and R₂ = −R₁ (and exchanges its conic constants: *planned, WP3.9*), a Curved Mirror gets −R, and a Polygon (−x, −y) for every vertex. Elements on an Optical Axis can't be rotated, so this is the way to turn them. The entry is greyed out for what would look the same afterwards: a symmetric Lens, a rectangle, a circle, an ellipse.
+- **Reverse** turns an Optical Element front to back, as if it were rotated by 180°, but its Pose stays. A Lens gets R₁ = −R₂ and R₂ = −R₁ and exchanges its conic constants, a Curved Mirror gets −R and keeps its own, and a Polygon (−x, −y) for every vertex. Elements on an Optical Axis can't be rotated, so this is the way to turn them. The entry is greyed out for what would look the same afterwards: a symmetric Lens, a rectangle, a circle, an ellipse.
 - **Cementing** *(planned, WP3.12)*: where two attached Lenses touch (Gap 0), a button beside the radius copies the neighbour's surface with its conic constant. Afterwards the two are independent.
 - **Duplicate** puts the copy right after the original in the tree, shifted by 0.05 H along +x (rounded to the tidy step) so that it doesn't hide behind it, at the same height. It gets the lowest free number in its name ("Lens 1" → "Lens 2", "Collimator" → "Collimator 2").
 - Elements on an Optical Axis are moved by changing their Gap, not their Pose. Deleting one adds its Gap and thickness to the next Gap, and moving one up or down swaps two elements but not the Gaps, so in both cases the elements behind stay where they are. A duplicate takes the same Gap as its original and pushes the elements behind it back.

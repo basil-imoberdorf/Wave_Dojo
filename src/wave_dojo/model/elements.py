@@ -5,6 +5,8 @@ Geometry conventions (all in the element's local frame, before its Pose is appli
 - Lens and Curved Mirror: local +x is the direction light travels. The local origin is midway
   between the front vertex at x = -t/2 and the rear vertex at x = +t/2. A radius R > 0 means the
   centre of curvature lies on the +x side of the surface's vertex; R = inf is a flat surface.
+  The conic constant K says which curve the surface follows away from its vertex, where R holds:
+  0 is a circle, -1 a parabola (``surface_sag``).
 - Curved Mirror: the front surface is the reflecting one. The rear surface is the same surface
   shifted by the thickness along x, so the mirror has the same axial thickness everywhere.
 - Basic Shape: rectangle, circle and ellipse are centred on the local origin. A polygon's
@@ -46,23 +48,44 @@ _optional_pose = optional(instance_of(Pose, "a Pose"))
 _material = instance_of(MATERIAL_TYPES, "a Material")
 
 
-def surface_sag(radius: float, height: float) -> float:
+def surface_sag(radius: float, height: float, conic: float = 0.0) -> float:
     """Axial distance [m] from a surface's vertex to the surface at a height [m] off the axis.
 
     Positive when the surface bends toward +x, which is the case for R > 0. A flat surface
-    (R = inf) has zero sag. Requires |height| <= |radius|.
+    (R = inf) has zero sag. A surface is the conic h² = 2 R s − (1 + K) s², solved for s on the
+    side of the vertex. Requires (1 + K) h² <= R².
     """
     if math.isinf(radius):
         return 0.0
-    return radius - math.copysign(math.sqrt(radius**2 - height**2), radius)
+    if conic == 0.0:
+        # The same for a circle, but it rounds differently. A Lens whose surfaces just touch at
+        # the rim, in a file from before there were conic constants, must stay valid.
+        return radius - math.copysign(math.sqrt(radius**2 - height**2), radius)
+    height_squared = height * height  # [m²]
+    root = math.sqrt(1.0 - (1.0 + conic) * height_squared / (radius * radius))  # [-]
+    return height_squared / (radius * (1.0 + root))
 
 
-def _check_radius_spans_aperture(owner: str, radius_name: str, radius: float, aperture: float):
+def _check_surface_spans_aperture(
+    owner: str, names: tuple[str, str], radius: float, conic: float, aperture: float
+) -> None:
+    """Raise a ProjectError if a surface ends before the rim. ``names`` are the attributes with its
+    radius and its conic constant."""
+    radius_name, conic_name = names
     half_aperture = aperture / 2  # [m]
-    if half_aperture > abs(radius):
+    if conic == 0.0:
+        if half_aperture > abs(radius):
+            raise ProjectError(
+                f"{owner}.{radius_name} ({radius!r} m) is smaller than half the clear_aperture "
+                f"({half_aperture!r} m), so the surface cannot span the aperture"
+            )
+    # rounded as in the sag, so that no height within the aperture has a negative root there
+    elif (1.0 + conic) * (half_aperture * half_aperture) / (radius * radius) > 1.0:
+        end = abs(radius) / math.sqrt(1.0 + conic)  # [m] half the height of the whole ellipse
         raise ProjectError(
-            f"{owner}.{radius_name} ({radius!r} m) is smaller than half the clear_aperture "
-            f"({half_aperture!r} m), so the surface cannot span the aperture"
+            f"{owner}.{radius_name} ({radius!r} m) is too small for {owner}.{conic_name} "
+            f"({conic!r}): the surface ends {end!r} m from the axis, before half the "
+            f"clear_aperture ({half_aperture!r} m)"
         )
 
 
@@ -73,13 +96,15 @@ def _check_radius_spans_aperture(owner: str, radius_name: str, radius: float, ap
 
 @dataclass(frozen=True, kw_only=True)
 class Lens:
-    """A Lens: two spherical (circular in 2D) or flat surfaces and a transparent Material."""
+    """A Lens: two conic (circular by default) or flat surfaces and a transparent Material."""
 
     name: str = ""  # label in the Project tree, may be empty
     enabled: bool = True  # False: Switched off (SPEC §5)
     pose: Pose | None = None
     radius_1: float  # [m] front surface, inf = flat
     radius_2: float  # [m] rear surface, inf = flat
+    conic_1: float = 0.0  # [-] conic constant of the front surface, without effect if it is flat
+    conic_2: float = 0.0  # [-] of the rear surface
     centre_thickness: float  # [m]
     clear_aperture: float  # [m] full height of the Lens across the axis
     material: Material
@@ -93,6 +118,8 @@ class Lens:
                 "pose": _optional_pose,
                 "radius_1": radius_of_curvature,
                 "radius_2": radius_of_curvature,
+                "conic_1": finite,
+                "conic_2": finite,
                 "centre_thickness": positive,
                 "clear_aperture": positive,
                 "material": _material,
@@ -102,8 +129,9 @@ class Lens:
             raise ProjectError(
                 f"Lens.material must be transparent, got a {self.material.kind} Material"
             )
-        _check_radius_spans_aperture("Lens", "radius_1", self.radius_1, self.clear_aperture)
-        _check_radius_spans_aperture("Lens", "radius_2", self.radius_2, self.clear_aperture)
+        for names in (("radius_1", "conic_1"), ("radius_2", "conic_2")):
+            radius, conic = (getattr(self, name) for name in names)
+            _check_surface_spans_aperture("Lens", names, radius, conic, self.clear_aperture)
         if self.edge_thickness < 0.0:
             raise ProjectError(
                 "Lens surfaces cross inside the clear aperture: the edge thickness would be "
@@ -117,8 +145,8 @@ class Lens:
         The larger of the two results that rounding gives for the Lens and for the same one turned
         front to back. So a Lens without any edge, which is still possible, can be reversed."""
         half_aperture = self.clear_aperture / 2  # [m]
-        front_sag = surface_sag(self.radius_1, half_aperture)  # [m]
-        rear_sag = surface_sag(self.radius_2, half_aperture)  # [m]
+        front_sag = surface_sag(self.radius_1, half_aperture, self.conic_1)  # [m]
+        rear_sag = surface_sag(self.radius_2, half_aperture, self.conic_2)  # [m]
         return max(
             (self.centre_thickness + rear_sag) - front_sag,
             (self.centre_thickness - front_sag) + rear_sag,
@@ -137,6 +165,7 @@ class CurvedMirror:
     enabled: bool = True  # False: Switched off (SPEC §5)
     pose: Pose | None = None
     radius: float  # [m] reflecting (front) surface, inf = flat. Concave toward -x: R < 0
+    conic: float = 0.0  # [-] conic constant, without effect if the surface is flat
     clear_aperture: float  # [m]
     thickness: float  # [m] axial thickness, the same across the aperture
     material: Material = field(default_factory=ReflectiveMaterial)
@@ -149,6 +178,7 @@ class CurvedMirror:
                 "enabled": boolean,
                 "pose": _optional_pose,
                 "radius": radius_of_curvature,
+                "conic": finite,
                 "clear_aperture": positive,
                 "thickness": positive,
                 "material": _material,
@@ -158,7 +188,9 @@ class CurvedMirror:
             raise ProjectError(
                 f"CurvedMirror.material must be reflective, got a {self.material.kind} Material"
             )
-        _check_radius_spans_aperture("CurvedMirror", "radius", self.radius, self.clear_aperture)
+        _check_surface_spans_aperture(
+            "CurvedMirror", ("radius", "conic"), self.radius, self.conic, self.clear_aperture
+        )
 
     def axial_extent(self) -> tuple[float, float]:
         """Local x [m] of the front and rear vertex."""

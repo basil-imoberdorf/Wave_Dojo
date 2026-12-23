@@ -318,7 +318,11 @@ SURFACES = {"centre_thickness": 3e-6, "clear_aperture": 9e-6, "material": GLASS}
 ONE_SIDED = {
     "meniscus": Lens(radius_1=9e-6, radius_2=15e-6, **SURFACES),
     "plano-convex Lens": Lens(radius_1=math.inf, radius_2=-8e-6, **SURFACES),
+    "biconvex Lens with two conic constants": Lens(
+        radius_1=9e-6, radius_2=-9e-6, conic_1=-8.0, conic_2=2.5, **SURFACES
+    ),
     "mirror": CurvedMirror(radius=-9e-6, clear_aperture=9e-6, thickness=1e-6),
+    "parabolic mirror": CurvedMirror(radius=-3e-6, conic=-1.0, clear_aperture=9e-6, thickness=1e-6),
     "polygon": BasicShape(
         geometry=Polygon(vertices=[(-2e-6, 0.0), (4e-6, -3e-6), (3e-6, 5e-6)]), material=GLASS
     ),
@@ -341,7 +345,11 @@ def test_the_thinnest_possible_lens_can_be_reversed():
     for _ in range(300):
         aperture = generator.uniform(2e-6, 20e-6)  # [m]
         radius_1, radius_2 = generator.uniform(aperture / 2, 40e-6, 2) * (1, -1)  # [m]
-        sags = [surface_sag(radius, aperture / 2) for radius in (radius_1, radius_2)]  # [m]
+        conics = generator.uniform(-3, 0, 2) * generator.integers(0, 2, 2)  # [-] many are circles
+        sags = [
+            surface_sag(radius, aperture / 2, conic)
+            for radius, conic in zip((radius_1, radius_2), conics, strict=True)
+        ]  # [m]
         thickness = (sags[0] - sags[1]) * (1 - 1e-14)  # [m] a little too thin
         lens = None
         while lens is None:
@@ -349,6 +357,8 @@ def test_the_thinnest_possible_lens_can_be_reversed():
                 lens = Lens(
                     radius_1=radius_1,
                     radius_2=radius_2,
+                    conic_1=conics[0],
+                    conic_2=conics[1],
                     centre_thickness=thickness,
                     clear_aperture=aperture,
                     material=GLASS,
@@ -364,7 +374,11 @@ def test_reverse_exchanges_the_surfaces_of_a_lens_and_the_corners_of_a_polygon()
     assert (lens.radius_1, lens.radius_2) == (-15e-6, -9e-6)
     lens = reversed_element(ONE_SIDED["plano-convex Lens"])
     assert (lens.radius_1, lens.radius_2) == (8e-6, math.inf)
+    lens = reversed_element(ONE_SIDED["biconvex Lens with two conic constants"])
+    assert (lens.radius_1, lens.radius_2, lens.conic_1, lens.conic_2) == (9e-6, -9e-6, 2.5, -8.0)
     assert reversed_element(ONE_SIDED["mirror"]).radius == 9e-6
+    mirror = reversed_element(ONE_SIDED["parabolic mirror"])
+    assert (mirror.radius, mirror.conic) == (3e-6, -1.0)
     corners = reversed_element(ONE_SIDED["polygon"]).geometry.vertices
     assert corners == ((2e-6, 0.0), (-4e-6, 3e-6), (-3e-6, -5e-6))
     assert math.copysign(1.0, corners[0][1]) == 1.0  # 0 and not −0

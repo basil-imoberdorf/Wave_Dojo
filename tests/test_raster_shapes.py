@@ -25,7 +25,9 @@ from wave_dojo.model import (
     Rectangle,
     ReflectiveMaterial,
     Scene,
+    surface_sag,
 )
+from wave_dojo.raster.geometry import boundary_points, contains, outline_points, surface_sag_array
 
 CELL_SIZE = 100e-9  # [m]
 CELLS = 256  # [-] per axis
@@ -132,6 +134,43 @@ def test_staircase_area(geometry, expected_area, material, field):
     scene = periodic_scene(BasicShape(pose=CENTRE, geometry=geometry, material=material))
     inside_cells = np.count_nonzero(getattr(rasterize(scene), field))
     assert inside_cells * CELL_SIZE**2 == pytest.approx(expected_area, rel=AREA_TOLERANCE)
+
+
+CONIC_LENSES = {  # two conic constants [-], for the radii 6 µm and −8 µm and an aperture of 9 µm
+    "circles": (0.0, 0.0),
+    "parabolas": (-1.0, -1.0),
+    "hyperbolas": (-2.25, -5.0),
+    "ellipses along the axis": (-0.5, -0.2),
+    "ellipses across the axis": (0.7, 2.0),
+}
+
+
+@pytest.mark.parametrize("name", CONIC_LENSES)
+def test_the_area_of_a_lens_with_conic_surfaces(name):
+    """Against the area up to the curve, whose points follow from h² = 2 R s − (1 + K) s² alone."""
+    conics = CONIC_LENSES[name]
+    half, thickness = 4.5e-6, 5e-6  # [m]
+    expected = 2 * half * thickness  # [m²]
+    for radius, conic in zip((6e-6, 8e-6), conics, strict=True):
+        depths = np.linspace(0.0, 6e-6, 200001)  # [m] s, further than to the rim
+        squares = 2 * radius * depths - (1 + conic) * depths**2  # [m²] h²
+        top = np.argmax(squares) if conic > -1 else len(depths)
+        heights = np.sqrt(squares[:top])
+        # the glass that the bend takes away, on both sides of the axis: ∫ s dh
+        fine = np.linspace(0.0, half, 20001)  # [m]
+        expected -= 2 * np.trapezoid(np.interp(fine, heights, depths[:top]), fine)
+    lens = Lens(
+        pose=CENTRE,
+        radius_1=6e-6,
+        radius_2=-8e-6,
+        conic_1=conics[0],
+        conic_2=conics[1],
+        centre_thickness=thickness,
+        clear_aperture=2 * half,
+        material=GLASS,
+    )
+    area = transparent_area(periodic_scene(lens), GLASS_INDEX)
+    assert area == pytest.approx(expected, rel=AREA_TOLERANCE)
 
 
 def test_curved_mirror_area():
@@ -248,3 +287,82 @@ def test_element_partly_outside_the_scene_is_clipped():
     far_away = BasicShape(pose=Pose(x=-1e-3, y=5e-3), geometry=Circle(radius=4e-6), material=GLASS)
     area = transparent_area(periodic_scene(shape, far_away), GLASS_INDEX)
     assert area == pytest.approx(math.pi * 4e-6**2 / 4, rel=AREA_TOLERANCE)
+
+
+# ============================================
+# Conic surfaces (WP3.9)
+# ============================================
+
+
+SURFACES = [  # radius [µm], conic constant [-], half the aperture [µm]
+    (10.0, 0.0, 10.0),
+    (-10.0, 0.0, 6.0),
+    (10.0, -1.0, 25.0),
+    (-3.0, -2.25, 25.0),
+    (0.02, -1.5, 25.0),  # nearly a wedge
+    (5.0, -0.75, 10.0),  # half an ellipse, twice as deep as wide
+    (-20.0, 3.0, 10.0),  # half an ellipse, half as deep as wide
+    (1e6, -40.0, 25.0),  # nearly flat
+]
+
+
+@pytest.mark.parametrize(("radius", "conic", "half"), SURFACES)
+def test_a_surface_follows_the_equation_of_its_conic(radius, conic, half):
+    """h² = 2 R s − (1 + K) s², solved for nothing. The scalar function and the one for arrays agree
+    to rounding, and the surface always bends toward the side of its radius."""
+    heights = np.linspace(-half, half, 401) * 1e-6  # [m]
+    radius *= 1e-6  # [m]
+    sags = surface_sag_array(radius, heights, conic)  # [m]
+    right = 2 * radius * sags - (1 + conic) * sags**2  # [m²]
+    assert np.allclose(right, heights**2, rtol=1e-12, atol=1e-13 * (half * 1e-6) ** 2)
+    assert np.all(sags * math.copysign(1, radius) >= 0) and sags[200] == 0
+    assert np.all(np.diff(np.abs(sags[200:])) > 0)
+    single = [surface_sag(radius, height, conic) for height in heights]
+    assert np.allclose(single, sags, rtol=1e-9 if conic else 1e-3, atol=1e-21)
+
+
+def test_a_circle_has_the_sag_it_had_before_there_were_conic_constants():
+    """Bit for bit, so that no grid of an older Project changes."""
+    generator = np.random.default_rng(3)
+    for _ in range(200):
+        radius = float(generator.uniform(-50e-6, 50e-6))  # [m]
+        heights = generator.uniform(-1, 1, 50) * abs(radius)  # [m]
+        old = heights * heights / (radius * (1 + np.sqrt(1 - heights * heights / radius**2)))
+        assert np.allclose(surface_sag_array(radius, heights, 0.0), old, rtol=1e-12, atol=0)
+        height = float(heights[0])
+        circle = radius - math.copysign(math.sqrt(radius**2 - height**2), radius)  # [m]
+        assert surface_sag(radius, height) == surface_sag(radius, height, 0.0) == circle
+
+
+@pytest.mark.parametrize(("radius", "conic", "half"), SURFACES)
+@pytest.mark.parametrize("tolerance", [20e-9, 1e-9])  # [m]
+def test_the_outline_stays_close_to_the_surface(radius, conic, half, tolerance):
+    """The middle of every chord, on the front of a mirror, is within the tolerance: its distance
+    from the curve F = 0 is |F| / |∇F|, with F = h² − 2 R s + (1 + K) s²."""
+    radius, half, thickness = radius * 1e-6, half * 1e-6, 1e-6  # [m]
+    mirror = CurvedMirror(
+        pose=CENTRE, radius=radius, conic=conic, clear_aperture=2 * half, thickness=thickness
+    )
+    x, y = outline_points(mirror, tolerance)  # [m]
+    sag = x + thickness / 2  # [m] on the front
+    on_front = np.abs(sag - surface_sag_array(radius, y, conic)) < 1e-9 * thickness
+    assert np.ptp(y[on_front]) == pytest.approx(2 * half)
+    chords = on_front[:-1] & on_front[1:]
+    middle, height = (((each[:-1] + each[1:]) / 2)[chords] for each in (sag, y))  # [m]
+    value = height**2 - 2 * radius * middle + (1 + conic) * middle**2  # [m²]
+    gradient = 2 * np.hypot(radius - (1 + conic) * middle, height)  # [m]
+    assert (np.abs(value) / gradient).max() < 1.1 * tolerance
+
+
+@pytest.mark.parametrize(("radius", "conic", "half"), SURFACES)
+def test_the_points_on_a_boundary_separate_inside_from_outside(radius, conic, half):
+    radius, half = radius * 1e-6, half * 1e-6  # [m]
+    mirror = CurvedMirror(
+        pose=CENTRE, radius=radius, conic=conic, clear_aperture=2 * half, thickness=2e-6
+    )
+    x, y = boundary_points(mirror, 50e-9)  # [m]
+    inner = np.abs(y) < half * (1 - 1e-9)
+    x, y = x[inner], y[inner]
+    front = np.abs(x - surface_sag_array(radius, y, conic) + 1e-6) < 1e-6  # and not the rear
+    step = np.where(front, 1e-9, -1e-9)  # [m]
+    assert contains(mirror, x + step, y).all() and not contains(mirror, x - step, y).any()

@@ -95,6 +95,21 @@ def random_radius(rng: np.random.Generator, aperture: float) -> float:
     return sign * aperture / 2 * float(rng.uniform(1.0, 6.0))
 
 
+def random_conic(rng: np.random.Generator, radius: float, aperture: float) -> float:
+    """0 (a circle), −1 (a parabola), the largest that this surface can have, or anything between
+    a hyperbola and that one [-]."""
+    choice = rng.random()
+    if choice < 0.4:
+        return 0.0
+    if choice < 0.5:
+        return -1.0
+    half = aperture / 2  # [m]
+    largest = min(radius * radius / (half * half) - 1.0, 20.0)
+    while (1.0 + largest) * (half * half) / (radius * radius) > 1.0:  # by rounding
+        largest = math.nextafter(largest, -math.inf)
+    return largest if choice < 0.6 else float(rng.uniform(-6.0, largest))
+
+
 def random_element(rng: np.random.Generator, width: float, height: float):
     pose = random_pose(rng, width, height)
     kind = rng.integers(7)
@@ -102,22 +117,29 @@ def random_element(rng: np.random.Generator, width: float, height: float):
         aperture = random_length(rng, 1.0, 50.0)  # [m]
         radius_1 = random_radius(rng, aperture)  # [m]
         radius_2 = random_radius(rng, aperture)  # [m]
+        conic_1 = random_conic(rng, radius_1, aperture)  # [-]
+        conic_2 = random_conic(rng, radius_2, aperture)  # [-]
         half = aperture / 2  # [m]
-        sag_difference = surface_sag(radius_1, half) - surface_sag(radius_2, half)  # [m]
+        sag_difference = surface_sag(radius_1, half, conic_1)  # [m]
+        sag_difference -= surface_sag(radius_2, half, conic_2)
         extra = 0.0 if rng.random() < 0.1 else random_length(rng, 0.1, 10.0)  # [m]
         return Lens(
             pose=pose,
             radius_1=radius_1,
             radius_2=radius_2,
+            conic_1=conic_1,
+            conic_2=conic_2,
             centre_thickness=max(sag_difference, 0.0) + max(extra, 1e-3 * CELL_SIZE),
             clear_aperture=aperture,
             material=CustomIndexMaterial(refractive_index=float(rng.uniform(1.2, 2.0))),
         )
     if kind == 1:
         aperture = random_length(rng, 1.0, 50.0)  # [m]
+        radius = random_radius(rng, aperture)  # [m]
         return CurvedMirror(
             pose=pose,
-            radius=random_radius(rng, aperture),
+            radius=radius,
+            conic=random_conic(rng, radius, aperture),
             clear_aperture=aperture,
             thickness=random_length(rng, 0.05, 3.0),  # down to a fifth of a sample
         )
@@ -200,15 +222,22 @@ def test_random_scenes_match_the_reference_exactly():
 def test_random_scenes_cover_overlaps_and_all_material_kinds():
     """The random Scenes do exercise what they claim to."""
     overlapping = 0
+    conics = []  # [-]
     reflective = 0
     absorbing = 0
     for seed in range(RANDOM_SCENES):
-        fields = rasterize(random_scene(seed))
+        scene = random_scene(seed)
+        for element in scene.optical_elements:
+            conics += [getattr(element, name, 0.0) for name in ("conic_1", "conic_2", "conic")]
+        fields = rasterize(scene)
         visible = fields.layout.visible_slices
         overlapping += bool(fields.overlaps)
         reflective += bool(fields.reflective_mask[visible][1:-1, 1:-1].any())
         absorbing += bool(fields.damping[visible].any())
     assert min(overlapping, reflective, absorbing) > RANDOM_SCENES // 3
+    conics = np.array(conics)
+    for kind in (conics < -1, conics == -1, (conics > -1) & (conics < 0), conics > 0):
+        assert np.count_nonzero(kind) > 20
 
 
 # ============================================
@@ -248,6 +277,22 @@ HARD_CASES = {
         Lens(pose=CENTRE, radius_1=15 * CELL_SIZE, radius_2=-15 * CELL_SIZE,
              centre_thickness=2 * surface_sag(15 * CELL_SIZE, 10 * CELL_SIZE),
              clear_aperture=20 * CELL_SIZE, material=GLASS)
+    ),
+    "half an ellipse along the axis": scene_of(
+        Lens(pose=CENTRE, radius_1=5 * CELL_SIZE, conic_1=-0.75, radius_2=math.inf,
+             centre_thickness=20 * CELL_SIZE, clear_aperture=20 * CELL_SIZE, material=GLASS)
+    ),
+    "half an ellipse across the axis": scene_of(
+        Lens(pose=CENTRE, radius_1=20 * CELL_SIZE, conic_1=3.0, radius_2=math.inf,
+             centre_thickness=6 * CELL_SIZE, clear_aperture=20 * CELL_SIZE, material=GLASS)
+    ),
+    "hyperbola as sharp as a wedge": scene_of(
+        Lens(pose=CENTRE, radius_1=math.inf, radius_2=-0.1 * CELL_SIZE, conic_2=-1.3,
+             centre_thickness=30 * CELL_SIZE, clear_aperture=20 * CELL_SIZE, material=GLASS)
+    ),
+    "deep parabolic mirror": scene_of(
+        CurvedMirror(pose=CENTRE, radius=-2 * CELL_SIZE, conic=-1.0, clear_aperture=20 * CELL_SIZE,
+                     thickness=1.5 * CELL_SIZE)
     ),
     "needle triangle": scene_of(
         BasicShape(pose=CENTRE, material=ReflectiveMaterial(), geometry=Polygon(
@@ -348,12 +393,17 @@ def test_every_mixed_cell_is_in_the_boundary_band(seed):
         Lens(pose=CENTRE, radius_1=10e-6, radius_2=-10e-6, centre_thickness=21e-6,
              clear_aperture=20e-6, material=GLASS),
         CurvedMirror(pose=CENTRE, radius=-5e-6, clear_aperture=10e-6, thickness=1e-6),
+        Lens(pose=CENTRE, radius_1=20e-6, conic_1=3.0, radius_2=-5e-6, conic_2=-0.75,
+             centre_thickness=31e-6, clear_aperture=20e-6, material=GLASS),
+        CurvedMirror(pose=CENTRE, radius=-0.2e-6, conic=-1.0, clear_aperture=6e-6, thickness=1e-6),
+        CurvedMirror(pose=CENTRE, radius=0.01e-6, conic=-1.2, clear_aperture=9e-6, thickness=1e-6),
         BasicShape(pose=CENTRE, geometry=Ellipse(semi_axis_x=9e-6, semi_axis_y=1e-6),
                    material=GLASS),
         BasicShape(pose=CENTRE, geometry=Polygon(vertices=[(0.0, 0.0), (5e-6, 0.0), (0.0, 7e-6)]),
                    material=GLASS),
     ],
-    ids=["hemispherical lens", "hemispherical mirror", "flat ellipse", "triangle"],
+    ids=["hemispherical lens", "hemispherical mirror", "two half ellipses", "deep parabola",
+         "hyperbola like a wedge", "flat ellipse", "triangle"],
 )  # fmt: skip
 def test_boundary_points_are_at_most_the_spacing_apart(element):
     """Consecutive points are no further apart than asked, except where one piece of the

@@ -20,6 +20,7 @@ from wave_dojo.app import (
     scene_focal_marks,
 )
 from wave_dojo.app.defaults import LENS_PRESETS
+from wave_dojo.app.edits import reversed_element
 from wave_dojo.model import (
     AxisEntry,
     CurvedMirror,
@@ -86,7 +87,14 @@ def test_the_presets_focus_where_matrix_optics_says(item):
             side * (element.centre_thickness / 2 + distance), rel=1e-9, abs=0
         )
         if not diverging:
-            assert 0.7 * distance < point.expected_distance < distance
+            if item is BuilderItem.ASPHERIC_LENS and point.from_front:
+                # no aberration, and only diffraction pulls the brightest point closer
+                assert 0.98 * distance < point.expected_distance < distance
+            elif item is BuilderItem.ASPHERIC_LENS:
+                # the wrong way round, the rays from further out cross the axis further away
+                assert distance < point.expected_distance < 1.5 * distance
+            else:
+                assert 0.7 * distance < point.expected_distance < distance
 
 
 def test_a_lens_calculated_by_hand():
@@ -119,6 +127,26 @@ def test_a_mirror_focuses_half_its_radius_before_its_front():
     assert (point.distance, point.local_x) == pytest.approx((-30e-6, 29e-6), rel=1e-12, abs=0)
 
 
+def test_conic_constants_move_the_expected_focus_and_not_the_focal_point():
+    """And each belongs to its surface: Reverse exchanges what light from both sides finds."""
+    circles = lens(40e-6, -60e-6, 9e-6, 30e-6)
+    conics = replace(circles, conic_1=-1.7, conic_2=3.0)
+    before, after = focal_points(circles, WAVELENGTH), focal_points(conics, WAVELENGTH)
+    for old, new in zip(before, after, strict=True):
+        assert (new.focal_length, new.distance) == (old.focal_length, old.distance)
+        assert abs(new.expected_distance - old.expected_distance) > 0.01 * old.focal_length
+    turned = focal_points(reversed_element(conics), WAVELENGTH)
+    for one, other in zip(after, turned[::-1], strict=True):
+        assert one.distance == other.distance
+        assert one.expected_distance == other.expected_distance
+    mirror = CurvedMirror(radius=-60e-6, clear_aperture=50e-6, thickness=2e-6)
+    circle, parabola = (
+        focal_points(replace(mirror, conic=conic), WAVELENGTH)[0] for conic in (0.0, -1.0)
+    )
+    assert circle.distance == parabola.distance == pytest.approx(30e-6)
+    assert 30e-6 - circle.expected_distance > 10 * (30e-6 - parabola.expected_distance) > 0
+
+
 def test_nothing_without_power():
     assert focal_points(lens(math.inf, math.inf), WAVELENGTH) == ()
     flat = CurvedMirror(radius=math.inf, clear_aperture=20e-6, thickness=2e-6)
@@ -148,6 +176,10 @@ def test_absurd_sizes_give_marks_at_real_places_or_none(size):
         replace(usual, centre_thickness=size),
         replace(usual, material=CustomIndexMaterial(refractive_index=size)),
         CurvedMirror(pose=Pose(0.0, 0.0), radius=-radius, clear_aperture=20e-6, thickness=size),
+        replace(usual, conic_1=-size, conic_2=-size),
+        CurvedMirror(
+            pose=Pose(0.0, 0.0), radius=-60e-6, conic=-size, clear_aperture=20e-6, thickness=1e-6
+        ),
     ):
         for mark in focal_marks(element, PATH, WAVELENGTH):
             assert math.isfinite(mark.x) and math.isfinite(mark.y)

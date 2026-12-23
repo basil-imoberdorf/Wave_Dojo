@@ -8,10 +8,11 @@ aperture of a few wavelengths can't hold the light together until the focal poin
 aperture:
 
 1. **Rays**, exactly (``rays_through_lens``, ``rays_from_mirror``): refraction by Snell's law at
-   both real surfaces, nothing paraxial. Each ray brings along its optical path, and an amplitude.
-   That follows from the power between neighbouring rays and the Fresnel transmission of both
-   surfaces (TE polarization, which is what the scalar field u is, SPEC §1). Rays that are totally
-   reflected or meet the rim are left out, and so is all light beyond them.
+   both real surfaces with their conic constants, nothing paraxial. Each ray brings along its
+   optical path, and an amplitude. That follows from the power between neighbouring rays and the
+   Fresnel transmission of both surfaces (TE polarization, which is what the scalar field u is,
+   SPEC §1). Rays that are totally reflected or meet the rim are left out, and so is all light
+   beyond them.
 2. **Waves** (``axial_intensity``): what the rays bring to the surface where the light leaves is
    summed up on the axis, by Kirchhoff's diffraction integral in 2D,
 
@@ -100,30 +101,45 @@ def _entry_heights(outermost: float, wavelength: float) -> np.ndarray:
 
 
 def _refracted(
-    heights: np.ndarray, radius_1: float, radius_2: float, thickness: float, index: float
+    heights: np.ndarray,
+    radii: tuple[float, float],
+    conics: tuple[float, float],
+    thickness: float,
+    index: float,
 ) -> tuple[np.ndarray, ...]:
     """Trace rays that arrive along +x at some heights [m] through a Lens.
 
     Returns the fields of ``ExitRays`` after the entry height. NaN: totally reflected, or past the
-    rear surface. A surface is written as x = c (x² + y²) / 2 with its curvature c = 1/R, from its
-    own vertex, which holds for a flat one too. Its unit normal is (1 − c x, −c y)."""
-    curvature_1, curvature_2 = 1 / radius_1, 1 / radius_2  # [1/m]
+    rear surface.
+
+    From its own vertex, a surface is x = c ((1 + K) x² + y²) / 2, with its curvature c = 1/R at the
+    vertex and its conic constant K, which holds for a flat one too. (1 − c (1 + K) x, −c y) is
+    normal to it, and √(1 − K c² y²) long. The first component is √(1 − (1 + K) c² y²) on the side
+    of the vertex, and negative on the other half of an ellipse or branch of a hyperbola."""
+    curvature_1, curvature_2 = 1 / radii[0], 1 / radii[1]  # [1/m]
+    conic_1, conic_2 = conics  # [-]
     index_squared = index * index  # [-] infinite for an absurd index, where ** would raise
     # front surface
-    cos_in = np.sqrt(1 - (curvature_1 * heights) ** 2)  # [-] of the angle to the normal
-    sag = curvature_1 * heights**2 / (1 + cos_in)  # [m]
+    slope = curvature_1 * heights  # [-]
+    root = np.sqrt(1 - (1 + conic_1) * slope**2)  # [-]
+    normal_length = np.sqrt(1 - conic_1 * slope**2)  # [-]
+    cos_in = root / normal_length  # [-] of the angle to the normal
+    sag = curvature_1 * heights**2 / (1 + root)  # [m]
     cos_inside = np.sqrt(1 - (1 - cos_in**2) / index_squared)
     turn = cos_inside - cos_in / index  # [-]
     inside_x = 1 / index + turn * cos_in  # [-] direction in the glass
-    inside_y = -turn * curvature_1 * heights
+    inside_y = -turn * curvature_1 * heights / normal_length
     transmission = 4 * index * cos_in * cos_inside / (cos_in + index * cos_inside) ** 2
     # rear surface, from its vertex
     x, y = sag - thickness, heights  # [m]
-    linear = inside_x - curvature_2 * (x * inside_x + y * inside_y)  # [-]
-    constant = curvature_2 / 2 * (x**2 + y**2) - x  # [m]
-    path = 2 * constant / (linear + np.sqrt(linear**2 - 2 * curvature_2 * constant))  # [m]
+    linear = inside_x - curvature_2 * ((1 + conic_2) * x * inside_x + y * inside_y)  # [-]
+    constant = curvature_2 / 2 * ((1 + conic_2) * x**2 + y**2) - x  # [m]
+    quadratic = curvature_2 * (1 + conic_2 * inside_x**2)  # [1/m]
+    path = 2 * constant / (linear + np.sqrt(linear**2 - 2 * quadratic * constant))  # [m]
     x, y = x + path * inside_x, y + path * inside_y  # [m]
-    normal_x, normal_y = 1 - curvature_2 * x, -curvature_2 * y  # [-]
+    normal_length = np.sqrt(1 - conic_2 * (curvature_2 * y) ** 2)  # [-]
+    normal_x = (1 - curvature_2 * (1 + conic_2) * x) / normal_length  # [-]
+    normal_y = -curvature_2 * y / normal_length  # [-]
     cos_arriving = inside_x * normal_x + inside_y * normal_y
     cos_leaving = np.sqrt(1 - index_squared * (1 - cos_arriving**2))
     turn = cos_leaving - index * cos_arriving
@@ -147,6 +163,8 @@ def rays_through_lens(
     half_aperture: float,
     index: float,
     wavelength: float,
+    conic_1: float = 0.0,
+    conic_2: float = 0.0,
 ) -> ExitRays | None:
     """Rays along +x through a Lens. None: none comes through.
 
@@ -157,11 +175,13 @@ def rays_through_lens(
         half_aperture: [m].
         index: refractive index of the glass [-].
         wavelength: in vacuum [m], for the number of rays.
+        conic_1, conic_2: conic constants of the two surfaces [-], 0 for circles.
     """
+    radii, conics = (radius_1, radius_2), (conic_1, conic_2)
 
     def traced(heights: np.ndarray) -> tuple[np.ndarray, ...]:
         with np.errstate(invalid="ignore", divide="ignore", over="ignore"):
-            return _refracted(heights, radius_1, radius_2, thickness, index)
+            return _refracted(heights, radii, conics, thickness, index)
 
     def comes_through(heights: np.ndarray) -> np.ndarray:
         x, y, direction_x, _, normal_x, *_ = traced(heights)
@@ -176,17 +196,35 @@ def rays_through_lens(
     return ExitRays(heights, *traced(heights))
 
 
-def rays_from_mirror(radius: float, half_aperture: float, wavelength: float) -> ExitRays:
-    """Rays reflected by a concave mirror of a radius of curvature > 0 [m]. The light arrives
-    along −x and leaves toward +x. The other arguments are those of ``rays_through_lens``.
+def _outermost_height_on_mirror(radius: float, conic: float) -> float:
+    """The largest height [m] at which light meets a concave mirror only once before it crosses the
+    axis. Rays from further out would cross the axis behind the mirror.
 
-    Rays that arrive at more than 60° to the surface would meet the mirror a second time before they
-    cross the axis. They are left out."""
-    outermost = min(half_aperture, radius * math.sin(math.radians(60.0)))  # [m]
+    A ray from the height h crosses the axis at s + h / tan(2 i), with the sag s and the angle i to
+    the normal, tan i = (h/R) / w and w = √(1 − (1 + K) h²/R²). That is 0 where w = 1 / (1 + q),
+    q = √(1 + K). For a circle, i is 60° there. A parabola and a hyperbola have no such height."""
+    if conic <= -1.0:
+        return math.inf
+    q = math.sqrt(1.0 + conic)  # [-]
+    return radius * math.sqrt((2.0 + q) / q) / (1.0 + q)
+
+
+def rays_from_mirror(
+    radius: float, half_aperture: float, wavelength: float, conic: float = 0.0
+) -> ExitRays:
+    """Rays reflected by a concave mirror of a radius of curvature > 0 [m] and a conic constant [-].
+    The light arrives along −x and leaves toward +x. The other arguments are those of
+    ``rays_through_lens``.
+
+    Rays that would meet the mirror a second time before they cross the axis are left out
+    (``_outermost_height_on_mirror``)."""
+    outermost = min(half_aperture, _outermost_height_on_mirror(radius, conic))  # [m]
     heights = _entry_heights(outermost, wavelength)  # [m]
-    sin_in = heights / radius  # [-] of the angle to the normal
-    cos_in = np.sqrt(1 - sin_in**2)
-    sag = heights * sin_in / (1 + cos_in)  # [m] the surface bends toward the light
+    slope = heights / radius  # [-]
+    root = np.sqrt(1 - (1 + conic) * slope**2)  # [-]
+    normal_length = np.sqrt(1 - conic * slope**2)  # [-] as in ``_refracted``
+    sin_in, cos_in = slope / normal_length, root / normal_length  # [-] of the angle to the normal
+    sag = heights * slope / (1 + root)  # [m] the surface bends toward the light
     return ExitRays(
         entry_height=heights,
         x=sag,
@@ -316,24 +354,28 @@ def expected_focus_of_lens(
     half_aperture: float,
     index: float,
     wavelength: float,
+    conic_1: float = 0.0,
+    conic_2: float = 0.0,
 ) -> float | None:
     """Distance [m] from the rear vertex of a Lens to the brightest point behind it, for light along
     +x. None: no focus. The arguments are those of ``rays_through_lens``.
 
-    For light from the other side give −R₂ and −R₁. Results are kept, since moving or rotating a
-    Lens changes none of the arguments."""
+    For light from the other side give −R₂ and −R₁, and exchange the conic constants. Results are
+    kept, since moving or rotating a Lens changes none of the arguments."""
     if half_aperture > MAXIMUM_HALF_APERTURE * wavelength:
         return None
-    rays = rays_through_lens(radius_1, radius_2, thickness, half_aperture, index, wavelength)
+    rays = rays_through_lens(
+        radius_1, radius_2, thickness, half_aperture, index, wavelength, conic_1, conic_2
+    )
     return None if rays is None else brightest_point(rays, wavelength)
 
 
 @lru_cache(maxsize=512)
 def expected_focus_of_mirror(
-    radius: float, half_aperture: float, wavelength: float
+    radius: float, half_aperture: float, wavelength: float, conic: float = 0.0
 ) -> float | None:
     """Distance [m] from the vertex of a concave mirror to the brightest point in front of it.
     None: no focus. The arguments are those of ``rays_from_mirror``."""
     if half_aperture > MAXIMUM_HALF_APERTURE * wavelength:
         return None
-    return brightest_point(rays_from_mirror(radius, half_aperture, wavelength), wavelength)
+    return brightest_point(rays_from_mirror(radius, half_aperture, wavelength, conic), wavelength)

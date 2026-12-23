@@ -353,7 +353,7 @@ def _kernel_elements(located) -> dict[str, np.ndarray]:
     }
     count = len(located)
     kinds = np.empty(count, dtype=np.int64)
-    parameters = np.zeros((count, 4), dtype=np.float64)
+    parameters = np.zeros((count, 6), dtype=np.float64)
     poses = np.empty((count, 4), dtype=np.float64)
     sample_boxes = np.empty((count, 4), dtype=np.int64)
     owners = np.empty(count, dtype=np.int64)
@@ -381,14 +381,17 @@ def _kernel_elements(located) -> dict[str, np.ndarray]:
                     element.clear_aperture / 2,
                     element.centre_thickness / 2,
                     element.radius_1,
+                    element.conic_1,
                     element.radius_2,
+                    element.conic_2,
                 )
             case CurvedMirror():
                 kinds[index] = kernel.KIND_CURVED_MIRROR
-                parameters[index, :3] = (
+                parameters[index, :4] = (
                     element.clear_aperture / 2,
                     element.thickness,
                     element.radius,
+                    element.conic,
                 )
             case BasicShape(geometry=geometry):
                 kinds[index] = kind_of_geometry[type(geometry)]

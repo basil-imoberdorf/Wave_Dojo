@@ -61,6 +61,8 @@ def full_project() -> Project:
         name="Collimator",
         radius_1=12.3e-6,
         radius_2=math.inf,
+        conic_1=-2.3,
+        conic_2=0.7,
         centre_thickness=2.1e-6,
         clear_aperture=8e-6,
         material=bk7,
@@ -97,6 +99,7 @@ def full_project() -> Project:
                 name="Curved Mirror 1",
                 pose=Pose(35e-6, 15e-6, math.pi),
                 radius=-30e-6,
+                conic=-1.0,
                 clear_aperture=8e-6,
                 thickness=0.5e-6,
             ),
@@ -284,6 +287,20 @@ def test_a_node_is_on_unless_the_file_says_otherwise(full_project):
         with pytest.raises(ProjectError, match=r"enabled: expected true or false, got string 'no'"):
             project_from_dict(data)
         del node["enabled"]
+
+
+def test_surfaces_are_circles_unless_the_file_says_otherwise(full_project):
+    """Files from before WP3.9 don't have the conic constants."""
+    data = project_to_dict(full_project)
+    axis, mirror = data["scene"]["optical_elements"][1:3]
+    lens = axis["entries"][0]["element"]
+    assert (lens.pop("conic_1"), lens.pop("conic_2"), mirror.pop("conic")) == (-2.3, 0.7, -1.0)
+    axis, mirror = project_from_dict(data).scene.optical_elements[1:3]
+    lens = axis.entries[0].element
+    assert (lens.conic_1, lens.conic_2, mirror.conic) == (0.0, 0.0, 0.0)
+    data["scene"]["optical_elements"][2]["conic"] = "a parabola"
+    with pytest.raises(ProjectError, match=r"conic: expected a number"):
+        project_from_dict(data)
 
 
 def test_linked_display_settings_are_null():

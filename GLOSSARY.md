@@ -43,7 +43,7 @@ An Optical Element bounded by two curved or flat surfaces, defined by surface ra
 _Avoid_: Flattened circle, lens object
 
 **Conic constant**:
-The number K that says which curve a surface of a Lens or Curved Mirror follows: 0 is a circle, −1 a parabola, between them lie ellipses, and below −1 hyperbolas. The radius holds at the vertex.
+The number K that says which curve a surface of a Lens or Curved Mirror follows: 0 is a circle, −1 a parabola, between them and above 0 lie ellipses, and below −1 hyperbolas. The radius holds at the vertex.
 _Avoid_: Asphericity, eccentricity
 
 **Focal point**:
@@ -51,7 +51,7 @@ The textbook point where a Lens or Curved Mirror focuses light that arrives alon
 _Avoid_: Focus (without saying which), paraxial focus (in the UI)
 
 **Expected focus**:
-The point on the axis of a Lens or Curved Mirror where a plane wave that fills its aperture is calculated to be brightest. A dot marks it. It lies closer to the element than the Focal point, because of aberration and diffraction.
+The point on the axis of a Lens or Curved Mirror where a plane wave that fills its aperture is calculated to be brightest. A dot marks it. It usually lies closer to the element than the Focal point, because of aberration and diffraction.
 _Avoid_: Real focus, true focus, best focus
 
 **Curved Mirror**:

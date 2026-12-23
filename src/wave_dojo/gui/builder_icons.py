@@ -1,7 +1,8 @@
 """The small pictures of the Builder's items, drawn in code (SPEC §6).
 
 They show what an item does to light that comes from the left, where a new Source sends it: rays
-through a Lens meet or spread, and so do those that a mirror sends back. The outlines come from the
+through a Lens meet or spread, and so do those that a mirror sends back. The two items with a conic
+surface have more rays, which all meet in one point, as they really do. The outlines come from the
 model and ``raster/geometry.py``, like those in the views, but far more curved than the real items,
 whose surfaces look almost flat at this size. The colours are those of the Scene overlays.
 
@@ -25,6 +26,7 @@ from wave_dojo.model import (
     Lens,
     Polygon,
     Rectangle,
+    surface_sag,
 )
 from wave_dojo.raster.geometry import PlacedElement, outline_points
 
@@ -43,6 +45,7 @@ RAY = QColor(LIGHT.red(), LIGHT.green(), LIGHT.blue(), 190)
 _GLASS = CustomIndexMaterial(refractive_index=1.5)
 _APERTURE = 1.8  # [units] of Lenses and mirrors
 _RAY_HEIGHTS = (0.5, -0.5)  # [units] above the axis
+_MANY_RAY_HEIGHTS = (0.75, 0.4, -0.4, -0.75)  # [units] where all rays meet in one point
 _START, _END = -1.6, 1.6  # [units] where the rays begin and end
 _FOCUS = 1.45  # [units] behind a Lens, where the rays meet
 _MIRROR_X = 0.55  # [units] so that there is room for the light in front of it
@@ -50,10 +53,11 @@ _REFLECTED = {-1.0: 1.25, 1.0: 0.72}  # [units] along x, of a ray from a concave
 _BEAM_HALF_WIDTHS = {BuilderItem.LINE_SOURCE: 0.85, BuilderItem.GAUSSIAN_BEAM: 0.5}  # [units]
 
 
-def _lens(radius_1: float, radius_2: float, thickness: float) -> Lens:
+def _lens(radius_1: float, radius_2: float, thickness: float, conic_2: float = 0.0) -> Lens:
     return Lens(
         radius_1=radius_1,
         radius_2=radius_2,
+        conic_2=conic_2,
         centre_thickness=thickness,
         clear_aperture=_APERTURE,
         material=_GLASS,
@@ -66,8 +70,12 @@ _ELEMENTS: dict[BuilderItem, PlacedElement] = {  # all in units
     BuilderItem.BICONCAVE_LENS: _lens(-1.25, 1.25, 0.18),
     BuilderItem.PLANO_CONCAVE_LENS: _lens(-1.05, math.inf, 0.18),
     BuilderItem.MENISCUS_LENS: _lens(1.0, 1.8, 0.45),
+    BuilderItem.ASPHERIC_LENS: _lens(math.inf, -0.55, 0.62, conic_2=-(1.5**2)),
     BuilderItem.CONCAVE_MIRROR: CurvedMirror(radius=-1.5, clear_aperture=_APERTURE, thickness=0.14),
     BuilderItem.CONVEX_MIRROR: CurvedMirror(radius=2.2, clear_aperture=_APERTURE, thickness=0.14),
+    BuilderItem.PARABOLIC_MIRROR: CurvedMirror(
+        radius=-1.5, conic=-1.0, clear_aperture=_APERTURE, thickness=0.14
+    ),
     BuilderItem.RECTANGLE: BasicShape(geometry=Rectangle(width=0.7, height=1.6), material=_GLASS),
     BuilderItem.CIRCLE: BasicShape(geometry=Circle(radius=0.75), material=_GLASS),
     BuilderItem.ELLIPSE: BasicShape(
@@ -100,6 +108,8 @@ def builder_icon(item: BuilderItem, pixel_ratio: float) -> QIcon:
     unit = ICON_SIZE.height() / HEIGHT  # [px]
     painter.scale(unit, -unit)
     match _ELEMENTS.get(item):
+        case Lens() as lens if item is BuilderItem.ASPHERIC_LENS:
+            _draw_aspheric_lens(painter, lens)
         case Lens() as lens:
             _draw_lens(painter, lens, item in _CONVERGING)
         case CurvedMirror() as mirror:
@@ -166,15 +176,28 @@ def _draw_lens(painter: QPainter, lens: Lens, converging: bool) -> None:
     _draw_outline(painter, lens, GLASS_LINE, GLASS_FILL)
 
 
+def _draw_aspheric_lens(painter: QPainter, lens: Lens) -> None:
+    """The rays bend where they leave the Lens, at its rear surface, and meet in one point. This is
+    exact, for the index and the conic constant that belong together."""
+    rear = lens.centre_thickness / 2  # [units] the vertex
+    focus = rear - lens.radius_2 / (_GLASS.refractive_index - 1.0)  # [units]
+    painter.setPen(_pen(RAY, RAY_WIDTH))
+    for height in _MANY_RAY_HEIGHTS:
+        leaves = rear + surface_sag(lens.radius_2, height, lens.conic_2)  # [units]
+        slope = height / (leaves - focus)  # [-]
+        end_height = height + slope * (_END - leaves)
+        _draw_line(painter, (_START, height), (leaves, height), (_END, end_height))
+    _draw_outline(painter, lens, GLASS_LINE, GLASS_FILL)
+
+
 def _draw_mirror(painter: QPainter, mirror: CurvedMirror) -> None:
     """The rays come back: to the focus halfway to the centre of curvature, or away from it."""
     radius = mirror.radius  # [units]
     front = _MIRROR_X - mirror.thickness / 2  # [units] the vertex
     focus = front + radius / 2  # [units]
     painter.setPen(_pen(RAY, RAY_WIDTH))
-    for height in _RAY_HEIGHTS:
-        sag = radius - math.copysign(math.sqrt(radius**2 - height**2), radius)  # [units]
-        hit = front + sag  # [units]
+    for height in _RAY_HEIGHTS if mirror.conic == 0.0 else _MANY_RAY_HEIGHTS:
+        hit = front + surface_sag(radius, height, mirror.conic)  # [units]
         slope = height / (hit - focus)  # [-] of the line through the focus
         end_x = hit - _REFLECTED[math.copysign(1.0, radius)]  # [units]
         end = (end_x, height + slope * (end_x - hit))
@@ -183,7 +206,7 @@ def _draw_mirror(painter: QPainter, mirror: CurvedMirror) -> None:
     _draw_outline(painter, mirror, MIRROR, MIRROR, shift=_MIRROR_X)
     painter.setPen(_pen(QColor(150, 150, 150), RAY_WIDTH))  # strokes on the side that is no mirror
     for height in np.linspace(-0.78, 0.78, 7).tolist():
-        sag = radius - math.copysign(math.sqrt(radius**2 - height**2), radius)  # [units]
+        sag = surface_sag(radius, height, mirror.conic)  # [units]
         rear = _MIRROR_X + mirror.thickness / 2 + sag  # [units]
         _draw_line(painter, (rear + 0.05, height), (rear + 0.25, height - 0.16))
 

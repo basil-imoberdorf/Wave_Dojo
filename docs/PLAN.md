@@ -762,7 +762,7 @@ Goal: build a real optical instrument with the mouse, and see what each of its p
   - **Dimensional check:** expected peak: z_R = π w₀² / λ is [m²] / [m] = [m], and d / (1 + (d / z_R)²) = [m] / [–] = [m]. Edge thickness: [m] + [m] − [m]. Dashes are in screen pixels. Reverse only changes signs. No other new quantity.
 
 ### WP3.9: Conic surfaces
-- [ ] **Status**: open
+- [x] **Status**: done (2026-12-23)
 - **Depends on:** WP3.8 (Reverse exchanges the conic constants too)
 - **Deliverables:**
   1. **Model and file:** `conic_1` and `conic_2` of a Lens, `conic` of a Curved Mirror, default 0. Sag and limits as in SPEC §5.
@@ -779,6 +779,46 @@ Goal: build a real optical instrument with the mouse, and see what each of its p
   - By rays: all light that meets a parabolic mirror, or the flat side of the Aspheric Lens, along the axis arrives in one point, with equal optical paths.
   - In the solver: the Aspheric Lens at f = 20 µm focuses at least 1.5 times as brightly as the same Lens with K = 0 (calculated: 1.8 times), and the brightest point is where the dot is, within the accuracy that SPEC §6 gives for it.
   - Rasterizing keeps to the limits of SPEC §8 (measured in WP3.14).
+- **Notes:**
+  - **Built:** all five deliverables. How it behaves is in SPEC §5 and §6, why in the docstrings of `raster/geometry.py`, `app/expected_focus.py` and `app/shape_handles.py`.
+  - **The formulas of the plan and the SPEC were derived again, and all are right.** K₂ = −n² with R₂ = −(n − 1) f holds for light that arrives on the flat side, with f from the rear vertex: n s + √((f − s)² + h²) = f gives h² = −2 (n − 1) f s + (n² − 1) s². Light on the curved side of the same Lens doesn't meet in one point.
+  - **Acceptance:**
+    - **Same bits with K = 0:** hashes taken before and after, with both rasterizers. All 5 examples, 13 Lenses and mirrors at 5 angles and 2 positions, 697 random Scenes and 7 Presets in 3 Scene sizes: none differs. Nor do the bounding boxes of the 13, the rays and dots, and which of 3000 random Lenses are valid. That was a script outside the repository. What stays is a test of the sag formulas.
+    - **By rays:** for n = 1.3 to 2.4 and an aperture as wide as f, the rays of an Aspheric Lens pass the focus within 10⁻¹⁰ λ, with paths equal to 10⁻¹⁰ λ. The same for a parabolic mirror. With the rounded sizes of the Presets the paths differ by up to 10⁻⁵ λ. With circles it would be 0.58 λ (Lens) and 1.01 λ (mirror) in a Scene of 60 λ.
+    - **In the solver:** the Aspheric Lens (f = 36 λ, which is 20 µm, n = 1.5) is **1.97 times** as bright as the same Lens with K = 0, and 1.94 to 1.97 times at 10 to 32 cells per wavelength. Calculated were 1.8. The Preset itself in a new Scene (N-BK7, 10 cells per wavelength, 9 µm thick for K = 0) is 1.92 times as bright with a Line Source right in front of it, and 1.79 times with one 37 µm away.
+    - **The dot:** the brightest point of the Aspheric Lens is closer to the glass by 2.6% of f at 10 cells per wavelength, 1.5% at 12, 1.1% at 16 and 0.9% at 24. That is within what SPEC §6 gives for the Presets (1.5 to 2.7% at 10), but not within what it gives for the four Lenses of NA 0.2 to 0.4 (1.0% at 12, 0.5% at 24). The test at 12 allows 1.74%, as for those. For the Parabolic Mirror it is 0.35%, 0.24% and 0.05% at 10, 12 and 24.
+    - Rasterizing speed: not measured, that is for WP3.14.
+  - **The dot of a very strong Lens with circles is wrong by 2.7% of f**, on any grid (3.6% at 10 cells per wavelength, 2.7% at 32). Found with the K = 0 Lens of the comparison, which is half a disc whose outer third reflects all light. The calculation for K = 0 has the same bits as before, so this is older than the package. The test prints it and doesn't check it.
+  - **An older error, repaired:** dragging the handle of a surface that was bent to its limit (a half circle) could raise an exception, because rounding made its present radius too small for the aperture. The random drags of the test, run with 300 seeds, found it on the old code too.
+  - **Tests:** the affected files only, 1308 passed, without the `performance` tests. New are the solver tests for both Presets. The other solver tests were not run, because nothing in `solver/` changed and the grids are the same.
+  - **Tried in the real window** with a script: both items added, conic constants typed, valid and refused ones, a Lens and a Parabolic Mirror bent with the mouse. Nothing on stderr.
+  - **Not tested:** the tooltips were not looked at in the real window. The window's own Preset was compared with its dot only by a script, not by a test.
+  - **Decided here:**
+    - **The points of outlines and of the boundary band** are placed by one new method for all curved surfaces, because the old one took the arc of a circle. So they lie elsewhere for circles too, at most √2 times as many. The cells don't change.
+    - **K₂ of the Preset is rounded to 4 decimals**, so that the field shows −2.3059 and not 16 digits.
+    - **A flat surface keeps its K**, and "flat" stands beside it. The field is always there.
+    - **The scalar `surface_sag` keeps the old formula for K = 0**, or some Lenses with an edge thickness of 0 in older files would become invalid by rounding.
+    - **The handle that bends a surface is missing** where it is within 16 px of the node's middle. That happens with the Parabolic Mirror when zoomed out. The other handles float instead, but this one belongs on its surface.
+    - **An ellipse can be bent down to |R| = √(1 + K) h, a parabola or hyperbola to one tidy step.**
+    - **The dot on the curved side of the Aspheric Lens lies further away than the crosshair.** The GLOSSARY now says "usually closer".
+  - **For WP3.10:** nothing.
+  - **For WP3.11:** `reversed_element` exchanges the conic constants, so attaching backwards needs nothing more.
+  - **For WP3.12:**
+    - Cementing copies `radius_2` with `conic_2` to `radius_1` with `conic_1`, or the other way round. `CONIC_OF` in `app/shape_handles.py` says which belongs to which.
+    - Copying can make the Lens impossible (surface too short for the aperture, edge too thin). `replace` then raises a `ProjectError`.
+    - Ray matrices need no conic constant.
+  - **For WP3.14:**
+    - The kernel has two more numbers per element. The boundary band has up to √2 times as many points for circles.
+    - The README's pictures show the Builder without the two new items.
+    - The Properties panel of a Lens is two lines longer. At 1000 px window height the focal points are below its lower end.
+  - **For WP3.15:** nothing.
+  - **For the trial by hand:**
+    - Drop a Line Source and an Aspheric Lens. To see what K does, set the centre thickness to 9 µm first, then K₂ to 0 and back. At the Preset's thickness 0 is refused, because a circle bulges 2.6 µm more. In the usual colours both spots are clipped to the same white, so lower the Gain. With K₂ = 0 the picture seems to be brightest far behind the dot, but isn't: the peak is 14.4 µm behind the Lens, the dot 15.1.
+    - Reverse the Aspheric Lens. Is it clear from picture and tooltip that it has a right side?
+    - Parabolic Mirror against the same with K = 0.
+    - Do the names beside the conic constants help, and is the tooltip understandable without knowing optics?
+    - Is it confusing that the Parabolic Mirror has no round handle when zoomed far out?
+  - **Dimensional check:** sag: [m²] / ([m] · [–]) = [m], with (1 + K) h² / R² = [m²] / [m²] = [–]. R = ([m²] + [–] · [m²]) / [m] = [m]. |dR/ds| = [m²] / [m²] = [–]. Rays: c h = [1/m] · [m] = [–], the constant term c h² = [m], the quadratic one c (1 + K dx²) = [1/m], so the path is [m] / [–] = [m]. w = [m²] / [m] for the points on a surface. The Expected focus scales with all lengths, tested.
 
 ### WP3.10: Probes and the Scope
 - [ ] **Status**: open

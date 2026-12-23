@@ -323,10 +323,16 @@ def reversed_element(element: AttachableElement) -> AttachableElement:
     same Pose. A shape that looks the same from both sides comes back equal.
 
     A point (x, y) of the element goes to (−x, −y). So a Lens's rear surface becomes its front one,
-    bent the other way."""
+    bent the other way. A conic constant goes with its surface."""
     match element:
         case Lens():
-            return replace(element, radius_1=-element.radius_2, radius_2=-element.radius_1)
+            return replace(
+                element,
+                radius_1=-element.radius_2,
+                radius_2=-element.radius_1,
+                conic_1=element.conic_2,
+                conic_2=element.conic_1,
+            )
         case CurvedMirror():
             return replace(element, radius=-element.radius)
         case BasicShape(geometry=Polygon(vertices=vertices)):
