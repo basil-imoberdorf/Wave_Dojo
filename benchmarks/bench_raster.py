@@ -12,7 +12,7 @@ and reports, for the Numba kernel:
 - first call in a fresh process without Numba's disk cache (compiling, Numba import included),
 - first call in a fresh process with the cache (the normal case after the first run),
 - warm time, median of several calls in one process, split into the visible Scene (kernel) and
-  the Edges and Sponge Layer (NumPy),
+  the Edges and Sponge Layer (NumPy), and the same for three wavelengths at once ("3 n"),
 and the NumPy reference's warm time, with a check that both give identical arrays.
 
 WP1.11 targets (warm, worst case): under 0.2 s at 2048² and under 1 s at 4096²; the first call
@@ -52,7 +52,7 @@ from wave_dojo.model import (
     Rectangle,
     Scene,
 )
-from wave_dojo.raster import grid_layout, rasterize, rasterize_reference
+from wave_dojo.raster import grid_layout, rasterize, rasterize_reference, rasterize_several
 
 CELL_SIZE = 50e-9  # [m]
 DESIGN_WAVELENGTH = 10 * CELL_SIZE  # [m] 10 cells per wavelength, Sponge Layer 40 cells
@@ -174,13 +174,14 @@ def split_times(scene: Scene, repeats: int) -> tuple[float, float]:
     """Median times [s] of the visible Scene (kernel) and of the Edges (NumPy)."""
     module = sys.modules["wave_dojo.raster.rasterize"]
     layout = grid_layout(scene)
+    tables = module._material_tables(scene, (None,))
     visible_times = []
     edge_times = []
     for _ in range(repeats):
         start = time.perf_counter()
-        coefficient, reflective_mask, damping, _ = module._rasterize_visible(scene, layout)
+        coefficients, reflective_mask, damping, _ = module._rasterize_visible(scene, layout, tables)
         middle = time.perf_counter()
-        module._apply_edges(layout, coefficient, reflective_mask, damping, 1e15)
+        module._apply_edges(layout, coefficients, reflective_mask, damping, 1e15)
         visible_times.append(middle - start)
         edge_times.append(time.perf_counter() - middle)
     return statistics.median(visible_times), statistics.median(edge_times)
@@ -205,7 +206,7 @@ def main() -> None:
 
     print("Rasterization, padded grid, all Edges absorbing. Times in s.")
     print(
-        f"{'size':>6} {'Scene':>8} {'no cache':>9} {'cached':>7} {'warm':>6} "
+        f"{'size':>6} {'Scene':>8} {'no cache':>9} {'cached':>7} {'warm':>6} {'3 n':>6} "
         f"{'kernel':>7} {'edges':>6} {'NumPy':>6} {'speed-up':>8} identical"
     )
     for padded_cells in arguments.sizes:
@@ -216,6 +217,9 @@ def main() -> None:
                 no_cache = first_call_time(name, padded_cells, empty_cache)  # [s]
             cached = first_call_time(name, padded_cells, None)  # [s]
             warm = median_time(lambda scene=scene: rasterize(scene), arguments.repeats)  # [s]
+            three = median_time(
+                lambda scene=scene: rasterize_several(scene, (None, None, None)), arguments.repeats
+            )  # [s] with three lists of n, one per wavelength
             kernel, edges = split_times(scene, arguments.repeats)  # [s]
             if arguments.no_reference:
                 reference_text = f"{'-':>6} {'-':>8} {'-':>9}"
@@ -225,7 +229,7 @@ def main() -> None:
                 reference_text = f"{reference:6.2f} {reference / warm:7.1f}× {same!s:>9}"
             print(
                 f"{padded_cells:>5}² {name:>8} {no_cache:9.2f} {cached:7.2f} {warm:6.3f} "
-                f"{kernel:7.3f} {edges:6.3f} {reference_text}",
+                f"{three:6.3f} {kernel:7.3f} {edges:6.3f} {reference_text}",
                 flush=True,
             )
 

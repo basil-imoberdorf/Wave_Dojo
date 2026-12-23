@@ -4,7 +4,8 @@ It does the same as the NumPy reference in ``rasterize.py`` (``_rasterize_visibl
 fused into one pass per cell: for each sample it rotates the sample into each candidate
 element's local frame, runs the inside test, finds the owner (the last element in tree order
 that contains it), counts the samples shared by overlapping elements, and reduces the cell's
-samples to its coefficient 1/n², reflective flag and damping σ (SPEC §3.2).
+samples to its coefficient 1/n², reflective flag and damping σ (SPEC §3.2). With several lists of n,
+one per wavelength, a cell gets a coefficient for each of them, from the same owners (WP4.4a).
 
 Only cells in the boundary band (cells an element's boundary may cross, found by the caller)
 get their 4 × 4 samples. Every other cell lies wholly inside or outside each element, so all
@@ -266,7 +267,7 @@ def rasterize_visible_cells(
     is_absorbing_table,
     damping_table,
     boundary_band,
-    coefficient,
+    coefficients,
     reflective_mask,
     damping,
     pair_counts,
@@ -277,11 +278,12 @@ def rasterize_visible_cells(
         sample_spacing: distance [m] between samples, dx / 4. Sample s sits at (s + 0.5)·spacing.
         kinds … pair_index: the located elements (module docstring).
         inverse_index_squared_table … damping_table: per-owner Material values (owner 0 is
-            vacuum), as ``rasterize._material_tables`` builds them.
+            vacuum), as ``rasterize._material_tables`` builds them. The first one is
+            float32 (lists, owners), a row for each list of n.
         boundary_band: bool (cells_x, cells_y), True for every cell that an element's boundary
             may cross. Those get all 4 × 4 samples. Any other cell lies wholly inside or
             outside each element, so its first sample stands for all 16.
-        coefficient: float32 (cells_x, cells_y), filled with 1/n² [-].
+        coefficients: float32 (lists, cells_x, cells_y), filled with 1/n² [-] for each list.
         reflective_mask: bool (cells_x, cells_y), filled.
         damping: float32 (cells_x, cells_y), filled with σ [1/s].
         pair_counts: int64 (strips, pairs), zeroed; strips = ceil(cells_x / STRIP_CELLS). Gets
@@ -290,7 +292,7 @@ def rasterize_visible_cells(
     per_axis = SAMPLES_PER_CELL_AXIS
     samples_per_cell = per_axis * per_axis
     staircase_samples = samples_per_cell / 2  # [-] STAIRCASE_COVERAGE × 16
-    cells_x, cells_y = coefficient.shape
+    list_count, cells_x, cells_y = coefficients.shape
     element_count = kinds.shape[0]
     strip_count = (cells_x + STRIP_CELLS - 1) // STRIP_CELLS
 
@@ -324,7 +326,8 @@ def rasterize_visible_cells(
                         cell_elements[cell_count] = element
                         cell_count += 1
                 if cell_count == 0:
-                    coefficient[cell_x, cell_y] = 1.0  # vacuum
+                    for row in range(list_count):
+                        coefficients[row, cell_x, cell_y] = 1.0  # vacuum
                     reflective_mask[cell_x, cell_y] = False
                     damping[cell_x, cell_y] = 0.0
                     continue
@@ -351,7 +354,8 @@ def rasterize_visible_cells(
                         strip,
                         samples_per_cell,
                     )
-                    coefficient[cell_x, cell_y] = inverse_index_squared_table[owner]
+                    for row in range(list_count):
+                        coefficients[row, cell_x, cell_y] = inverse_index_squared_table[row, owner]
                     reflective_mask[cell_x, cell_y] = is_reflective_table[owner]
                     damping[cell_x, cell_y] = damping_table[owner]
                     continue
@@ -388,28 +392,37 @@ def rasterize_visible_cells(
                     lowest_owner = min(lowest_owner, sample_owners[sample])
                     highest_owner = max(highest_owner, sample_owners[sample])
                 if lowest_owner == highest_owner:
-                    coefficient[cell_x, cell_y] = inverse_index_squared_table[lowest_owner]
+                    for row in range(list_count):
+                        coefficients[row, cell_x, cell_y] = inverse_index_squared_table[
+                            row, lowest_owner
+                        ]
                     reflective_mask[cell_x, cell_y] = is_reflective_table[lowest_owner]
                     damping[cell_x, cell_y] = damping_table[lowest_owner]
                     continue
                 reflective_count = 0
                 absorbing_count = 0
                 damping_sum = 0.0  # [1/s] float64, as the reference sums
-                inverse_index_squared_sum = 0.0  # [-] reflective samples add 0
                 for sample in range(samples_per_cell):
                     owner = sample_owners[sample]
                     reflective_count += is_reflective_table[owner]
                     absorbing_count += is_absorbing_table[owner]
                     damping_sum += np.float64(damping_table[owner])
-                    inverse_index_squared_sum += np.float64(inverse_index_squared_table[owner])
                 is_reflective = reflective_count >= staircase_samples
                 is_absorbing = not is_reflective and absorbing_count >= staircase_samples
                 reflective_mask[cell_x, cell_y] = is_reflective
-                if is_reflective:
-                    coefficient[cell_x, cell_y] = 0.0
-                else:
-                    open_count = samples_per_cell - reflective_count
-                    coefficient[cell_x, cell_y] = np.float32(inverse_index_squared_sum / open_count)
+                open_count = samples_per_cell - reflective_count
+                for row in range(list_count):
+                    if is_reflective:
+                        coefficients[row, cell_x, cell_y] = 0.0
+                        continue
+                    inverse_index_squared_sum = 0.0  # [-] reflective samples add 0
+                    for sample in range(samples_per_cell):
+                        inverse_index_squared_sum += np.float64(
+                            inverse_index_squared_table[row, sample_owners[sample]]
+                        )
+                    coefficients[row, cell_x, cell_y] = np.float32(
+                        inverse_index_squared_sum / open_count
+                    )
                 if is_absorbing:
                     damping[cell_x, cell_y] = np.float32(damping_sum / absorbing_count)
                 else:

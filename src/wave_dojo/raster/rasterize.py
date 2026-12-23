@@ -15,6 +15,10 @@ cell gets:
 the ones corrected for the grid (``app.glass_on_grid``), which only the solver's scheme knows how to
 calculate. Without the argument it is the true n at the Design Wavelength.
 
+**Several wavelengths** (``rasterize_several``, WP4.4a) have different n in the same elements. Which
+element a sample belongs to is the same for all of them, so one pass over the cells gives a
+coefficient for each. Everything else exists once, and the results share it.
+
 Then the Edges are applied: the outermost row of cells at a reflective Edge becomes reflective,
 the fields are padded with a Sponge Layer at each absorbing Edge by copying the values at the
 Edge outward, and the outermost row of each Sponge Layer is made reflective. The Sponge Layer
@@ -41,7 +45,7 @@ Two implementations give the same result (WP1.11):
   its samples gives exactly the same values and overlap counts. Numba is imported on the first
   call (``prepare_rasterizer`` does it ahead).
 - ``rasterize_reference`` does it with NumPy arrays, block by block. It is the reference the
-  tests check the kernel against.
+  tests check the kernel against, one list of n at a time.
 """
 
 import math
@@ -142,7 +146,24 @@ def rasterize(
             which only those of transparent ones count. None: the true n at the Design
             Wavelength.
     """
-    return _rasterize(scene, sponge_damping_max, refractive_indices, _rasterize_visible)
+    return rasterize_several(scene, (refractive_indices,), sponge_damping_max)[0]
+
+
+def rasterize_several(
+    scene: Scene,
+    index_lists: Sequence[Sequence[float] | None],
+    sponge_damping_max: float | None = None,
+) -> tuple[RasterizedScene, ...]:
+    """Rasterize a Scene once for each of several lists of n, in a single pass (module docstring).
+
+    Each result has the same bits as ``rasterize`` with its list. They differ only in the
+    coefficient, and share all other arrays.
+
+    Args:
+        index_lists: at least one. Each is what ``rasterize`` takes as ``refractive_indices``.
+        scene, sponge_damping_max: as for ``rasterize``.
+    """
+    return _rasterize(scene, sponge_damping_max, index_lists, _rasterize_visible)
 
 
 def rasterize_reference(
@@ -154,7 +175,8 @@ def rasterize_reference(
 
     Same arguments and result as ``rasterize``, several times slower.
     """
-    return _rasterize(scene, sponge_damping_max, refractive_indices, _rasterize_visible_reference)
+    index_lists = (refractive_indices,)
+    return _rasterize(scene, sponge_damping_max, index_lists, _rasterize_visible_reference)[0]
 
 
 def prepare_rasterizer() -> None:
@@ -185,25 +207,30 @@ def prepare_rasterizer() -> None:
 def _rasterize(
     scene: Scene,
     sponge_damping_max: float | None,
-    refractive_indices: Sequence[float] | None,
+    index_lists: Sequence[Sequence[float] | None],
     rasterize_visible,
-):
+) -> tuple[RasterizedScene, ...]:
+    if not index_lists:
+        raise ValueError("rasterizing needs at least one list of refractive indices")
     if sponge_damping_max is None:
         sponge_damping_max = default_sponge_damping_max(scene.design_wavelength)  # [1/s]
     layout = grid_layout(scene)
-    tables = _material_tables(scene, refractive_indices)
-    coefficient, reflective_mask, damping, overlaps = rasterize_visible(scene, layout, tables)
-    coefficient, reflective_mask, damping, sponge_damping = _apply_edges(
-        layout, coefficient, reflective_mask, damping, sponge_damping_max
+    tables = _material_tables(scene, index_lists)
+    coefficients, reflective_mask, damping, overlaps = rasterize_visible(scene, layout, tables)
+    coefficients, reflective_mask, damping, sponge_damping = _apply_edges(
+        layout, coefficients, reflective_mask, damping, sponge_damping_max
     )
-    return RasterizedScene(
-        layout=layout,
-        coefficient=coefficient,
-        reflective_mask=reflective_mask,
-        damping=damping,
-        sponge_damping=sponge_damping,
-        overlaps=overlaps,
-        sponge_damping_max=sponge_damping_max,
+    return tuple(
+        RasterizedScene(
+            layout=layout,
+            coefficient=coefficient,
+            reflective_mask=reflective_mask,
+            damping=damping,
+            sponge_damping=sponge_damping,
+            overlaps=overlaps,
+            sponge_damping_max=sponge_damping_max,
+        )
+        for coefficient in coefficients
     )
 
 
@@ -265,15 +292,17 @@ def _front_neighbours(scene: Scene, located: list[tuple[int, _ElementSamples]]) 
     return neighbours
 
 
-def _material_tables(scene: Scene, refractive_indices: Sequence[float] | None):
-    """Per-sample lookup tables, indexed by owner: 0 is vacuum, k is element k − 1."""
+def _material_tables(scene: Scene, index_lists: Sequence[Sequence[float] | None]):
+    """Per-sample lookup tables, indexed by owner: 0 is vacuum, k is element k − 1. The first one,
+    1/n², has a row per list of n."""
     elements = scene.placed_optical_elements()
-    if refractive_indices is not None and len(refractive_indices) != len(elements):
-        raise ValueError(
-            f"{len(refractive_indices)} refractive indices for {len(elements)} Optical Elements"
-        )
+    for refractive_indices in index_lists:
+        if refractive_indices is not None and len(refractive_indices) != len(elements):
+            raise ValueError(
+                f"{len(refractive_indices)} refractive indices for {len(elements)} Optical Elements"
+            )
     owner_count = len(elements) + 1
-    inverse_index_squared = np.ones(owner_count, dtype=np.float32)  # [-] 1/n²
+    inverse_index_squared = np.ones((len(index_lists), owner_count), dtype=np.float32)  # [-] 1/n²
     is_reflective = np.zeros(owner_count, dtype=bool)
     is_absorbing = np.zeros(owner_count, dtype=bool)
     damping = np.zeros(owner_count, dtype=np.float32)  # [1/s]
@@ -281,14 +310,17 @@ def _material_tables(scene: Scene, refractive_indices: Sequence[float] | None):
         material = element.material
         match material.kind:
             case MaterialKind.TRANSPARENT:
-                if refractive_indices is None:
-                    refractive_index = material.refractive_index_at(scene.design_wavelength)  # [-]
-                else:
-                    refractive_index = refractive_indices[owner - 1]  # [-]
-                inverse_index_squared[owner] = 1.0 / refractive_index**2
+                for row, refractive_indices in enumerate(index_lists):
+                    if refractive_indices is None:
+                        refractive_index = material.refractive_index_at(
+                            scene.design_wavelength
+                        )  # [-]
+                    else:
+                        refractive_index = refractive_indices[owner - 1]  # [-]
+                    inverse_index_squared[row, owner] = 1.0 / refractive_index**2
             case MaterialKind.REFLECTIVE:
                 is_reflective[owner] = True
-                inverse_index_squared[owner] = 0.0  # excluded from the mean anyway
+                inverse_index_squared[:, owner] = 0.0  # excluded from the mean anyway
             case MaterialKind.ABSORBING:
                 is_absorbing[owner] = True
                 damping[owner] = material.damping
@@ -311,7 +343,8 @@ def _overlaps_from_counts(overlap_samples: dict[tuple[int, int], int], sample_sp
 
 
 def _rasterize_visible(scene: Scene, layout: GridLayout, tables):
-    """Same as ``_rasterize_visible_reference``, with ``sampling_kernel``."""
+    """Same as ``_rasterize_visible_reference``, with ``sampling_kernel``, and for any number of
+    lists of n. The first result has a coefficient array for each."""
     from wave_dojo.raster import sampling_kernel  # imports Numba, about 0.4 s the first time
 
     assert sampling_kernel.SAMPLES_PER_CELL_AXIS == SAMPLES_PER_CELL_AXIS
@@ -320,7 +353,7 @@ def _rasterize_visible(scene: Scene, layout: GridLayout, tables):
     per_axis = SAMPLES_PER_CELL_AXIS
     sample_spacing = layout.cell_size / per_axis  # [m]
     located = _located_elements(scene, layout)
-    coefficient = np.empty((cells_x, cells_y), dtype=np.float32)  # [-]
+    coefficients = np.empty((len(tables[0]), cells_x, cells_y), dtype=np.float32)  # [-]
     reflective_mask = np.empty((cells_x, cells_y), dtype=bool)
     damping = np.empty((cells_x, cells_y), dtype=np.float32)  # [1/s]
     arrays = _kernel_elements(located)
@@ -343,7 +376,7 @@ def _rasterize_visible(scene: Scene, layout: GridLayout, tables):
         pair_index,
         *tables,
         _boundary_band(located, layout),
-        coefficient,
+        coefficients,
         reflective_mask,
         damping,
         pair_counts,
@@ -355,7 +388,7 @@ def _rasterize_visible(scene: Scene, layout: GridLayout, tables):
         for column, (lower, upper) in enumerate(pairs)
     }
     return (
-        coefficient,
+        coefficients,
         reflective_mask,
         damping,
         _overlaps_from_counts(overlap_samples, sample_spacing),
@@ -530,6 +563,9 @@ def _box_pairs(sample_boxes: np.ndarray) -> list[tuple[int, int]]:
 
 
 def _rasterize_visible_reference(scene: Scene, layout: GridLayout, tables):
+    """(coefficients, reflective mask, damping, overlaps) of the visible Scene, for one list of n:
+    ``coefficients`` holds a single array."""
+    (inverse_index_squared,), *other_tables = tables
     cells_x = layout.visible_cells_x
     cells_y = layout.visible_cells_y
     per_axis = SAMPLES_PER_CELL_AXIS
@@ -543,7 +579,7 @@ def _rasterize_visible_reference(scene: Scene, layout: GridLayout, tables):
 
     located = _located_elements(scene, layout)
     if not located:
-        return coefficient, reflective_mask, damping, ()
+        return (coefficient,), reflective_mask, damping, ()
     owner_dtype = np.min_scalar_type(len(elements))  # uint8 for up to 255 elements
     cemented_to = {  # by owner
         owner: located[neighbour][1].element
@@ -600,14 +636,14 @@ def _rasterize_visible_reference(scene: Scene, layout: GridLayout, tables):
         cells = (slice(first_cell_x, last_cell_x + 1), slice(first_cell_y, last_cell_y + 1))
         _reduce_to_cells(
             owner,
-            tables,
+            (inverse_index_squared, *other_tables),
             coefficient[cells],
             reflective_mask[cells],
             damping[cells],
         )
 
     return (
-        coefficient,
+        (coefficient,),
         reflective_mask,
         damping,
         _overlaps_from_counts(overlap_samples, sample_spacing),
@@ -678,9 +714,9 @@ def _record_overlaps(masks, upper_owner, slice_x, slice_y, inside, overlap_sampl
 # ============================================
 
 
-def _apply_edges(layout, coefficient, reflective_mask, damping, sponge_damping_max):
+def _apply_edges(layout, coefficients, reflective_mask, damping, sponge_damping_max):
     """Edge rows, Sponge Layer padding and the Sponge Layer's damping profiles (module
-    docstring). Returns (coefficient, reflective_mask, damping, sponge_damping)."""
+    docstring). Returns (coefficients, reflective_mask, damping, sponge_damping)."""
     edge_rows = _edge_rows(layout)
 
     # 1. a reflective Edge holds u = 0 on the outermost row of visible cells
@@ -693,7 +729,7 @@ def _apply_edges(layout, coefficient, reflective_mask, damping, sponge_damping_m
         (layout.sponge_cells_left, layout.sponge_cells_right),
         (layout.sponge_cells_bottom, layout.sponge_cells_top),
     )
-    coefficient = np.pad(coefficient, padding, mode="edge")
+    coefficients = [np.pad(coefficient, padding, mode="edge") for coefficient in coefficients]
     reflective_mask = np.pad(reflective_mask, padding, mode="edge")
     damping = np.pad(damping, padding, mode="edge")
 
@@ -710,9 +746,9 @@ def _apply_edges(layout, coefficient, reflective_mask, damping, sponge_damping_m
     for axis, side, _ in edge_rows:
         _edge_row(reflective_mask, axis, side)[...] = True
 
-    coefficient[reflective_mask] = 0.0
-    damping[reflective_mask] = 0.0
-    return coefficient, reflective_mask, damping, sponge_damping
+    for array in (*coefficients, damping):
+        array[reflective_mask] = 0.0
+    return coefficients, reflective_mask, damping, sponge_damping
 
 
 def _edge_rows(layout: GridLayout) -> list[tuple[int, int, EdgeKind]]:

@@ -3,8 +3,9 @@
 Python, NumPy and Numba (CPU only), with no Qt. ``rasterize(scene)`` returns, for the
 padded grid (visible Scene plus Sponge Layers), the coefficient c²/c₀² = 1/n², the reflective
 mask and the damping σ, plus the overlaps between Optical Elements. ``rasterize_reference`` gives
-the same with NumPy only, for tests. ``overlap_places(scene)`` finds the same overlaps without
-rasterizing, and where they are. ``grid_layout(scene)`` gives the grid size without
+the same with NumPy only, for tests. ``rasterize_several`` does it for several wavelengths at
+once, which have different n in the same elements. ``overlap_places(scene)`` finds the same overlaps
+without rasterizing, and where they are. ``grid_layout(scene)`` gives the grid size without
 rasterizing, for memory estimates.
 """
 
@@ -23,6 +24,7 @@ from wave_dojo.raster.rasterize import (
     prepare_rasterizer,
     rasterize,
     rasterize_reference,
+    rasterize_several,
 )
 
 __all__ = [
@@ -39,4 +41,5 @@ __all__ = [
     "prepare_rasterizer",
     "rasterize",
     "rasterize_reference",
+    "rasterize_several",
 ]

@@ -34,7 +34,13 @@ from wave_dojo.model import (
     Scene,
     surface_sag,
 )
-from wave_dojo.raster import SAMPLES_PER_CELL_AXIS, grid_layout, rasterize, rasterize_reference
+from wave_dojo.raster import (
+    SAMPLES_PER_CELL_AXIS,
+    grid_layout,
+    rasterize,
+    rasterize_reference,
+    rasterize_several,
+)
 from wave_dojo.raster.geometry import boundary_points, contains
 from wave_dojo.raster.rasterize import _mark_by_shifting, _mark_by_widening
 
@@ -229,6 +235,26 @@ def test_random_scenes_match_the_reference_exactly():
         if cells or fast.overlaps != reference.overlaps:
             failures.append((seed, cells, fast.overlaps, reference.overlaps))
     assert failures == []
+
+
+def test_several_lists_of_n_give_what_each_gives_alone():
+    """In one pass, bit for bit, on 60 random Scenes. What n doesn't change exists only once."""
+    rng = np.random.default_rng(4)
+    for seed in range(60):
+        scene = random_scene(seed)
+        count = len(scene.placed_optical_elements())
+        index_lists = [tuple(rng.uniform(1.0, 2.5, count)) for _ in range(3)] + [None]  # [-]
+        together = rasterize_several(scene, index_lists)
+        assert len(together) == 4
+        for indices, one in zip(index_lists, together, strict=True):
+            assert_identical(one, rasterize_reference(scene, refractive_indices=indices))
+            for name in ("reflective_mask", "damping", "sponge_damping", "overlaps"):
+                assert getattr(one, name) is getattr(together[0], name)
+
+
+def test_rasterizing_for_no_list_of_n_is_refused():
+    with pytest.raises(ValueError, match="at least one list"):
+        rasterize_several(random_scene(0), ())
 
 
 def test_random_scenes_cover_overlaps_and_all_material_kinds():
