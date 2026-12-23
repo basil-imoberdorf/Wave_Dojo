@@ -111,7 +111,9 @@ The package in brackets has the details in `docs/plan/M2.md`.
 
 ## M3: Faster waves and optical design convenience
 
-**First part: the waves follow an edit at once.** Goal: from an edit to the new waves in about 0.1 to 0.15 s at 1024² and 0.13 to 0.6 s at 2048², instead of 0.85 and 1.9 s. A native CUDA solver replaces Taichi ([ADR 0007](adr/0007-native-cuda-solver-replaces-taichi.md)). Planned with the user on 2026-12-22. The second part, optical design, is an outline and gets planned when this one is done.
+**First part: the waves follow an edit at once.** Goal: from an edit to the new waves in about 0.1 to 0.15 s at 1024² and 0.13 to 0.6 s at 2048², instead of 0.85 and 1.9 s. A native CUDA solver replaces Taichi ([ADR 0007](adr/0007-native-cuda-solver-replaces-taichi.md)). Planned with the user on 2026-12-22, **done 2026-12-23** (WP3.1 to WP3.6).
+
+**Second part: optical design** (WP3.7 to WP3.15, below). Goal: build a real optical instrument with the mouse.
 
 **Decided with the user**
 - **Checkpoints stay in GPU memory, and only there.** Solver and Checkpoints may take what is free, except 1 GB, which stays free (until WP3.3 also at most 5 GB, see its notes). If that isn't enough there are fewer Checkpoints, never some in host RAM.
@@ -506,16 +508,244 @@ The package in brackets has the details in `docs/plan/M2.md`.
   - **`CLAUDE.md`:** the three lines about Taichi (tooling, speed, tests) were changed with the user's approval. The first now names Numba's pin, which was in `pyproject.toml` already.
   - **Dimensional check:** no quantity of the model changed. In the new test: drift [u] / [u] = [-] and [u²] / [u²] = [-], step count [s] / [s] = [-].
 
-### Second part: optical design (outline)
+### Second part: optical design
 
-- Shape handles and focal points came with M2 (WP2.10, WP2.11). What is left of them: handles for elements on an Optical Axis, and for a Probe.
-- Optical Axis in the interface: add one from the Builder, attach and detach elements, drag Gaps, move or rotate the whole axis. Reordering by dragging in the Project tree.
-- Snap to grid and to other elements (the centre line is in M2), and overlap warning icons in the views.
-- Probes: placement from the Builder, the Probe strip with profile plots. On a 1440 px high screen two views already fill the height, so decide what gives way.
-- In-app help with the consequences listed in SPEC §1.
-- Optional *Show grid cells* at deep zoom: the cell grid, with each cell shaded by its Material as the solver holds it (glass cells are area-weighted mixes, reflective and absorbing ones a staircase, SPEC §3.2).
+Goal: build a real optical instrument with the mouse, and see what each of its parts does. Planned with the user on 2026-12-23. **The measure of success:** the user rebuilds a telescope of seven Lenses by hand, with typed values only for radii, thicknesses and glasses.
+
+**Decided with the user**
+
+*Setups*
+- **Two showcases** become example files: a Cooke triplet with a straight and a 20° Gaussian Beam, and a telescope of seven Lenses. Their data are in WP3.7.
+- **What they can and can't show.** Everything is about 1000 times smaller than the real thing. Lens errors shrink with it, the wavelength doesn't. So the telescope magnifies angles and turns the image upside down, but at F/7 a single Lens would do as well as its cemented triplet. The triplet corrects colour, which shows from M4 on. The Cooke triplet beats a single Lens clearly only when it is larger and faster than the published one (f = 100 µm, about F/3). And 2D has only one plane, so there is no astigmatism, only a curved or flat field.
+- **Glass has no anti-reflection coating**, and that stays so. Both showcases have six surfaces between glass and air and lose about 25 to 30% of the light there. Coatings are a question for M4.
+
+*Surfaces*
+- **One conic constant K per surface**, for Lenses and Curved Mirrors. No polynomial terms.
+- **Two new Presets**, strongly curved, because at the size of the present ones a parabola and a circle differ by 0.02 wavelengths only: Parabolic Mirror and Aspheric Lens.
+
+*Switched off*
+- The waves ignore a node that is switched off. It stays in the tree and is drawn as a pale dashed outline that can be selected and moved. This works for Optical Elements, Sources, Probes and a whole Optical Axis.
+- An element on an Optical Axis keeps its place, so nothing behind it moves.
+- **The grid and the colour scale stay** as if it were on, so that before and after can be compared. The averaging time of the Intensity counts only the Sources that are on.
+- Eye symbol in the tree, context menu, key H. It is an Edit (undo) and is saved.
+
+*Probes and the Scope*
+- **The Scope is a small window of its own**, not a strip below the views and not a dock. It shows all Probes, stays in front of Wave Dojo, and can go on another monitor. Minimising rolls it up to its title bar, because Windows has no proper minimise button for such windows. A click on a Probe, in the tree or a view, brings it back.
+- **It shows what the views show:** u and intensity stacked, or only the one whose view is open.
+- Every Probe has its own colour. The curves follow live while a Probe is dragged.
+- **Its scale** grows to the largest value seen, and never shrinks by itself. New waves or a double-click reset it.
+- **Numbers** for the intensity: peak, its position, width at half the peak.
+
+*Optical Axis*
+- **Only Optical Elements belong to it.** Sources and Probes snap onto its line without belonging to it. Attached elements are never tilted or off the line.
+- **It starts at the left Edge and is horizontal.** Dropping it sets the height only.
+- **An element attaches by itself** when it is dragged or dropped within a few pixels of the line, and shows that before the release. Alt switches it off. Pulled about 40 px away, it detaches.
+- **Dragging along the axis leaves the others where they are.** Shift takes the ones behind along. A typed Gap and a changed thickness move the ones behind, as today.
+- **Too little room:** the elements behind move back just enough.
+- **Reverse** turns an Optical Element front to back. An element that is attached gets the direction of the axis, forwards or backwards, whichever is nearer.
+- **The focal length and focal points of all its Lenses together** are shown for a selected axis, or "afocal". No Expected focus for them.
+- **Cementing:** at Gap 0 a button copies the neighbour's surface. The two aren't linked. Cemented surfaces give no overlap warning.
+
+*Snapping and the rest*
+- To the x or y of other nodes, and to focal points. **No snapping to a grid** (the tidy step does that), to rims, or to equal distances.
+- **A closed view** comes back with a button in the header of the other one, in place of its ×.
+- **Help:** one window (F1) with the controls and the known limits, no help pages. The user is the only one who uses the application, and finds the tooltips good.
+- **Dragging in the Project tree** changes the order only, within a group or along an axis.
+- **If it gets too much, cut in this order:** WP3.15, snapping to the positions of other nodes (WP3.13), dragging in the tree (WP3.12).
+
+**For every package of this part**
+- The SPEC describes the new behaviour already, marked *(planned, WP3.n)*. The package that builds it corrects the text to what was built, and removes the mark.
+- New keys in the Project file have defaults that mean "as before", so `format_version` stays 1 and old files give the same grid, bit for bit.
+- Run only the tests that a change can affect. The full suite and all `performance` tests run once, in WP3.14, after the user has said that the GPU is idle.
+- **The user tries the application by hand** after WP3.10, after WP3.12, and in WP3.14.
+
+### WP3.7: Do the showcases convince?
+- [ ] **Status**: open
+- **Depends on:** the first part
+- **Why first:** the numbers below come from rays and a diffraction integral on the CPU. The solver adds what they leave out: reflections at every surface, the finite Sources, the grid. If the pictures don't convince, the setups change before anything is built for them. No change of the interface is needed: the model has Optical Axes already.
+- **Deliverables:**
+  1. **Four glasses in the Material Library:** N-SK16, F2, N-ZK7 (SCHOTT) and S-FPL53 (OHARA), each with its coefficients, range and n_d from the manufacturer's data sheet (SPEC §3.2). They stand for the SK16 and ZKN7 of the sources.
+  2. **`studies/showcases.py`:** builds both setups, runs them, measures along lines with `sample_line`, and saves pictures of Field and Intensity. It also has the calculation with rays and diffraction, so that both can be compared.
+  3. Pictures and numbers for the user, who decides.
+- **The Cooke triplet**, twice the size of the [published one](https://optiland.readthedocs.io/en/latest/gallery/basic_lenses/Cooke_Triplet.html) read in µm (f = 50, f/5). All lengths in µm:
+
+  | Lens | R₁ | R₂ | Thickness | Clear aperture | Glass | Gap behind it |
+  |---|---|---|---|---|---|---|
+  | 1 | 44.027 | −871.52 | 6.518 | 44 | N-SK16 | 12.015 |
+  | 2 | −44.427 | 40.584 | 2.000 | 30 | F2 | 9.501 |
+  | 3 | 159.367 | −36.791 | 5.904 | 36 | N-SK16 | 84.8 to the image plane |
+
+  - The source gives no apertures. Those of Lens 1 and 3 are nearly the largest at which their surfaces don't cross.
+  - **The single Lens to compare with:** N-BK7, R = ±102.8, 6 thick, clear aperture 36, f = 100, with its image plane (98.1 behind it) at the same place.
+  - **The Sources:** two Gaussian Beams, w₀ = 16. The tilted one is aimed at the middle of the second Lens. Their foci are 36 apart in the image plane.
+  - **Calculated**, with the image plane at 0:
+
+    | | Straight beam | 20° beam |
+    |---|---|---|
+    | Triplet: brightest point / intensity in the image plane, relative to it | −2.5 µm / 98% | −6.5 µm / 97% |
+    | Single Lens: the same | −4 µm / 96% | −22 µm / 38% |
+    | Triplet / single Lens: width at half the peak in the image plane | 1.5 / 1.8 µm | 2.1 / 3.5 µm |
+
+- **The telescope:** the cemented triplet [no. 18 of this table](https://telescope-optics.net/semiapo_and_apo_examples.htm) (140 mm, f/7), scaled to an aperture of 40 µm, and a symmetrical Plössl eyepiece. No published Plössl data were found, so the eyepiece is calculated for this purpose. All lengths in µm:
+
+  | Lens | R₁ | R₂ | Thickness | Clear aperture | Glass | Gap behind it |
+  |---|---|---|---|---|---|---|
+  | 1 | 120.00 | 63.43 | 2.857 | 41 | N-ZK7 | 0 |
+  | 2 | 63.43 | −138.86 | 5.429 | 41 | S-FPL53 | 0 |
+  | 3 | −138.86 | −537.14 | 2.857 | 41 | N-ZK7 | 330.04 |
+  | 4 | ∞ | 55 | 2.5 | 36 | F2 | 0 |
+  | 5 | 55 | −55 | 9 | 36 | N-BK7 | 1 |
+  | 6 | 55 | −55 | 9 | 36 | N-BK7 | 0 |
+  | 7 | −55 | ∞ | 2.5 | 36 | F2 | – |
+
+  - **Calculated:** objective f = 279.8, eyepiece f = 65.1, magnification 4.3. A beam 40 wide leaves 9.3 wide. One that arrives at 2° leaves at −8.6°, still parallel within 0.01°. The last surface is 365 behind the first.
+  - A Scene of about 450 × 60 µm shows the outgoing beam too.
+- **Watch out:**
+  - The densest glass has n = 1.62, which leaves 6.2 cells per wavelength at the default resolution of 10, just above the warning at 6. Run each setup once at 12 as well, to see what the grid contributes.
+  - Beams of the same wavelength make fringes where they cross, here inside the triplet. That is real, and not in the image plane.
+  - The switch for "off" doesn't exist yet. Run the triplet and the single Lens as two Scenes.
+  - Look at what the rasterizer reports as overlaps at the cemented surfaces, and note it for WP3.12.
+- **Acceptance:**
+  - Measured and calculated numbers side by side in the notes, with an explanation where they differ by more than the reflections can account for.
+  - The estimated Precompute stays under the 10 s limit (expected: about 2 s for the triplet, 5 s for the telescope at 10 cells per wavelength).
+  - **The user has seen the pictures and says go.**
+
+### WP3.8: On and off
+- [ ] **Status**: open
+- **Depends on:** nothing in this part
+- **Deliverables:**
+  1. **Model and file:** `enabled` on every Optical Element, Optical Axis, Source and Probe, default `true`. What is on a switched-off axis is off, but keeps its own setting.
+  2. **Left out:** a node that is off doesn't reach the rasterizer, the solver, the estimates or the overlaps, and is no part of `simulation_inputs`. So moving it starts no Precompute. It keeps its place on an axis, and counts for the shortest wavelength (§3.3) and for A_max. If every Source is off, nothing is Precomputed, and the hint in the views says why.
+  3. **Interface:** the eye in the tree (a click on it switches and leaves the selection alone), the entry in the Edit and context menus, the key H where the arrow keys work and in the tree. The pale dashed outline.
+  4. **Reverse** in the same menus, for Optical Elements: a Lens gets R₁ = −R₂ and R₂ = −R₁, a Curved Mirror −R, a Polygon (−x, −y) for every vertex. The Pose stays.
+  5. **The button for a closed view.**
+  6. **The expected peak of a focused Gaussian Beam** among the calculated values of its Properties panel (SPEC §3.5, promised for M3).
+- **Watch out:**
+  - `Scene.placed_optical_elements()` and `placed_element_paths` must go on listing the same elements in the same order: `Overlap` refers to them by index, and the rasterizer, the estimates and the hit testing use the list.
+  - **A click takes what is on before what is off.** In the Cooke triplet the switched-off Lens lies in the same place.
+  - `H` must not fire while text is being typed.
+- **Acceptance:**
+  - With a node off, the waves are the same bits as in a Scene without it, with the same cell size and duration.
+  - Off and on again gives an equal Project. If nothing was Precomputed in between, the kept Checkpoints count again.
+  - Reversing twice gives an equal element. Reversing once gives the same grid as turning by 180°, apart from rounding.
+  - All example files give the same grids as before.
+
+### WP3.9: Conic surfaces
+- [ ] **Status**: open
+- **Depends on:** WP3.8 (Reverse exchanges the conic constants too)
+- **Deliverables:**
+  1. **Model and file:** `conic_1` and `conic_2` of a Lens, `conic` of a Curved Mirror, default 0. Sag and limits as in SPEC §5.
+  2. **Grid and outlines:** `surface_sag` and its copy in the Numba kernel, `contains`, `boundary_points`, `outline_points`.
+  3. **Focal marks:** the Focal point depends on R alone and stays. The Expected focus needs exact rays through conic surfaces.
+  4. **Interface:** the field *Conic constant* below each radius, with the name of the curve beside it. The handle that bends a surface keeps K: R = (h² + (1 + K) s²) / (2 s).
+  5. **Presets** (H: Scene height): *Parabolic Mirror*, f = 0.35 H, clear aperture 0.8 H, K = −1. *Aspheric Lens*, flat front, f = 0.6 H, clear aperture 0.6 H, R₂ = −(n − 1) f, K₂ = −n². Both with a picture and a tooltip.
+- **Watch out:**
+  - The outlines choose their points by the radius of a circle. A conic's radius of curvature is (R² − K h²)^(3/2) / R², which is smaller than R away from the vertex when K > 0.
+  - The Aspheric Lens is exact only for its n. If the glass or the Design Wavelength changes later, K stays as it is. The tooltip should say so.
+  - A change of `raster/sampling_kernel.py` makes the next start compile for about 4 s.
+- **Acceptance:**
+  - With K = 0 all grids are the same bits as before.
+  - By rays: all light that meets a parabolic mirror, or the flat side of the Aspheric Lens, along the axis arrives in one point, with equal optical paths.
+  - In the solver: the Aspheric Lens at f = 20 µm focuses at least 1.5 times as brightly as the same Lens with K = 0 (calculated: 1.8 times), and the brightest point is where the dot is, within the accuracy that SPEC §6 gives for it.
+  - Rasterizing keeps to the limits of SPEC §8 (measured in WP3.14).
+
+### WP3.10: Probes and the Scope
+- [ ] **Status**: open
+- **Depends on:** WP3.8
+- **Deliverables:**
+  1. **Builder item** with default length 0.6 H, upright. Rotation handle, and a shape handle for the length as on a Line Source.
+  2. **Samples in the Frames:** a Frame request also names the Probes, and the Frame brings u and I along each, from the same step as the images. Previews too.
+  3. **The Scope** (SPEC §6): the window, the stacked plots, colours, legend with the numbers, the value under the cursor, scale, roll up, close, and how it comes back. Its size and place are remembered per computer. A place outside all screens isn't used.
+  4. **Live:** while a Probe is dragged, rotated or stretched, its curve follows, playing or paused. The Edit still happens at the release.
+- **Watch out:**
+  - `sample_line` refuses points outside the grid. A Probe that reaches beyond the Scene is sampled only inside it, and its curve ends there.
+  - **Opening or updating the Scope must not take the keyboard from the main window**, because losing it cancels a drag. Space and the other shortcuts should work while the Scope has it.
+  - A Probe along the beam crosses hundreds of wavelengths, more than the plot has pixels. Draw the extremes per pixel, not every n-th sample, or false slow waves appear.
+  - The curves of Outdated Frames are greyed out by the same rules as the images.
+  - The colours must differ from those with a meaning already: cyan, pink, violet, yellow, green, white.
+- **Acceptance:**
+  - The curves are what `sample_line` gives. The numbers are right for a made-up Gaussian profile, within 1%. Without a fall to half the peak on both sides there is no width.
+  - No Probe edit starts a Precompute or changes a bit of the waves.
+  - Closing a view removes its plot from the Scope, opening it brings the plot back.
+  - 60 Frames per second at 2048² with both views, the Scope and four Probes, also while one is dragged (measured in WP3.14).
+- **Then the user tries it by hand**, with WP3.8 and WP3.9.
+
+### WP3.11: The Optical Axis by mouse
+- [ ] **Status**: open
+- **Depends on:** WP3.8
+- **Deliverables:**
+  1. **Builder item:** from the left Edge, horizontal. The cursor sets the height, the centre line attracts it. A double-click puts it on the centre line.
+  2. **Attaching**, for a node that is moved and for a new one: within 6 px of an axis, measured from the Pose's position. The outline jumps onto the line and turns to its direction. The nearest axis wins, and an axis comes before the centre line. The element goes where it is dropped, between those in front and behind.
+  3. **Moving along the axis**, with and without Shift. It stops at its neighbours, "(limit)". The status bar shows the Gaps in front and behind.
+  4. **Detaching** beyond 40 px, or with *Detach from axis*. The element keeps its place and gets a Pose. *Remove axis, keep elements* does it for all.
+  5. **Shape handles** on attached elements. The front vertex stays, and what moves behind it is drawn along.
+  6. **Sources and Probes** snap onto the line. New ones also take its direction.
+- **Watch out:**
+  - The new operations belong in `app/edits.py`, each drag as one Edit. Attaching and detaching change the node's path, so the Edit returns the new one.
+  - Today `Grip.LOCKED`, `NodeDrag` and `handles` refuse attached elements, and several tests expect that.
+  - With the *axis* selected, a drag of an element on it still moves the whole axis.
+  - Attaching changes an element's place in the tree, and so who wins in an overlap.
+- **Acceptance:**
+  - Moving one of several elements leaves all others where they were, within 10⁻¹² m. With Shift, those behind keep their Gaps.
+  - Attaching and detaching without moving gives the same grid, apart from rounding.
+  - Every drag is one undo step, and Esc leaves everything as it was.
+  - An axis at 30° behaves like a horizontal one.
+- **Not discussed yet, ask before building:** should the arrow keys move an attached element along its axis? Today they refuse. Suggestion: yes, like a drag without Shift, by one tidy step.
+
+### WP3.12: The Optical Axis for optical design
+- [ ] **Status**: open
+- **Depends on:** WP3.9, WP3.11
+- **Deliverables:**
+  1. **Cementing:** the button beside the radius at Gap 0, which copies R and K. The surface between two cemented Lenses gives no overlap warning and leaves no vacuum between them.
+  2. **Focal points of the whole axis:** from the ray matrices of all surfaces of the Lenses that are on, at the Design Wavelength. The Properties panel shows the focal length and the distance of both focal points from the outer vertices, or "afocal" with the magnification. The marks are crosshairs. If something other than a Lens is on and on the axis, there is no value, and the panel names the reason.
+  3. **Dragging in the Project tree** to change the order, with the same result as Ctrl+Up/Down pressed several times.
+  4. **Overlap icons** in the views, with a tooltip that names both elements.
+- **Watch out:**
+  - With rounded Gaps, a beam expander is never exactly afocal. Suggestion: call it afocal when its focus is further away than 2a²/λ, with a the half width of the outgoing beam. Over that distance diffraction widens the beam anyway.
+  - `Overlap` has an area but no place, and comes from the last Precompute. The icons belong to the present Scene, also in manual mode.
+- **Acceptance:**
+  - For one Lens the values are those of WP2.11. Two Lenses of f = 33 µm, 20 µm apart, focus about 9 µm behind the second.
+  - The Cooke triplet has f = 100.0 µm, 84.8 µm behind its last vertex. The telescope is afocal, with a magnification of −4.3.
+  - No warning for either showcase. A real overlap of two attached elements still gives one.
+- **Not discussed yet, ask before building:** every Lens shows two crosshairs and up to two dots today, which makes up to 28 marks for the telescope. Suggestion: an element on an axis shows its own marks only while it is selected.
+- **Then the user tries it by hand.**
+
+### WP3.13: Snapping
+- [ ] **Status**: open
+- **Depends on:** WP3.12
+- **Deliverables:**
+  1. **Focal points:** a Point Source snaps to a crosshair or a dot. A Lens or Curved Mirror snaps to where its own focal point meets a Point Source or another one's focal point.
+  2. **On an Optical Axis the Lenses act together:** what is dragged snaps to where its front focal point meets the rear focal point of all Lenses in front of it. With Shift, what is dragged is the element and all behind it, taken together. That is how the eyepiece of the telescope is focused: its four Lenses move as one.
+  3. **Positions:** the x and the y of other nodes attract.
+  4. A guide line or mark for each, and what was found in the status bar.
+- **Watch out:** several things may attract at once. Suggestion: an axis or the centre line decides the direction across. Along it, focal points come first, then positions, then the tidy step. Among equals the nearest wins.
+- **Acceptance:**
+  - A Point Source snapped to the dot of a Lens gives a beam behind it that is parallel, apart from diffraction.
+  - Two Lenses from the Builder become an afocal beam expander by dragging alone.
+  - Dragging the telescope's eyepiece with Shift ends at the Gap of 330.0 µm.
+  - Alt switches all of it off. Dragging stays at 60 Frames per second (measured in WP3.14).
+
+### WP3.14: Showcases and acceptance
+- [ ] **Status**: open
+- **Depends on:** WP3.7 to WP3.13
+- **Deliverables:**
+  1. **Both showcases** as example files, made by `examples/make_examples.py`. The triplet comes with the single Lens, switched off, and a Probe in the image plane.
+  2. **File → Examples** lists all of them. They open as unsaved Projects without a file. It must work in a fresh clone.
+  3. **The help window** (F1): the controls, the limits of SPEC §1, and those under "For the in-app help and M3" above (grazing incidence, broadband Wave Packets, a saturated focus). Keep the text in one place, not once there and once in the README.
+  4. **README:** the new features, new pictures, and the time of the first start (it still says 7 seconds, it is 1.5).
+  5. A review of the code of this part, and a dimensional check.
+  6. **The full test suite and all `performance` tests**, after asking for an idle GPU.
+- **Acceptance:**
+  - **The user rebuilds the telescope from the table in WP3.7, without help.** At the end the axis says "afocal", and a beam at 2° leaves at about 8.6°, upside down. What was awkward is fixed here or noted for M4.
+  - All tests pass, and the targets of SPEC §8 hold.
+
+### WP3.15: Show grid cells (optional)
+- [ ] **Status**: open
+- **Depends on:** WP3.9
+- **Deliverable:** at deep zoom, a switch in the View menu shows the cell grid, with each cell shaded by its Material as the solver holds it: glass cells are area-weighted mixes, reflective and absorbing ones a staircase (SPEC §3.2).
+- **Acceptance:** what is drawn is what the rasterizer gave to the solver, cell by cell. Switched off, it costs nothing.
 
 ## M4: Colour and accuracy upgrades (outline)
 
-- Dispersion and colour: one run per wavelength with n(λ) from the Material Library, composited into a colour image (Sources have wavelengths of their own since WP2.5b). The apochromat becomes possible.
-- Revisit the open questions in SPEC §9 (PML).
+- Dispersion and colour: one run per wavelength with n(λ) from the Material Library, composited into a colour image (Sources have wavelengths of their own since WP2.5b). The apochromat becomes possible, and the cemented triplet of the telescope (WP3.7) shows what it is for.
+- Revisit the open questions in SPEC §9 (PML, anti-reflection coatings).

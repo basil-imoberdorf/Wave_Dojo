@@ -2,15 +2,19 @@
 
 What Wave Dojo is and how it behaves. This document changes rarely. Work packages and progress live in `docs/PLAN.md`, and the packages of finished milestones, with the notes and measurements that references like "(WP1.12)" point to, in `docs/plan/`. Domain terms (capitalised) are defined in `GLOSSARY.md`, and the reasoning behind major decisions is in `docs/adr/`.
 
+**What isn't built yet is marked *(planned, WP3.n)*.** The mark covers the sentence, bullet or table row it stands in. The work package that builds it corrects the text to what was built and removes the mark.
+
 ## 1. Purpose and scope
 
 Wave Dojo lets a user build a 2D optical setup (Lenses, Curved Mirrors, prisms, stops and Sources) and watch how waves travel through it. It is a tool for **physically honest, qualitative visualization**: the picture must show the right physics, but numbers read off it are indicative only ([ADR 0003](adr/0003-qualitative-fidelity-target.md)).
 
-Consequences the user must understand, stated in the in-app help:
+Consequences the user must understand, stated in the help window (planned, WP3.14):
 
 - **Scaled-down optics.** A 4096² grid holds about 100–400 wavelengths. Every setup is a miniature of a real instrument, where diffraction is far stronger than in the real thing.
 - **2D means cylindrical.** Every shape is the cross-section of an infinitely long cylinder, so a circular Lens behaves as a cylindrical lens. A Point Source in 2D fades as 1/√r and leaves a trailing wake behind its wavefront.
 - **One polarization.** The scalar field u corresponds to the out-of-plane electric field (TE polarization).
+- **Real lens errors hardly show.** They shrink with the setup, but the wavelength doesn't. At F/7 a single Lens focuses as well as the corrected objective of a telescope. Only large apertures and steep angles show what a correction is for. 2D also has no astigmatism, which is a difference between two planes, only a curved or flat field.
+- **Glass has no anti-reflection coating.** Every surface between glass and air reflects 4 to 6% of the light, which gives ghost images and fringes in setups of several Lenses.
 
 ### Non-goals
 
@@ -57,7 +61,7 @@ Rasterization details:
 
 **Absorption length.** The interface shows an absorbing Material's strength as its absorption length L_a, the distance over which the amplitude of a wave at the Design Wavelength λ falls to 1/e. The stored value stays σ. In the continuous equation the absorbing Material has the complex index √(1 + iσ/ω), whose imaginary part is κ = λ / (2π L_a), so the conversion is exact both ways: σ = 2ωκ √(1 + κ²). The default is L_a = λ (σ = 0.32 ω): a block 5 λ thick then passes 0.7% of the amplitude, and its sharp surface reflects 8% at normal incidence. A shorter length absorbs in less space but reflects more (22% at σ = ω).
 
-The space outside all Optical Elements is vacuum (n = 1). When Optical Elements overlap, the one **lower in the Project tree** wins. Overlaps are allowed (cemented doublets, cutting holes with an "air" element), but the Scene marks each overlap with a warning icon. Two elements overlap when at least one sample lies inside both. Every such pair is reported, even where a third element covers both.
+The space outside all Optical Elements is vacuum (n = 1). When Optical Elements overlap, the one **lower in the Project tree** wins. Overlaps are allowed (cemented doublets, cutting holes with an "air" element), but the Scene marks each overlap with a warning icon *(planned, WP3.12)*. The common surface of two cemented Lenses is no overlap *(planned, WP3.12)*. Two elements overlap when at least one sample lies inside both. Every such pair is reported, even where a third element covers both.
 
 The **Material Library** holds named transparent Materials with Sellmeier coefficients (initially N-BK7, N-SF11, fused silica, CaF₂) and a "Custom n" entry. Custom n must be at least 1: a smaller n makes waves faster than in vacuum, and the automatic time step (§3.3) is only stable up to the vacuum speed of light. Until M4, n is evaluated only at the Design Wavelength, also for Sources with another wavelength. For N-BK7 between 450 and 650 nm this leaves out about 2% in focal length. The Properties panel says so wherever wavelengths differ. The coefficients must come from a cited primary source (manufacturer datasheet or the original measurement paper), recorded next to the data together with the formula's valid wavelength range. A Scene whose Design Wavelength lies outside the range of a Material Library entry it uses is invalid, because a Sellmeier formula outside its range can give nonsense or pass through a pole. The sources give n relative to air at the wavelength in air. Wave Dojo evaluates the formula at the Design Wavelength without converting: the ambient n = 1 plays the part of air, so a Lens bends light as it does in air. The difference from absolute indices at vacuum wavelengths is at most about 5·10⁻⁴ in n, well inside the qualitative fidelity target (ADR 0003).
 
@@ -72,7 +76,7 @@ The **Material Library** holds named transparent Materials with Sellmeier coeffi
 - **Determinism:** the time step must give exactly the same result every time it runs from the same state ([ADR 0002](adr/0002-checkpoints-and-recompute-instead-of-stored-frames.md)). No atomics or unordered reductions in the step kernel.
 - **Material values:** the `CudaSolver` stores one 2-byte code per cell and the exact values in a table, for at most 4,096 different pairs of 1/n² and σ in a Scene. That is enough for roughly 250 different glasses, because each counts at least 16 times: once for every mixture with vacuum along its outline. More is an error that says so.
 - **Active region:** a step computes only the cells in a box outside which u^n, u^(n−1) and I are still exactly 0. The stencil carries a value at most two cells per step, so each step widens the box by two cells on every side and adds the cells of every Source that has started. On a periodic axis, a box that reaches past an Edge covers the whole axis. The results are the same, bit for bit, as computing the whole grid (WP1.12).
-- **Resolution:** the default is 10 cells per vacuum wavelength (ADR 0005), counted at the **shortest wavelength in use**: the smallest of the Design Wavelength and all Sources' own ones. The Design Wavelength always counts, also when no Source emits it, because n, the Sponge Layer and the Periods refer to it. The grid is then finer than necessary if all Sources have longer wavelengths; a longer Design Wavelength is the remedy. The Scene shows cells per wavelength in the densest Material, λ / (n_max · dx) at the shortest wavelength, and warns below 6. At 6 cells per wavelength in glass, V3's focus lies about 2.3% of f from the exact-physics peak (WP1.14).
+- **Resolution:** the default is 10 cells per vacuum wavelength (ADR 0005), counted at the **shortest wavelength in use**: the smallest of the Design Wavelength and all Sources' own ones. The Design Wavelength always counts, also when no Source emits it, because n, the Sponge Layer and the Periods refer to it. A Source that is switched off counts too, so that the grid stays the same when it is switched *(planned, WP3.8)*. The grid is then finer than necessary if all Sources have longer wavelengths; a longer Design Wavelength is the remedy. The Scene shows cells per wavelength in the densest Material, λ / (n_max · dx) at the shortest wavelength, and warns below 6. At 6 cells per wavelength in glass, V3's focus lies about 2.3% of f from the exact-physics peak (WP1.14).
 
 ### 3.4 Edges and the Sponge Layer
 
@@ -87,7 +91,7 @@ The **Material Library** holds named transparent Materials with Sellmeier coeffi
   | Exact discrete reflection coefficient | 5.3·10⁻⁴ | 8.2·10⁻⁴ | 2.5·10⁻³ | 5% | 33% |
   | Pulse Gaussian Beam, measured at 6 cells per wavelength (V4) | 5.9·10⁻⁴ | 8.7·10⁻⁴ | – | – | – |
 
-  §7 V4 allows 2% and 5%. **Grazing incidence is the weak spot** of any sponge: a wave running nearly parallel to an absorbing Edge is partly reflected (the in-app help should say so). A broadband Wave Packet also carries other frequencies, which reflect more: up to 9·10⁻³ at half the design frequency (0–45°). Glass at the Edge reflects less than vacuum.
+  §7 V4 allows 2% and 5%. **Grazing incidence is the weak spot** of any sponge: a wave running nearly parallel to an absorbing Edge is partly reflected (the help window should say so). A broadband Wave Packet also carries other frequencies, which reflect more: up to 9·10⁻³ at half the design frequency (0–45°). Glass at the Edge reflects less than vacuum.
 - **Other wavelengths** than the Design Wavelength λ_D meet the same layer (WP2.5b). Exact discrete reflection coefficient, worst angle from 0° to 45°, 10 cells per shortest wavelength:
 
   | Source's wavelength | 450 nm | 650 nm | 400 nm | 800 nm | 800 nm |
@@ -113,7 +117,7 @@ All Sources are **soft**: their term f is *added* to the field, so waves pass ba
 | Line Source | segment of length ℓ along local y, uniform | plane wave of amplitude A in its centre region |
 | Gaussian Beam | Line Source with amplitude profile exp(−s²/w₀²), length 4w₀ | peak amplitude A on the beam axis |
 
-The Gaussian Beam has an optional focus distance d along local +x (∞ means collimated). The focus is produced by delaying the time signal along the line by τ(s) = (d − √(d² + s²)) / c + constant, with c = c₀/n the speed in the medium at the Source's position, so it also works for Pulses and inside glass. The constant makes the line's ends fire first. The intensity peak lies short of d when the Fresnel number w₀²/(λd) is small: a Gaussian beam's new waist sits at about d / (1 + (d/z_R)²) with z_R = π w₀²/λ, and exact 2D diffraction agrees (WP1.6 notes). The interface should show that estimate (M3).
+The Gaussian Beam has an optional focus distance d along local +x (∞ means collimated). The focus is produced by delaying the time signal along the line by τ(s) = (d − √(d² + s²)) / c + constant, with c = c₀/n the speed in the medium at the Source's position, so it also works for Pulses and inside glass. The constant makes the line's ends fire first. The intensity peak lies short of d when the Fresnel number w₀²/(λd) is small: a Gaussian beam's new waist sits at about d / (1 + (d/z_R)²) with z_R = π w₀²/λ, and exact 2D diffraction agrees (WP1.6 notes). The Properties panel shows that estimate *(planned, WP3.8)*.
 
 Rasterization and normalization (in the medium at the Source's position):
 
@@ -153,7 +157,7 @@ The Intensity view shows the exponential moving average of u², updated **every 
 
 Updating every second step saves work (WP1.13). τ_I spans about 34 steps at the default resolution, so the average barely changes: on a steady Continuous Wave its mean agrees with the every-step version within 6·10⁻⁵ (2·10⁻³ at 6 cells per wavelength). Step by step the two differ by up to 1.6% of the mean (3.2% at 6 cells per wavelength), because a held value can't follow the every-step version's ±4% ripple at twice the wave frequency.
 
-**Different wavelengths** (WP2.5b). Two Continuous Waves of the frequencies f₁ and f₂ beat: u² grows and fades with the period T_b = 1 / |f₁ − f₂|. Two Periods don't average this out. So when Continuous Waves of different wavelengths are in the Scene, τ_I = 4 T_b, but at least 2 and at most 10 Periods T_D of the Design Wavelength, with T_b of the two nearest frequencies. The average lets 1/√(1 + (2πτ_I/T_b)²) of a beat through: 4% at 4 T_b. It reaches 63% of a new value after τ_I and 95% after 3 τ_I, so 10 Periods take 1 s and 3 s at the playback speed of 10 Periods/s. A longer limit would make the Intensity view lag too far behind the Field view. Pulses and Wave Packets don't count: they pass, and a longer average would only dim them. With one wavelength in use, τ_I is exactly 2 Periods. Ripple that is left for two equal waves at a Design Wavelength of 550 nm, in ± % of the mean:
+**Different wavelengths** (WP2.5b). Two Continuous Waves of the frequencies f₁ and f₂ beat: u² grows and fades with the period T_b = 1 / |f₁ − f₂|. Two Periods don't average this out. So when Continuous Waves of different wavelengths are in the Scene, τ_I = 4 T_b, but at least 2 and at most 10 Periods T_D of the Design Wavelength, with T_b of the two nearest frequencies. The average lets 1/√(1 + (2πτ_I/T_b)²) of a beat through: 4% at 4 T_b. It reaches 63% of a new value after τ_I and 95% after 3 τ_I, so 10 Periods take 1 s and 3 s at the playback speed of 10 Periods/s. A longer limit would make the Intensity view lag too far behind the Field view. Pulses and Wave Packets don't count: they pass, and a longer average would only dim them. Neither do Sources that are switched off *(planned, WP3.8)*. With one wavelength in use, τ_I is exactly 2 Periods. Ripple that is left for two equal waves at a Design Wavelength of 550 nm, in ± % of the mean:
 
 | Wavelengths | T_b | τ_I | Ripple | Ripple with 2 Periods |
 |---|---|---|---|---|
@@ -209,7 +213,7 @@ app services                        Precompute, playback clock, estimates, docum
 - **Cancelling** takes effect after the current chunk of steps (well under 0.2 s). A cancelled Precompute keeps the Checkpoints it saved, and seeking works up to its last step. Rasterizing cannot be interrupted, and neither can going back to the moment for a changed view (see Previews), which takes at most as long as the longest seek. A Precompute that is cancelled before the worker gets to it does no work at all. So quick edits don't pile up.
 - **Seek to step m:** load the nearest Checkpoint at or before m, then step forward. If the solver already sits between that Checkpoint and m (as in playback), it steps on from there instead. The result is the same, bit for bit.
 - **Playback:** the shown step follows wall-clock time: step = start step + speed × steps per Period × elapsed seconds, where speed is in Periods per second of wall-clock time (0.25–20, default 5). At the target of 60 Frames per second this is speed × steps per Period / 60 steps per Frame on average, and the speed holds exactly even when Frames are dropped. (A fixed, rounded number of steps per Frame would play 30% slow at the default speed with 17.2 steps per Period at 10 cells per wavelength, and not at all at 0.25 Periods per second.) Playback stops at the last step. Play from there starts again at step 0.
-- **What a Precompute depends on:** the Scene without its Probes and names, and the simulated duration. Any other change (names, Probes, display) leaves the Precompute valid. An Optical Axis counts only through the elements it places, so adding an empty one changes nothing.
+- **What a Precompute depends on:** the Scene without its Probes and names, and the simulated duration. Any other change (names, Probes, display) leaves the Precompute valid. An Optical Axis counts only through the elements it places, so adding an empty one changes nothing. A node that is switched off doesn't count at all *(planned, WP3.8)*.
 - **Automatic Precompute** (M2): starts 0.05 s after the last edit that changes what it depends on (0.5 s until WP3.5). A new edit cancels a running one. A toggle switches to a manual **Precompute** button. While a node is dragged (§6), none starts, also not one that an earlier edit is waiting for: it follows after the release. One that already runs goes on. The toggle is a Simulation setting, so it is saved and can be undone. Switching it on starts a waiting Precompute at once. New and Open don't wait the 0.05 s, but they do obey the toggle and the limits below.
   - **Previews** (WP3.5): the new waves show before the Precompute has finished. As soon as it reaches the moment on screen, the views show that moment, and it looks exactly like the Frame of the finished run. If that takes longer than 0.2 s after the edit (or the button, or the end of a drag that held everything), the views show the waves on their way from then on, about every 33 ms. Then the Precompute runs to its end, and playback goes on from the same moment if it was playing.
     - The moment is a time, so the step follows from the new run's Δt. If it lies beyond the end of the new run, the Preview shows the end, as the finished run does.
@@ -221,7 +225,7 @@ app services                        Precompute, playback clock, estimates, docum
     They lose their colours and most of their contrast, and get wide diagonal stripes, because grey alone hardly shows where a colormap is black or white anyway. Until the next Precompute starts, their Checkpoints still exist, so they follow zoom, Gain and colormap. After that the last image is only stretched, until a Preview replaces it.
   - **The moment is kept.** After an edit the views show the same simulated time as before (or the end, if the new run is shorter), playing or paused as before. Only New and Open start at t = 0 and play.
   - **Cancelling by hand** leaves the part already computed playable, up to its last step, and the status bar says so. **Precompute** then computes all of it. A Precompute cancelled by an edit leaves nothing, unless it had already finished.
-  - **Without a Source** nothing is Precomputed. The views show the Scene, without any waves, with a hint to drag in a Source.
+  - **Without a Source** nothing is Precomputed. The views show the Scene, without any waves, with a hint to drag in a Source. If there are Sources, but all are switched off, the hint says so *(planned, WP3.8)*.
   - **After a failure** the status bar says why. The next edit or the button tries again.
 - **Limits** (M2), from the estimates of §4.2:
   - A Scene whose solver alone needs more GPU memory than the memory limit above is not Precomputed. The interface says how much it needs and how much it can have. Editing goes on as usual. The button can't override this limit, but it looks again, in case another program has freed memory. What the present grid and its Checkpoints take counts as free, since the new ones replace them. Where the driver can't be asked, 5 GB are assumed.
@@ -264,10 +268,14 @@ Project
                 intensity_gain and intensity_scale_mode (null = linked), playback speed, visible views
 ```
 
+Not in the tree above yet: `enabled` (bool) on every Optical Element, Optical Axis, Source and Probe *(planned, WP3.8)*, and `conic_1` and `conic_2` [–] of a Lens and `conic` [–] of a Curved Mirror *(planned, WP3.9)*.
+
 Geometry conventions:
 
 - **Lens:** the local origin is midway between the two vertices on the axis, local +x is the direction light travels, and the vertices sit at ∓t/2. The radius sign follows optics convention: R > 0 when the centre of curvature lies on the +x side. A biconvex lens has R₁ > 0 and R₂ < 0, and a flat surface has R = ∞.
 - **Curved Mirror:** the same frame as a Lens. The front surface (vertex at −t/2, radius R) is the reflecting one, and the rear surface is the front surface shifted by t along x, so the axial thickness is t everywhere. A mirror that is concave toward light arriving from −x has R < 0.
+- **Conic constant K** *(planned, WP3.9)*: every surface of a Lens or Curved Mirror has one, 0 by default. At the height h above the axis the surface lies s(h) = h² / (R (1 + √(1 − (1 + K) h²/R²))) behind its vertex, [m²]/[m] = [m]. R is the radius of curvature at the vertex. K = 0 is a circle, −1 < K < 0 and K > 0 are ellipses, K = −1 is a parabola, and K < −1 a hyperbola. The surface must span the aperture: (1 + K) h² ≤ R² at the rim, which is always so for K ≤ −1. A flat surface ignores K. Polynomial terms are a deliberate omission.
+- **Switched off** *(planned, WP3.8)*: `enabled` is `false`. On an Optical Axis the element keeps its Gap and its thickness, so the ones behind it stay in place. What is on a switched-off axis is off, whatever its own setting.
 - **Basic Shape:** rectangle (width along local x, height along local y), circle and ellipse (semi-axes along local x and y) are centred on the local origin. Polygon vertices are given in the local frame and must not cross themselves.
 - **Probe:** a segment of the given length along local y, centred on the Probe's position, like a Line Source.
 - **Optical Axis:** each attached element's position is the axis origin plus the running sum, along the axis, of Gaps and element thicknesses. Its rotation is the axis angle. A Gap is measured from the rear vertex of the previous element to the front vertex of this one, and the first Gap is measured from the axis origin. Gaps are ≥ 0. For a Basic Shape, its local x-extent counts as its thickness, and its smallest local x is placed at the front. Attached elements store no Pose of their own: it is derived from the axis.
@@ -283,6 +291,7 @@ File encoding:
 - **Names** (M2) are optional text, not necessarily unique, and may be empty. They only label an entry in the Project tree. An attached element has its own name.
 - **Linked display settings** (M2): `intensity_gain` and `intensity_scale_mode` are either both `null`, and the Intensity view uses `gain` and `scale_mode`, or both set, and `gain` and `scale_mode` belong to the Field view alone (§6).
 - **`one_sided`** (WP2.5a), in the `shape` of a Line Source or Gaussian Beam: `true` or `false`. Without the key, the Source is two-sided, so older files keep their picture.
+- **Missing keys of M3** *(planned, WP3.8 and WP3.9)*: without `enabled` a node is on, and without a conic constant it is 0.
 - These keys all have defaults, so `format_version` stays 1 and files from M1 still load.
 
 **A new Project** (File → New, M2):
@@ -300,8 +309,11 @@ Dark theme throughout: the window background, panels, menus, dialogs and control
 
 **Menu bar.**
 - **File:** New, Open, Open Recent (the last 8 files opened or saved), Save, Save As, Quit. New, Open and Quit first ask "Save changes?" when the Scene or the Simulation settings differ from the saved file. Starting the application without a file opens a new Project.
+  - **Examples** *(planned, WP3.14)*: the Projects in `examples/`. They open without a file, so Save asks for a name and can't overwrite them.
 - **Edit:** Undo, Redo, Rename (F2), Duplicate, Delete, Move up, Move down. The last five act on the selected node and are also the context menu of the Project tree.
 - **View:** show or hide each panel and view, fit the Scene, show or hide the Scene overlays, fullscreen (F11).
+- **Edit, for what is selected** *(planned)*: Switch off or on (H) and Reverse (WP3.8), Detach from axis, and Remove axis, keep elements (WP3.11). They are in the tree's context menu too.
+- **Help** *(planned, WP3.14)*: one window (F1) with the controls and the known limits (§1).
 - **Recovery copy:** after every edit the Project is also written to the user's local application folder. A normal exit removes the copy, and so does saving or undoing back to the saved state, as there is nothing to recover then. If one is left over from a crash, the next start offers to open it, to delete it, or to ask again next time. (A crash in the GPU driver ends the whole process.) An opened copy has unsaved changes, and Save writes to the file it came from. Every running copy of the application has its own recovery copy, and only those whose process has ended are offered.
 
 **Layout.** Three sections: the Project tree above the Properties panel on the left, the views and the transport in the middle, the Builder on the right.
@@ -314,6 +326,8 @@ Dark theme throughout: the window background, panels, menus, dialogs and control
 - **Project tree.** The root is the Project. Its fixed children are Scene, Simulation and Display. The groups Sources, Optical Elements (including Optical Axes and their attached elements) and Probes appear once they have entries. Entries can be renamed, duplicated, deleted, and moved up or down (context menu, Ctrl+Up/Down), which decides who wins in an overlap (§3.2).
   - Names need not be unique. Entries that would read the same are numbered in the tree ("Lens #1", "Lens #2"), and so are the names in messages. The number is not part of the name. A node without a name shows its type.
   - F2 or a double-click renames in place: Enter or Tab applies, Esc cancels.
+  - **An eye** beside every entry that can be switched off *(planned, WP3.8)*. A click on it switches and leaves the selection alone.
+  - **Dragging an entry** changes the order, within its group or along its Optical Axis *(planned, WP3.12)*. The result is that of moving it up or down several times. It never attaches or detaches.
 - **Properties panel** edits every property of the selected node and shows the derived values and warnings from §3.3 and §4.2.
   - Lengths are in µm, times in Periods (fs in brackets), angles in degrees, and an absorbing Material has its absorption length (§3.2).
   - A Source's ramp time and envelope width count in Periods of its own wavelength. Its start time counts in Periods of the Design Wavelength, like the time slider and the duration, so that Sources with the same number start together.
@@ -334,8 +348,7 @@ Dark theme throughout: the window background, panels, menus, dialogs and control
   - Changing the kind of a Material, geometry, Source shape or time signal brings valid starting values for the Scene. Only the Materials that the element allows are offered.
 
 **Middle section.**
-- **Views.** The Field view is on top and the Intensity view below. Each has a header strip with its title, display controls, colour bar and close button (×). When one is closed the other fills the space. The last visible view can't be closed.
-- **Probe strip** below the views. For each Probe it shows u and intensity along its line at the current moment, coloured to match the Probe drawn in the views.
+- **Views.** The Field view is on top and the Intensity view below. Each has a header strip with its title, display controls, colour bar and close button (×). When one is closed the other fills the space. The last visible view can't be closed: in place of its × it has a button that brings the other one back *(planned, WP3.8)*.
 - **Transport:** play/pause, restart from the beginning, a time slider in Periods (fs in brackets), and a speed control. **Clicking anywhere on the time slider jumps straight to that moment**, while playing or paused: playing continues from there, paused stays paused. Dragging scrubs, and holds playback until the release. At the very end there is nothing left to play, so it stays there.
 - **Status bar:** what the Precompute does or waits for, in one sentence. On its right a progress bar and **Cancel** while one runs, the **Precompute** button (orange while everything waits for it), and the **Automatic** toggle (§4.1).
 - **Display controls** for each view: colormap dropdown, Gain (a logarithmic slider from 0.01 to 100), an Auto button for the scale mode, and the toggle that links the two views. The header needs at most 600 px of width. A click on one of its controls leaves the keyboard with the view.
@@ -348,10 +361,18 @@ Dark theme throughout: the window background, panels, menus, dialogs and control
 - **Colour bar:** a small horizontal bar in each view's header with the range now shown, in units of A_max (Field view) and A_max² (Intensity view). It belongs to the Frame on screen, not to the controls. Without a Frame it shows the colormap without numbers.
 - **Zoom** with the mouse wheel, centred on the cursor. The two views are linked: zooming or panning one does the same to the other. When a view changes size, it keeps its centre and zoom, or keeps the whole Scene fitted if the user hasn't zoomed or panned since the last *Fit Scene*.
 
+**The Scope** *(planned, WP3.10)*: a small window of its own that plots all Probes at the current moment.
+- **Window.** It stays in front of the main window, can be moved anywhere, also to another monitor, and resized. Its size and place are remembered per computer. Minimising rolls it up to its title bar. It opens when a Probe is added, and a click on a Probe in the tree or a view brings it back, also when that Probe is selected already. Without Probes it closes. It never takes the keyboard by itself.
+- **What it shows follows the views:** u above and intensity below, or only the one whose view is open. Every Probe is a curve in both, in the colour of its line in the views. The horizontal axis is the position along the Probe in µm, 0 at its middle and positive toward its local +y, so widths can be compared.
+- **Scale:** in units of A_max and A_max², like the colour bars. It grows to the largest value seen and never shrinks by itself. The first waves of a new Precompute and a double-click reset it. Gain and scale mode of the views don't matter.
+- **Numbers** for the intensity of each Probe: its peak, the peak's position, and the width at half the peak, if it falls that far on both sides. Pointing at a curve shows the value there. All are indicative only (ADR 0003).
+- **Live:** the curves belong to the Frame on screen, and are greyed out with it. While a Probe is dragged they follow it, because a Probe doesn't change the waves. The Edit happens at the release, as always.
+- A Probe is sampled only inside the visible Scene.
+
 **Right section: the Builder**, with three groups whose items are dragged onto a view:
-1. **Optical Elements:** Lens presets (biconvex, plano-convex, biconcave, plano-concave, meniscus), Curved Mirror (concave, convex), and Basic Shapes (rectangle, circle, ellipse, polygon), plus an Optical Axis.
+1. **Optical Elements:** Lens presets (biconvex, plano-convex, biconcave, plano-concave, meniscus, and aspheric *(planned, WP3.9)*), Curved Mirror (concave, convex, and parabolic *(planned, WP3.9)*), and Basic Shapes (rectangle, circle, ellipse, polygon), plus an Optical Axis *(planned, WP3.11)*.
 2. **Sources:** Point Source, Line Source, Gaussian Beam.
-3. **Probes.**
+3. **Probes** *(planned, WP3.10)*.
 
 An item's outline follows the cursor at its real size. Dropping adds and selects it.
 
@@ -370,6 +391,10 @@ The defaults follow the Scene height H and are rounded to the tidy step (see *Ed
 |---|---|
 | Lens presets | clear aperture 0.6 H, thin-lens focal length ±H from f = 1 / ((n − 1)(1/R₁ − 1/R₂)), which puts the numerical aperture near 0.3. Meniscus: R₁ = 0.4 H. Plano Lenses have their curved side toward −x, where the light comes from. The thinnest place (rim or centre) is 2 λ thick |
 | Curved Mirrors | clear aperture 0.6 H, focal length H (radius 2 H), 2 λ thick |
+| Aspheric Lens *(planned, WP3.9)* | flat front, clear aperture 0.6 H, focal length f = 0.6 H, R₂ = −(n − 1) f and K₂ = −n², which focuses parallel light in one point. Strongly curved, because a weak one can't be told from a circle |
+| Parabolic Mirror *(planned, WP3.9)* | clear aperture 0.8 H, focal length 0.35 H, K = −1. A circle would be about one wavelength off at the rim |
+| Probe *(planned, WP3.10)* | length 0.6 H, upright |
+| Optical Axis *(planned, WP3.11)* | horizontal, from the left Edge. Dropping it sets only the height, a double-click puts it on the centre line |
 | Rectangle, circle, ellipse, polygon | rectangle 0.2 × 0.6 H, circle of radius 0.15 H, ellipse with semi-axes 0.1 and 0.2 H, equilateral triangle (a prism) with side 0.5 H |
 | Line Source, Gaussian Beam | length 0.6 H, or waist 0.1 H and collimated. One-sided (§3.5) |
 | Material | N-BK7, or Custom n = 1.5 if the Design Wavelength is outside its valid range. Curved Mirrors are reflective |
@@ -385,11 +410,13 @@ A new item is named after its type with the lowest free number ("Lens 1").
 | Optical Element outlines | reflective white, absorbing violet, transparent light grey |
 | Sources | cyan: a dot (Point Source), or a line with arrows in the emitting directions (Line Source and Gaussian Beam): one arrow toward local +x if it is one-sided, one each way if it is two-sided |
 | Probes | orange line |
+| Probes, several colours *(planned, WP3.10)* | a line in the Probe's own colour, that of its curve in the Scope, instead of orange. The colour follows from its place in the tree |
+| Switched off *(planned, WP3.8)* | a pale dashed outline, without focal points |
 | Optical Axis | thin dashed grey line |
 | Focal point | pink crosshair, open in the middle. A virtual one is paler and has broken arms |
 | Expected focus | small pink dot |
 | Selected node | thicker outline and its handles |
-| Overlaps | a warning icon |
+| Overlaps *(planned, WP3.12)* | a warning icon, with both names in its tooltip |
 
 - **Always the present Scene:** also over Outdated Frames. A Draft never shows.
 - **Outlines show the true shape**, not the cells' staircase, and all of it, also where it reaches beyond the Scene. Curves deviate from it by at most 0.05 screen pixels at any zoom.
@@ -403,17 +430,25 @@ A new item is named after its type with the lowest free number ("Lens 1").
 - **The Expected focus** (dot) is the brightest point on the axis for a plane wave along the axis that fills the whole aperture, at the Design Wavelength. It is calculated without the solver, from exact rays through both surfaces and the interference of what leaves the glass (`app/expected_focus.py`). A Lens has one on each side, for light from the other. They differ for an asymmetric Lens.
 - **No dot** where the light spreads, where the brightest point is within a wavelength of the glass, or where it is less than 3.6 times as bright as the incident wave. That is twice what an empty slit reaches by diffraction alone. A half aperture above 1000 wavelengths isn't calculated.
 - **They ignore everything else in the Scene**, also the Sources that are there. The Properties panel says so. Its calculated values are the focal length and the distance of each mark from the vertex on its side.
+- **Of a whole Optical Axis** *(planned, WP3.12)*: while an axis is selected, crosshairs show the focal points of all its Lenses together, for rays close to the axis and at the Design Wavelength. The Properties panel gives the focal length and the distances from the outer vertices, or "afocal" with the magnification when parallel light leaves parallel. There is no Expected focus for them. Lenses that are switched off don't count. If anything else than a Lens is on the axis, there is no value, and the panel says why.
 - **Accuracy of the dot**, in % of f: for four Lenses (NA 0.2 to 0.4) and a mirror with Fresnel numbers a²/(λ f) of 8 or more (a: half aperture), the simulated focus is within 0.5% at 24 cells per wavelength, and 1.0% at 12. The Presets in a new Project have Fresnel numbers around 3, and the simulated focus lies 0.3 to 1.6% closer than the dot at 20 cells per wavelength, and 1.5 to 2.7% (about 0.9 µm at most) at the usual 10. Part of that is the grid. The rest is real and left out of the dot: the wave is weaker near the ends of a Line Source and along the rim of the glass. The brightness changes little over such a distance.
 - The mouse goes through the marks. While a node is dragged, they follow its outline.
 
 **Mouse and keyboard**, the same in both views:
 - A click selects the topmost node: Sources, then Probes, then Optical Axes, each within 6 px of what is drawn, then the last Optical Element in tree order that contains the point. If there is none, an Optical Element whose outline is within 6 px, so that thin ones can be hit too. Edges are not hit.
+  - What is switched off is hit only where nothing that is on can be *(planned, WP3.8)*.
 - A press that moves by 5 px or more is a drag, however long it takes, and selects nothing. While the overlays are hidden, clicks don't change the selection.
 - A click into a view first applies a value that is still being typed. In a text field, Esc works on the field (see *Properties panel*) and keeps the selection.
 - A click on empty space or Esc deselects. One node is selected at a time, and the views, the Project tree and the Properties panel share the selection.
 - Dragging the selected node moves it. Dragging anywhere else pans, so panning never moves an element by accident. Middle-drag always pans. Esc during a drag cancels it.
   - **The selected node counts, also where another one covers it:** a drag that begins anywhere on it moves it, whatever lies above. It was selected on purpose, maybe in the tree because it can't be clicked. A *click* there still selects the topmost node. "On it" is what a click could hit: inside an Optical Element, or within 6 px of what is drawn.
   - **Optical Axis:** when it is selected, a drag of its line or of any element on it moves the axis with everything on it. An element *on* an axis can't be dragged, rotated or moved by the arrow keys. Trying it neither moves nor pans, and the status bar points to its Gap.
+  - **An attached element, with the mouse** *(planned, WP3.11)*, instead of the last two sentences:
+    - A drag moves it along its axis. The others stay: one Gap grows and the other shrinks. With Shift, the ones behind move along. It stops where it touches its neighbour, "(limit)". The status bar shows the Gaps in front and behind.
+    - Dragged more than 40 px away from the line, it detaches. The others stay.
+    - It has shape handles, but no rotation handle. A size keeps the Gaps, so a thicker element pushes the ones behind it back.
+  - **Attaching** *(planned, WP3.11)*: an Optical Element that is moved or dropped within 6 px of an axis, measured from its Pose's position, jumps onto the line and turns to its direction, forwards or backwards, whichever is nearer. Backwards means that it is reversed (see *Editing*). Its outline shows this before the release. It goes between the elements where it is dropped. If there is too little room, the ones behind move back just enough. The nearest axis wins, and an axis comes before the centre line.
+  - **Sources and Probes** snap onto the line of an axis in the same way, but don't belong to it *(planned, WP3.11)*. New ones from the Builder take its direction.
 - **The rotation handle**, an arrow bent into a circle on a dark disc, rotates the selected node about its Pose's position.
   - It lies 24 px beyond the outline, above the node in its own frame (local +y). Where that is outside the view, it goes below, in front (+x) or behind instead. If none of the four is in the view, because the node is larger than the view or mostly outside it, the handle sits at the border of the view. So it never covers a small node, and can be reached whenever a part of the node is in view. The two views can have it at different places.
   - A Point Source and a Circle have none, because a rotation makes no difference to them. Their angle can still be typed.
@@ -442,8 +477,16 @@ A new item is named after its type with the lowest free number ("Lens 1").
 **Editing.**
 - **Undo and redo** cover the Scene and the Simulation settings ([ADR 0006](adr/0006-undo-by-keeping-whole-projects.md)). Display settings are saved with the Project, but they are not undone and don't ask "Save changes?". Undo also restores the selection. Repeated arrow-key moves of the same node count as one edit.
 - **Tidy step:** dragged positions are rounded to the tidy step, the number 1, 2 or 5 × 10ⁿ nearest to λ/5 (0.1 µm at 550 nm), and dragged rotations to 1° (shown from −180° to 180°). Dragged sizes and vertices are rounded to the tidy step too. A dragged radius goes to the largest step of 1, 2 or 5 × 10ⁿ that is no more than one screen pixel at its handle, but not below the tidy step: 34 µm or 150 µm with the whole Scene in view, and finer after zooming in. Alt switches rounding off. Typed values are never rounded.
-- **Snapping:** the Scene's horizontal centre line attracts a node dragged or dropped within a few pixels of it (6 px, measured from the Pose's position), and shows as a green guide line while the node is on it. It comes before the tidy step. A rotation snaps to 0°, 90°, 180° and −90° within ±3°, and a surface to flat within 3 px. Alt switches all of this off too. Snapping to the grid and to other elements follows in M3.
+- **Snapping:** the Scene's horizontal centre line attracts a node dragged or dropped within a few pixels of it (6 px, measured from the Pose's position), and shows as a green guide line while the node is on it. It comes before the tidy step. A rotation snaps to 0°, 90°, 180° and −90° within ±3°, and a surface to flat within 3 px. Alt switches all of this off too.
 - **Delete** leaves nothing selected, so pressing it twice doesn't delete a second node.
+- **Snapping to other nodes** *(planned, WP3.13)*, within 6 px, each with a guide line or mark:
+  - *Focal points:* a Point Source snaps to a Focal point or an Expected focus. A Lens or Curved Mirror snaps to where its own Focal point meets a Point Source or another Focal point.
+  - *On an Optical Axis* the Lenses act together: what is dragged snaps to where its front focal point meets the rear focal point of all Lenses in front of it. With Shift, what is dragged is the element with all those behind it.
+  - *Positions:* the x and the y of other nodes.
+  - There is no snapping to a grid, because the tidy step does that, nor to rims or equal distances.
+- **Switched off** *(planned, WP3.8)*: a node can be switched off and on again (H), to see what it does. The waves ignore it. The grid and the colour scale stay as if it were on, so that both pictures can be compared. It is an Edit like any other.
+- **Reverse** *(planned, WP3.8)* turns an Optical Element front to back, as if it were rotated by 180°, but its Pose stays. A Lens gets R₁ = −R₂ and R₂ = −R₁ and exchanges its conic constants, a Curved Mirror gets −R, and a Polygon (−x, −y) for every vertex. Elements on an Optical Axis can't be rotated, so this is the way to turn them.
+- **Cementing** *(planned, WP3.12)*: where two attached Lenses touch (Gap 0), a button beside the radius copies the neighbour's surface with its conic constant. Afterwards the two are independent.
 - **Duplicate** puts the copy right after the original in the tree, shifted by 0.05 H along +x (rounded to the tidy step) so that it doesn't hide behind it, at the same height. It gets the lowest free number in its name ("Lens 1" → "Lens 2", "Collimator" → "Collimator 2").
 - Elements on an Optical Axis are moved by changing their Gap, not their Pose. Deleting one adds its Gap and thickness to the next Gap, and moving one up or down swaps two elements but not the Gaps, so in both cases the elements behind stay where they are. A duplicate takes the same Gap as its original and pushes the elements behind it back.
 
@@ -473,6 +516,7 @@ These automated tests must pass before M1 is complete. Scenes are built in code,
 - **From an edit to the new waves** at the moment on screen (WP3.5), with that moment at 5% / 90% of the run: under 0.12 / 0.2 s at 1024² and under 0.17 / 0.65 s at 2048². Measured with the Lens, for edits in quick succession: 0.08 / 0.15 s and 0.12 / 0.55 s. **Not met after a pause of 10 s,** because of the GPU's clocks (§4.2): 0.11 / 0.40 s and 0.26 / 0.94 s.
 - **Playback:** 60 Frames per second at 2048² and default speed, with the Scene overlays shown. 4096² is the stretch goal. Measured (WP2.9) with the whole editor fullscreen on 2560 × 1440, both views, all panels and a selected Lens: 62 Frames/s with the fixed and the auto scale, 95% of the intervals below 17.3 ms, the longest 48 ms. While a Lens with its focal points is reshaped (WP2.11, offscreen window of 1800 × 1000): 62 Frames/s. The interface may stand still for at most 0.05 s during a Precompute at 2048² (0.1 s until WP3.5). Measured (WP3.5): 9 ms after opening a Project, and 25 ms from an edit until the Precompute has ended. Nothing compiles any more, also not on a new grid.
 - **Rasterization:** under 0.2 s at 2048² and under 1 s at 4096² for any Scene, warm (WP1.11). The first call in a process takes about 0.5 s more (importing Numba, loading its cached kernel), which the worker does when it starts.
+- **Scope** *(planned, WP3.10)*: playback stays at 60 Frames per second at 2048² with both views, the Scope and four Probes, also while a Probe is dragged.
 - **Precompute:** the Lens example under 0.1 s at 1024² and under 0.55 s at 2048². Measured (WP3.3): 0.078 s, and 0.54 s (median of 30 runs, 0.51 to 0.59 s). That is with the GPU at work: after a pause of 2 s or more it takes 0.2 to 0.4 s longer (§4.2). At 4096² the examples take 3.8 to 5.6 s.
 - **Seeking:** the longest under 0.1 s at 1024² and 2048², and under 0.35 s for the examples at 4096². Measured (WP3.3): 0.016 s, 0.058 s and 0.23 s (concave mirror), and at most 0.06 s from the time slider to the new Frame at 2048². With little GPU memory free there are fewer Checkpoints and seeks take longer: 0.58 s for the Lens at 4096² beside a program that takes 4 GB.
 
@@ -482,5 +526,6 @@ Decide these when they become relevant, not before:
 
 - **Sponge Layer at grazing incidence.** With W = 4λ the reflection is 5% at 70° and 33% at 80° (§3.4). A wider layer helps most: W = 6λ with σ_max = 0.75ω reflects 0.3% at 70° and 21% at 80° (WP1.15), for 50% more padding cells. A PML would remove the problem but is a deliberate omission (ADR 0003). Decided 2026-12-21: keep W = 4λ for now. Revisit if reflections from Edges are visible in practice.
 - **Absorbing Optical Elements.** A sharp jump in σ partly reflects waves. Consider an optional internal ramp if this looks wrong.
-- **Lateral offset (decenter) on an Optical Axis.** Currently not supported. Every attached element sits exactly on the axis.
+- **Lateral offset (decenter) and tilt on an Optical Axis.** Not supported. Every attached element sits exactly on the axis, at its angle. Decided 2026-12-23: not in M3. A folded setup uses a free mirror and a second axis.
+- **Anti-reflection coatings.** Glass reflects 4 to 6% at every surface (§1). A real coating is a quarter wavelength thick, about 2 cells at the default resolution. Decided 2026-12-23: not in M3. Revisit if the reflections spoil the showcases (WP3.7).
 - **slanCM licence.** Check before publishing the code, and credit the source. slanCM only collects colormaps: its own header lists wildfire under CMasher and scicomap, so the licence to check is that of the original.

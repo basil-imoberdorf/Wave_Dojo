@@ -42,6 +42,10 @@ _Avoid_: Cycle
 An Optical Element bounded by two curved or flat surfaces, defined by surface radii R₁ and R₂, centre thickness, clear aperture and a transparent Material.
 _Avoid_: Flattened circle, lens object
 
+**Conic constant**:
+The number K that says which curve a surface of a Lens or Curved Mirror follows: 0 is a circle, −1 a parabola, between them lie ellipses, and below −1 hyperbolas. The radius holds at the vertex.
+_Avoid_: Asphericity, eccentricity
+
 **Focal point**:
 The textbook point where a Lens or Curved Mirror focuses light that arrives along its axis, for rays close to the axis. A crosshair marks it. It is *virtual* where the light only seems to come from it.
 _Avoid_: Focus (without saying which), paraxial focus (in the UI)
@@ -110,8 +114,8 @@ The damping region placed automatically just outside an absorbing Edge so that o
 _Avoid_: PML (it is not one), absorber
 
 **Probe**:
-A line segment between two points that measures the wave along it and plots the result.
-_Avoid_: Scope, sensor, detector
+A line segment in the Scene that measures the wave along it. The Scope plots the result.
+_Avoid_: Scope (that is the window), sensor, detector
 
 ### Running
 
@@ -140,6 +144,14 @@ Said of Frames and Checkpoints that were computed from a different Scene or dura
 _Avoid_: Stale, dirty, invalid
 
 ### Editing
+
+**Switched off**:
+Said of an Optical Element, Optical Axis, Source or Probe that stays in the Project but is ignored by the waves, to see what it does.
+_Avoid_: Disabled, hidden (that is for overlays and panels), muted
+
+**Reverse**:
+To turn an Optical Element front to back without changing its Pose.
+_Avoid_: Flip, mirror (that is an element)
 
 **Edit**:
 One change to the Scene or the Simulation settings that can be undone as a whole. A drag is one Edit.
@@ -181,6 +193,10 @@ A copy of the open Project, written after every Edit and offered at the next sta
 _Avoid_: Autosave, backup
 
 ### Viewing
+
+**Scope**:
+The small window that plots the waves along all Probes at the moment on screen.
+_Avoid_: Probe strip, oscilloscope, plot window
 
 **Field view**:
 The plot showing the instantaneous scalar wave value u over the Scene.
