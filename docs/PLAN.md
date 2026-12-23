@@ -1362,7 +1362,7 @@ Goal: build a real optical instrument with the mouse, and see what each of its p
   - **For the next packages:**
     - A new kind of mark or sign in a drag must be in `MovingOutline.areas`, or it leaves traces.
     - `selected_focal_marks` of an axis has marks with `group` None (all together) and 0, 1, … (parts). Count only the first for the common focus.
-    - `projects/` belongs to the user and isn't in git.
+    - `projects/` holds the user's own Projects (in git since 2026-12-23). Never change them for a package or a test.
   - **For the trial by hand:**
     - Are the signs large enough with the whole telescope in view, and clear without the tooltip?
     - Does contact hold too strongly when a small Gap is wanted? Alt switches it off, zooming in makes it weaker. (`REACH`)
