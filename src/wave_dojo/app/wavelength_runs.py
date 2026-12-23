@@ -12,8 +12,8 @@ from dataclasses import dataclass
 from wave_dojo.app.glass_on_grid import indices_on_grid
 from wave_dojo.model import Scene, Source
 
-# [-] relative. Wavelengths this close count as the same, because 550 * 1e-9 and 550e-9 can differ
-# in the last bit, and such Sources have to interfere. Over a million Periods, the longest runs,
+# [-] relative. Wavelengths this close count as the same, because 467 * 1e-9 and 467e-9 differ in
+# the last bit, and such Sources have to interfere. Over a million Periods, the longest runs,
 # their waves shift by only 0.006 rad
 SAME_WAVELENGTH_TOLERANCE = 1e-9
 

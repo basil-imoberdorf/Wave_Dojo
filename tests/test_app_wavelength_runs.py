@@ -73,8 +73,8 @@ def test_sources_of_the_same_wavelength_share_a_run():
 
 
 def test_a_rounding_error_doesnt_keep_sources_from_interfering():
-    rounded = BLUE * (1 + 4e-16)  # [m]
-    assert rounded != BLUE
+    rounded = 467 * 1e-9  # [m] and BLUE is 467e-9
+    assert rounded > BLUE
     scene = scene_of(source("first", BLUE), source("second", rounded), source("third", BLUE))
     assert names(scene) == [(rounded, ["first", "second", "third"])]
     # but 467 and 467.001 nm are two wavelengths

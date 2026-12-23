@@ -183,7 +183,7 @@ Goal: **a white beam, made of red, green and blue, hits a grating and a prism si
 | WP4.1 Study: do grating and prism convince? | done | Go: focused beams, a prism with V = 10, a reflective grating with d = 0.8 µm |
 | WP4.2 The diffraction grating | done | A Basic Shape with any Material, rays of its orders, V7 |
 | WP4.3 Glass for several wavelengths | done | Abbe number, ends of the valid range, n corrected for the grid |
-| WP4.4a Several waves on one grid | not started | Solvers that act as one, the sum of their waves, ADR 0008, V8 |
+| WP4.4a Several waves on one grid | done | Solvers that act as one, the sum of their waves on the GPU, ADR 0008, V8 |
 | WP4.4b One run per wavelength | not started | Precompute, Checkpoints, estimates, averaging, notes in the panel |
 | WP4.5 The Spectrum | not started | The wavelengths of the Scene, their colours, the choice on the Source |
 | WP4.6 Colours of light | not started | The coloured picture in both views |
@@ -352,7 +352,7 @@ Goal: **a white beam, made of red, green and blue, hits a grating and a prism si
   - **Tests:** the suite without `performance` passed, except for that race, which passes alone. All 55 with `performance` passed on an idle GPU (5:15 minutes), so every target of SPEC §8 that they test still holds.
 
 ### WP4.4a: Several waves on one grid
-- [ ] **Status**: not started
+- [x] **Status**: done (2026-12-24)
 - **Depends on:** WP4.3
 - **Why WP4.4 is two packages** (decided 2026-12-23): it was the largest one, with the most risk. The cut lies below the `Simulation`, not between simulation and views as first suggested: then a Project with two wavelengths would have shown only one of its waves in between. Playback, Previews and Probes only use the methods of a `Solver` (`render`, `sample_line`, `step`, `step_number`, `medium`). Several solvers that offer the same methods as one leave that code as it is. *WP4.4* anywhere else means both packages.
 - **Nothing changes for the user yet:** the program still computes one run. This package is tested without the `Simulation`.
@@ -375,6 +375,46 @@ Goal: **a white beam, made of red, green and blue, hits a grating and a prism si
   - The image of a sum equals the NumPy version, also with the auto scale and with raw values. Saving, stepping on and setting the state gives the same bits.
   - Going from three wavelengths to one gives the GPU memory back.
   - Measured and noted, on an idle GPU: rasterization with three lists of n, and the images of both views with three waves, at 2048². **If three waves can't be drawn and stepped within a Frame of 1/60 s, stop and tell the user** before WP4.4b builds on it.
+- **Notes (2026-12-24)**
+  - **Built:** `wavelength_runs(scene)` in `app/wavelength_runs.py` (which Sources and which n′ per wavelength, the longest first), `rasterize_several` (one pass for several lists of n), and `SolverGroup` in `solver/solver_group.py`. `render` and `sample_line` of a `Solver` got an argument `others`, the solvers whose waves are added on the GPU. ADR 0008 has the reasons, SPEC §4 the behaviour.
+  - **The interface has two levels now:** `Waves` is what playback, Previews and Probes use (step, states, `render`, `sample_line`, `medium`), and `Solver(Waves)` adds loading, `get_state` and `others`. `SolverGroup` is a `Waves`.
+  - **Decided here:** wavelengths that agree within 10⁻⁹ (relative) share a run. Otherwise a rounding error would silently keep two Sources from interfering: in Python, `467 * 1e-9` and `467e-9` differ in the last bit, and so do 160 of the 401 whole nanometres from 380 to 780.
+  - **Acceptance:**
+    - One wavelength: states, lines and images have the same bits as the solver alone. The compiled code of `tile_step` is unchanged. Drawing both views and five Probes takes 6.6 ms, before and after (three runs each, in turn, all between 6.4 and 6.7 ms).
+    - Without glass, the sum of three Fields is within 1.9·10⁻⁶ of the largest value of one common run. With glass, each run has the same bits as one with only its Sources and its n.
+    - The image of a sum is that of `render_reference`, with the fixed and the auto scale, interpolated and raw. States come back bit for bit. From three waves to one, all their memory is given back, apart from a list of 16 byte.
+    - V8: red, green and blue are off by 0.07°, 0.15° and 0.32°. **That isn't the worst case:** the green light runs along an axis of the grid in the glass, and WP4.1 measured up to 0.48° elsewhere.
+  - **Measured on an idle GPU at 2048² visible cells (2208² with the Sponge Layer):**
+
+    | Per Frame, 3 steps, two views of 1280 × 1300 px, five Probes | 1 wave | 3 waves |
+    |---|---|---|
+    | Stepping | 0.6 ms | 1.7 ms |
+    | Drawing | 6.7 ms | 8.3 ms |
+    | Together (95% of the Frames under) | 7.3 (8.1) ms | 10.0 (11.5) ms |
+
+    | Rasterizing, worst cases, two rounds | 1 list of n | 3 lists |
+    |---|---|---|
+    | 2048²: block | 37 / 37 ms | 45 / 54 ms |
+    | 2048²: Lens | 49 / 53 ms | 55 / 53 ms |
+    | 2048²: grating | 157 / 143 ms | 164 / 185 ms |
+    | 4096²: block | 147 / 150 ms | 206 / 197 ms |
+    | 4096²: Lens | 178 / 159 ms | 224 / 225 ms |
+    | 4096²: grating | 379 / 406 ms | 443 / 456 ms |
+
+    A second round of the Frames, within the whole test run, gave 10.3 (11.8) ms for three waves and 7.4 (8.7) ms for one.
+
+  - **For WP4.4b:**
+    - Three waves leave 6.7 ms of a Frame of 16.7 ms, where one leaves 9.4. The interface isn't in these numbers, so **60 Frames per second in the whole editor is likely, but not shown.** Most of the drawing time is copying images to the host, not adding waves.
+    - Make each run's Medium with `Medium.from_rasterized(rasterized, design_wavelength)` **without** Sources. Then the average is exactly 2 Periods, also before the rule for beats is gone.
+    - `SolverGroup.load` makes a `GroupState` of an earlier load useless, like a new Medium does for a `GpuState`. `set_state` refuses it before it touches any solver.
+    - `SolverGroup.step(count)` steps one solver after the other. Give it chunks for all runs together, or cancelling takes longer.
+    - The ripple of the Intensity with two waves is ±3.7%, against ±29.5% in a common run averaged over 2 Periods as well. The *Suggestion* of an average over the run's own Periods would lower it further.
+  - **For WP4.6:** the kernel `render_values` takes the mean of each wave in a pixel (`mean_in_pixel`) before it adds. A colour per wave fits in there. The auto scale takes the largest value of the sum.
+  - **For WP4.7:** `SolverGroup.solvers` gives the single solvers, to sample one wavelength alone.
+  - **Repaired on the way:** `benchmarks/bench_raster.py` had stopped working with WP4.3, because its split into parts called the rasterizer with too few arguments.
+  - **A limit that I had set myself was wrong:** the test for three waves first asked for half a Frame (8.3 ms), as a reserve for the interface. One wave already takes 7.3 ms. It now asks what the plan asks, 1/60 s, but of 95% of the Frames.
+  - **Dimensional check:** the sums add [u] to [u] and [u²] to [u²]. V8's angles come from k_y dx/2 = [rad/m] · [m] = [rad] and n sin θ = [–]. The beat of 630 and 467 nm in ADR 0008: 1 / (c₀ (1/λ₁ − 1/λ₂)) = 1 / ([m/s] · [1/m]) = [s], 6 fs.
+  - **Tests:** all 3,681 tests without `performance` passed in eight parallel groups (2:23 minutes), then all 62 with `performance` on an idle GPU (5:33 minutes), so every target of SPEC §8 that they test still holds.
 
 ### WP4.4b: One run per wavelength
 - [ ] **Status**: not started
