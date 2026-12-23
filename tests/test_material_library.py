@@ -1,4 +1,5 @@
-"""Material Library: Sellmeier entries, their cited n_d, and n at the Design Wavelength (WP1.3)."""
+"""Material Library: Sellmeier entries, their cited n_d, and n at the Design Wavelength (WP1.3,
+WP3.7)."""
 
 import math
 
@@ -21,8 +22,18 @@ from wave_dojo.model import (
 from wave_dojo.model.material_library import HELIUM_D_LINE_WAVELENGTH
 
 
-def test_library_has_the_four_specified_entries_under_their_file_keys():
-    assert MATERIAL_LIBRARY_NAMES == ("N-BK7", "N-SF11", "Fused silica", "CaF2")
+def test_library_has_the_specified_entries_under_their_file_keys():
+    """Glasses by rising index (N-BK7 first, it is the default), then the ones of low index."""
+    assert MATERIAL_LIBRARY_NAMES == (
+        "N-BK7",
+        "N-ZK7",
+        "N-SK16",
+        "F2",
+        "N-SF11",
+        "S-FPL53",
+        "Fused silica",
+        "CaF2",
+    )
     assert tuple(MATERIAL_LIBRARY) == MATERIAL_LIBRARY_NAMES
 
 
@@ -35,11 +46,38 @@ def test_index_at_d_line_matches_cited_n_d_to_5_decimals(name):
 
 @pytest.mark.parametrize(
     ("name", "published_index_d"),
-    [("N-BK7", 1.51680), ("N-SF11", 1.78472), ("Fused silica", 1.45846), ("CaF2", 1.43385)],
+    [
+        ("N-BK7", 1.51680),
+        ("N-ZK7", 1.50847),
+        ("N-SK16", 1.62041),
+        ("F2", 1.62004),
+        ("N-SF11", 1.78472),
+        ("S-FPL53", 1.43875),
+        ("Fused silica", 1.45846),
+        ("CaF2", 1.43385),
+    ],
 )
 def test_published_n_d_values_are_the_ones_from_the_sources(name, published_index_d):
     """Guards the reference values themselves, so a typo in the data can't pass the test above."""
     assert MATERIAL_LIBRARY[name].published_index_d == published_index_d
+
+
+# Indices printed in the manufacturers' data sheets at other spectral lines: the formula has to
+# give them too. One index alone would not notice two errors that cancel out at the d line.
+T_LINE, C_LINE, E_LINE, G_LINE = 1013.98e-9, 656.2725e-9, 546.0740e-9, 435.8343e-9  # [m] in air
+FURTHER_PRINTED_INDICES = {  # [m] wavelength: [-] index
+    "N-ZK7": {T_LINE: 1.49876, C_LINE: 1.50592, E_LINE: 1.51045, G_LINE: 1.51869},
+    "N-SK16": {T_LINE: 1.60871, C_LINE: 1.61727, E_LINE: 1.62286, G_LINE: 1.63312},
+    "F2": {T_LINE: 1.60279, C_LINE: 1.61503, E_LINE: 1.62408, G_LINE: 1.64202},
+    "S-FPL53": {T_LINE: 1.43346, C_LINE: 1.43733, E_LINE: 1.43985, G_LINE: 1.44442},
+}
+
+
+@pytest.mark.parametrize("name", FURTHER_PRINTED_INDICES)
+def test_the_formula_gives_the_other_printed_indices_too(name):
+    for wavelength, index in FURTHER_PRINTED_INDICES[name].items():
+        computed = MATERIAL_LIBRARY[name].refractive_index(wavelength)
+        assert round(computed, 5) == pytest.approx(index, abs=1e-12), f"{wavelength * 1e9:g} nm"
 
 
 @pytest.mark.parametrize("name", MATERIAL_LIBRARY_NAMES)

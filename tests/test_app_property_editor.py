@@ -1090,7 +1090,8 @@ def test_only_the_allowed_materials_are_offered():
         desk = Desk(project_with(node), ELEMENT)
         return [option.label for option in desk.field("material").field.options]
 
-    glasses = ["N-BK7", "N-SF11", "Fused silica", "CaF₂", "Custom n"]
+    glasses = ["N-BK7", "N-ZK7", "N-SK16", "F2", "N-SF11", "S-FPL53", "Fused silica", "CaF₂"]
+    glasses.append("Custom n")
     assert labels(LENS) == glasses
     assert labels(MIRROR) == ["Reflective"]
     assert labels(shape(Circle(radius=1e-6))) == [*glasses, "Reflective", "Absorbing"]

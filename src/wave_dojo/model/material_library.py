@@ -5,10 +5,10 @@ range the formula is valid for, and the published n_d used to check the transcri
 
     n²(λ) = 1 + Σᵢ Bᵢ λ² / (λ² − Cᵢ)
 
-The sources tabulate Cᵢ in µm² (Schott) or give the resonance wavelength λᵢ in µm with
-Cᵢ = λᵢ² (Malitson). The coefficients below are written with the source's digits unchanged and
-an exponent that converts them to SI: µm² → m² is ``e-12``, and µm → m is ``e-6`` before
-squaring. The wavelength passed in is therefore in m.
+The sources tabulate Cᵢ in µm² (SCHOTT, OHARA; OHARA writes Aᵢ, Bᵢ for Bᵢ, Cᵢ) or give
+the resonance wavelength λᵢ in µm with Cᵢ = λᵢ² (Malitson). The coefficients below are written with
+the source's digits unchanged and an exponent that converts them to SI: µm² → m² is ``e-12``, and
+µm → m is ``e-6`` before squaring. The wavelength passed in is therefore in m.
 
 Air or vacuum: the sources give the index relative to air and the wavelength in air. Wave Dojo
 evaluates the formula at the Design Wavelength directly. The ambient medium (n = 1) then plays
@@ -71,6 +71,16 @@ _SCHOTT_SOURCE = (
 )
 _SCHOTT_CONDITIONS = "20 °C, index relative to air at 1013.25 hPa, wavelength in air"
 
+
+def _schott_sheet_source(name: str, sheet: str) -> str:
+    """Citation of a glass read from SCHOTT's own data sheet (WP3.7)."""
+    return (
+        f"SCHOTT AG, {sheet} (media.schott.com), for the coefficients and n_d. Range: SCHOTT Zemax "
+        "glass catalogue 2017-01-20, which has the same coefficients. Cross-checked against the "
+        f"refractiveindex.info database (specs/schott/optical/{name}.yml)."
+    )
+
+
 MATERIAL_LIBRARY: dict[str, SellmeierEntry] = {
     entry.name: entry
     for entry in (
@@ -85,6 +95,43 @@ MATERIAL_LIBRARY: dict[str, SellmeierEntry] = {
             conditions=_SCHOTT_CONDITIONS,
         ),
         SellmeierEntry(
+            name="N-ZK7",
+            b_coefficients=(1.07715032, 0.168079109, 0.851889892),
+            c_coefficients=(0.00676601657e-12, 0.0230642817e-12, 89.0498778e-12),  # [m²]
+            minimum_wavelength=0.3e-6,  # [m]
+            maximum_wavelength=2.5e-6,  # [m]
+            published_index_d=1.50847,
+            source=_schott_sheet_source(
+                "N-ZK7", "optical glass data sheet N-ZK7 508612.249, as of 1 Feb 2014"
+            ),
+            conditions=_SCHOTT_CONDITIONS,
+        ),
+        SellmeierEntry(
+            name="N-SK16",
+            b_coefficients=(1.34317774, 0.241144399, 0.994317969),
+            c_coefficients=(0.00704687339e-12, 0.0229005e-12, 92.7508526e-12),  # [m²]
+            minimum_wavelength=0.31e-6,  # [m]
+            maximum_wavelength=2.5e-6,  # [m]
+            published_index_d=1.62041,
+            source=_schott_sheet_source(
+                "N-SK16", "optical glass data sheet N-SK16 620603.358, as of 1 Feb 2014"
+            ),
+            conditions=_SCHOTT_CONDITIONS,
+        ),
+        SellmeierEntry(
+            name="F2",
+            b_coefficients=(1.34533359, 0.209073176, 0.937357162),
+            c_coefficients=(0.00997743871e-12, 0.0470450767e-12, 111.886764e-12),  # [m²]
+            minimum_wavelength=0.32e-6,  # [m]
+            maximum_wavelength=2.5e-6,  # [m]
+            published_index_d=1.62004,
+            source=_schott_sheet_source(
+                "F2",
+                "collection of optical glass data sheets, F2 620364.360, as of 1 Feb 2014",
+            ),
+            conditions=_SCHOTT_CONDITIONS,
+        ),
+        SellmeierEntry(
             name="N-SF11",
             b_coefficients=(1.73759695, 0.313747346, 1.89878101),
             c_coefficients=(0.013188707e-12, 0.0623068142e-12, 155.23629e-12),  # [m²]
@@ -93,6 +140,21 @@ MATERIAL_LIBRARY: dict[str, SellmeierEntry] = {
             published_index_d=1.78472,
             source=_SCHOTT_SOURCE.format(name="N-SF11"),
             conditions=_SCHOTT_CONDITIONS,
+        ),
+        SellmeierEntry(
+            name="S-FPL53",
+            b_coefficients=(0.983532327, 0.0695688140, 1.11409238),
+            c_coefficients=(0.00492234955e-12, 0.0193581091e-12, 264.275294e-12),  # [m²]
+            minimum_wavelength=0.28e-6,  # [m]
+            maximum_wavelength=2.4e-6,  # [m]
+            published_index_d=1.43875,
+            source=(
+                "OHARA Corporation, glass data sheet S-FPL53 439950 (oharacorp.com, 2025-04), for "
+                "the coefficients and n_d. Range: OHARA Zemax glass catalogue 2017-11-30, which "
+                "has the same coefficients. Cross-checked against the refractiveindex.info "
+                "database (specs/ohara/optical/S-FPL53.yml)."
+            ),
+            conditions="25 °C, index relative to air, wavelength in air",
         ),
         SellmeierEntry(
             name="Fused silica",

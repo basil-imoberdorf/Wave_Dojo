@@ -560,7 +560,7 @@ Goal: build a real optical instrument with the mouse, and see what each of its p
 - **The user tries the application by hand** after WP3.10, after WP3.12, and in WP3.14.
 
 ### WP3.7: Do the showcases convince?
-- [ ] **Status**: open
+- [ ] **Status**: built 2026-12-23, waits for the user's go
 - **Depends on:** the first part
 - **Why first:** the numbers below come from rays and a diffraction integral on the CPU. The solver adds what they leave out: reflections at every surface, the finite Sources, the grid. If the pictures don't convince, the setups change before anything is built for them. No change of the interface is needed: the model has Optical Axes already.
 - **Deliverables:**
@@ -609,6 +609,96 @@ Goal: build a real optical instrument with the mouse, and see what each of its p
   - Measured and calculated numbers side by side in the notes, with an explanation where they differ by more than the reflections can account for.
   - The estimated Precompute stays under the 10 s limit (expected: about 2 s for the triplet, 5 s for the telescope at 10 cells per wavelength).
   - **The user has seen the pictures and says go.**
+- **Notes:**
+  - **Open: the user's go.** Everything else is done. The pictures are in `docs/images/showcases/`:
+    - `cooke_triplet_intensity.jpg` first: triplet above, single Lens below, with the image plane and the calculated and simulated brightest points. Then `cooke_triplet_foci.jpg` (the four foci enlarged, and profiles in the image plane) and `cooke_triplet_field.jpg`.
+    - `telescope_intensity.jpg` (five variants) and `telescope_behind.jpg` (the light behind the eyepiece, and its directions).
+  - **Recommendation:**
+    - **Cooke triplet: go, as planned.** The picture shows the point at first glance.
+    - **Telescope: go, with three changes.** Gaussian Beams with w₀ = 13 µm instead of Line Sources of 40 µm, one star at a time (the other switched off, WP3.8), and a Scene of 462 × 60 µm for 1400 Periods. It is less striking than the triplet: the beams are long and thin, and the change of angle is what one sees.
+  - **The triplet and the single Lens**, 10 cells per wavelength. "Grid" is calculated with the refractive indices that waves have on the grid. "Alone" has one beam on, "both" is the showcase. Positions count from the image plane, negative is in front of it. |U|² of the Source is 1:
+
+    | | Calculated | Grid | Simulated, alone | Simulated, both |
+    |---|---|---|---|---|
+    | **Triplet, 0°:** brightest point [µm] | −2.6 | −4.0 | −4.9 | −5.9 |
+    | highest \|U\|² | 8.18 | 8.22 | 8.11 | 7.59 |
+    | in the image plane, relative to it | 98% | 96% | 94% | 95% |
+    | width at half the peak there [µm] | 1.63 | 1.65 | 1.67 | 1.70 |
+    | light that arrives there | 68% | 67% | 67% | 66% |
+    | **Triplet, 20°:** the same | −5.7 | −7.5 | −7.4 | −5.3 |
+    | | 5.51 | 5.52 | 5.60 | 5.67 |
+    | | 96% | 94% | 96% | 94% |
+    | | 2.19 | 2.21 | 2.18 | 2.20 |
+    | | 57% | 57% | 59% | 59% |
+    | **Single Lens, 0°:** the same | −4.1 | −5.1 | −6.2 | −4.9 |
+    | | 10.76 | 10.79 | 10.91 | 10.85 |
+    | | 96% | 94% | 91% | 94% |
+    | | 1.66 | 1.68 | 1.73 | 1.70 |
+    | | 89% | 89% | 91% | 92% |
+    | **Single Lens, 20°:** the same | −22.7 | −23.4 | −23.6 | −24.8 |
+    | | 10.93 | 10.95 | 11.15 | 11.16 |
+    | | 37% | 35% | 34% | 34% |
+    | | 3.94 | 4.33 | 4.49 | 4.65 |
+    | | 86% | 86% | 88% | 89% |
+
+    - **At 12 cells per wavelength**, brightest point / highest |U|² / width, in the same order: triplet 0° −3.3 / 8.19 / 1.64 (grid), −4.0 / 8.04 / 1.66 (alone), −5.2 / 7.49 / 1.72 (both). Triplet 20° −6.6 / 5.51 / 2.20, −4.8 / 5.63 / 2.14, −4.7 / 5.77 / 2.17. Single Lens 0° −4.6 / 10.76 / 1.67, −5.4 / 10.86 / 1.70, −4.1 / 10.78 / 1.69. Single Lens 20° −23.0 / 10.93 / 4.14, −23.2 / 11.12 / 4.28, −24.6 / 11.03 / 4.20.
+    - **Explained:** on the grid glass is a little denser, so all foci lie 0.7 to 1.8 µm closer, and 0.4 to 0.9 µm at 12 cells. What is left, with one beam on, is at most 1.8 µm and 2.2% of the peak. These foci are 30 µm long: a change of 1 to 2% in the Intensity moves the brightest point that far. Light reflected twice between the Lenses, which the calculation leaves out, is the likely cause.
+    - **Both beams on** changes the peak by up to 7% more. The second beam's stray light is of the same wavelength and interferes.
+    - **Not shown separately:** how much of the rest comes from which reflection.
+  - **Where the plan's calculated numbers were off:** on the axis the triplet is not sharper than the single Lens (1.63 and 1.66 µm, not 1.5 and 1.8). At 20° the widths are 2.2 and 3.9 µm (plan: 2.1 and 3.5).
+  - **What the comparison really shows:** the single Lens has a sharp focus at 20° too, twice as bright as the triplet's, but 23 µm in front of the image plane. So the triplet's gain is a flat image, not sharper foci. In the image plane its 20° beam is half as wide and 1.4 times as bright. The text of the example should say it that way.
+  - **The telescope**, in the exit pupil (72 µm behind the last surface), 10 cells per wavelength, one star at a time:
+
+    | | Calculated | Grid | Simulated | Simulated, 12 cells |
+    |---|---|---|---|---|
+    | **Gaussian Beam, star at 0°:** leaves at / spread by diffraction | 0° / 4.18° | 0° / 4.24° | 0° / 4.40° | 0° / 4.51° |
+    | width / light that arrives | 3.55 µm / 75% | 3.52 / 74% | 3.69 / 70% | 3.68 / 71% |
+    | **Gaussian Beam, star at 2°:** the same | −8.47° / 3.50° | −8.53° / 3.53° | −8.63° / 3.65° | −8.55° / 3.67° |
+    | | 3.78 µm / 72% | 3.76 / 71% | 3.69 / 72% | 3.71 / 73% |
+    | **Line Source, star at 0°:** the same | 0° / 3.02° | 0° / 3.06° | 0° / 2.83° | 0° / 2.96° |
+    | | 8.75 µm / 73% | 8.72 / 72% | 8.24 / 69% | 8.36 / 70% |
+    | **Line Source, star at 2°:** the same | −8.36° / 2.85° | −8.44° / 2.87° | −8.54° / 2.93° | −8.48° / 3.01° |
+    | | 7.58 µm / 67% | 7.45 / 67% | 7.01 / 68% | 7.15 / 69% |
+
+    - **By rays alone** it is −8.58°, 9.4 µm wide and parallel within 0.02° (star on the axis: 0.06°; plan: −8.6°, 9.3 µm, 0.01°). Diffraction then spreads the light by 3 to 4°, which the plan left out. The Line Source's tilted light leaves less steeply, because the rim of the eyepiece cuts off its outer part.
+    - **Explained:** while only the direct light is there (865 Periods) the Gaussian Beam on the axis has the calculated profile within 0.5%, with 77% of the light. From about 900 Periods on, light reflected twice inside the objective or one half of the eyepiece is there too. It changes the profile by 3% and leaves 71%.
+    - **Only partly explained:** the profile of the star at 2° differs by about 10% already in the direct light, and its direction by 0.10°. At 12 cells the direction differs by 0.05°, so the grid is the likely cause. Which of its effects it would be was not looked into. It is small against the spread of 3.6°.
+    - **Not quite steady at 1400 Periods:** light reflected by the eyepiece and then by the objective arrives only after about 2035. With 2400 Periods (8.6 s) the profile changes by 4% for the Gaussian Beams and 6 to 8% for the Line Sources, the direction by less than 0.01°. For a picture 1400 are enough. At 950, the light that the eyepiece reflects is still visible on its way back.
+  - **Cost** (estimated / measured). Everything is under the 10 s limit, without a warning:
+
+    | | 10 cells per wavelength | 12 cells per wavelength |
+    |---|---|---|
+    | Triplet, 172 × 96 µm, 400 Periods | 0.94 / 0.9 to 1.4 s | 1.58 / 1.5 to 1.9 s |
+    | Telescope, 462 × 60 µm, 1400 Periods | 5.3 / 5.1 to 5.2 s | 8.7 / 8.6 to 8.8 s |
+
+  - **Built:**
+    - **Four glasses.** All four manufacturers' data sheets were reached. The coefficients give the printed n_d of each (1.62041, 1.62004, 1.50847, 1.43875), and the other printed indices tested (t, C, e, g) to 5 decimals. Sources are next to the data.
+    - **`studies/showcases.py`**. The method and the lasting results are in its docstring. The calculation agrees with `app/expected_focus.py` within 0.2% on the axis of the single Lens.
+  - **Decided here:**
+    - The data sheets print no range for the formula. It comes from the manufacturers' own Zemax catalogues, which have the same coefficients.
+    - Order in the library: N-BK7 first as the default, then by rising index, then the ones with a low index.
+    - matplotlib is no dependency. `uv run --with matplotlib` brings it for the pictures alone, and `uv.lock` stays as it is.
+    - The pictures are committed as JPEG, 1.6 MB together. Any of them can go once the user has decided.
+    - The Gaussian Beam for the telescope is an extra variant. The planned Line Sources were run and are in the tables and pictures too.
+  - **For WP3.8:** the single Lens and the triplet were run as two Scenes. With both in one Scene, the image planes meet if the first vertex of the triplet is at x = 31.26 µm and that of the single Lens at 47.9 µm (image plane at 152 µm).
+  - **For WP3.12:**
+    - The rasterizer reports **no overlap** at the cemented surfaces of the telescope, and there is no vacuum between them: at 10, 12 and 20 cells per wavelength, with the axis moved by parts of a cell, and turned by 2, 20 and 33° (objective).
+    - **A flat cemented surface is different** if it lies exactly on a column of samples. Rounding then decides on which side they are: of 320 such places 60% gave an overlap, one sample wide. **18% left a film of vacuum a quarter of a cell thick**, which nothing reports. At 320 places chosen at random neither happened. A curved surface showed neither in 320 tries.
+    - The objective has f = 279.48 µm (plan: 279.8). With the Gap of 330.04 µm the telescope is afocal by the suggested criterion, with f of about 58 mm and a magnification of −4.30.
+  - **For WP3.13:** exactly afocal is a Gap of **329.72 µm**, not 330.04. Snapping the eyepiece will end there, so the acceptance criterion "330.0 µm" needs that number.
+  - **For WP3.14:**
+    - The Intensity view saturates at Gain 1. 0.45 suits the triplet and 0.6 the telescope.
+    - 1400 Periods take minutes to play at the default speed. Save the example with a higher one.
+    - The whole telescope in the Field view shows moiré, because a wavelength has only about 2 pixels. Use the Intensity view, or zoom in.
+    - Two stars of different wavelengths make no lasting fringes (500 and 600 nm: 6.7 s estimated, 450 and 650 nm: 9.1 s). One star at a time is clearer still.
+  - **Tests:** the affected files only (`test_material_library`, `test_app_property_editor`, `test_project_json`, `test_model_validation`, `test_model_imports`), 305 passed. `studies/` has no tests, as before.
+  - **Not tested:** the showcases in the application's window. All pictures come from the solver's own `render` with the application's colours and outlines.
+  - **Dimensional check:**
+    - Sellmeier: B [-], C [µm²] · 10⁻¹² = [m²], like λ² [m²], so n [-].
+    - Ray: optical path n · [m] = [m], times k [rad/m] = [rad]. Power |U|² · ds = [u² m], and the transmission [-].
+    - Kirchhoff in 2D: √([u² m] · [m]) = [u m], divided by √(λ r) [m] = [u].
+    - Telescope: ∫ U exp(−i k y sin θ) dy = [u m], times d(sin θ) [-] and k / 2π [1/m] = [u].
+    - Ray matrix on (y [m], n θ [rad]): refraction (n₂ − n₁) / R = [1/m], path d / n = [m].
 
 ### WP3.8: On and off
 - [ ] **Status**: open
