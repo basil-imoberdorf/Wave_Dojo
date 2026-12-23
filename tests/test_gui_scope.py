@@ -10,6 +10,7 @@ tries it on a real screen.
 import math
 import os
 import sys
+import time
 from dataclasses import replace
 
 import numpy as np
@@ -145,6 +146,21 @@ def window(open_window):
 def show_step(window, step_number):
     window.player.seek(step_number)
     settle()
+
+
+def wait_for_frame(window, timeout=5.0):
+    """Until the Frame that is shown is the one that the views want now. The Player asks for it at
+    its next tick, up to 16 ms later, and a busy PC takes longer. While it plays, only the step may
+    differ."""
+    player = window.player
+    end = time.monotonic() + timeout  # [s]
+    while time.monotonic() < end:
+        QTest.qWait(5)
+        shown = player.last_frame.request
+        step = shown.step_number if player.playing else player.clock.step_number
+        if shown == window.views.frame_request(step, player.run):
+            return
+    pytest.fail(f"the Frame did not follow within {timeout} s")
 
 
 def curves_of(window, quantity=FIELD):
@@ -317,11 +333,11 @@ def test_it_shows_what_the_views_show(window):
     show_step(window, 300)
     window.set_view_visible(INTENSITY, True)
     window.set_view_visible(FIELD, False)
-    settle()
+    wait_for_frame(window)
     assert plots[INTENSITY].isVisible() and not plots[FIELD].isVisible() and table.with_numbers
     assert curves_of(window, INTENSITY)["Midst"].values.max() == pytest.approx(0.15**2, rel=1e-3)
     window.set_view_visible(FIELD, True)
-    settle()
+    wait_for_frame(window)
     assert plots[FIELD].isVisible()
     assert_shows(curves_of(window)["Midst"], MIDST, 300)
 
@@ -379,7 +395,7 @@ def test_the_curve_follows_a_dragged_probe_and_the_edit_comes_at_the_release(win
     seen = []
     for shift in (20, 40, 60):  # [px] downwards
         move(view, start + QPointF(0, shift))
-        QTest.qWait(60)
+        wait_for_frame(window)
         dragged = window.views.dragging.dragged[1]
         assert dragged.pose.y < 20e-6 and dragged != project.scene.probes[0]
         assert_shows(
@@ -406,12 +422,12 @@ def test_the_curve_follows_a_probe_that_is_stretched_and_goes_back_when_that_is_
     start = position(view, handle.x, handle.y)
     press(view, start)
     move(view, start + QPointF(0, 45))
-    QTest.qWait(60)
+    wait_for_frame(window)
     dragged = window.views.dragging.dragged[1]
     assert dragged.length < 14e-6 and dragged.pose == MIDST.pose
     assert_shows(curves_of(window)["Midst"], dragged)
     QTest.keyClick(view.plot_widget, Qt.Key.Key_Escape)
-    QTest.qWait(60)
+    wait_for_frame(window)
     release(view, start)
     assert_shows(curves_of(window)["Midst"], MIDST)
 

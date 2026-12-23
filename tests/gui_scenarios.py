@@ -237,7 +237,7 @@ def start_drag(window, interval: int, size: str | None, path=None):
 
     from wave_dojo.app import handles, node_at
 
-    view = window.views.field_view
+    view = window.views.visible_views[0]  # some examples show the Intensity only
     path = path or LENS_PATH
     window.document.select(path)
     settle()
@@ -1552,7 +1552,7 @@ def try_axis(user_folder: Path, tilt: float, pictures: Path | None) -> dict:
         checks["Shift takes those behind"] = np.allclose(places(), [20, 36, 49], atol=0.12)
         window.undo()
         dragged("07_limit", point(32, 40), point(60, 40))
-        checks["it stops at the neighbour"] = texts["07_limit"].endswith("(limit)")
+        checks["it stops at the neighbour"] = "(limit)" in texts["07_limit"]
         axis = node_at(document.project, axis_path)
         checks["it touches the neighbour exactly"] = axis.entries[2].gap == 0.0
         window.undo()

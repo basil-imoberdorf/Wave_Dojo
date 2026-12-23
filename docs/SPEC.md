@@ -2,7 +2,7 @@
 
 What Wave Dojo is and how it behaves. This document changes rarely. Work packages and progress live in `docs/PLAN.md`, and the packages of finished milestones, with the notes and measurements that references like "(WP1.12)" point to, in `docs/plan/`. Domain terms (capitalised) are defined in `GLOSSARY.md`, and the reasoning behind major decisions is in `docs/adr/`.
 
-**What isn't built yet is marked *(planned, WP3.n)*.** The mark covers the sentence, bullet or table row it stands in. The work package that builds it corrects the text to what was built and removes the mark.
+**What isn't built yet is marked *(planned, WP4.n)*,** with the number of its work package. At the moment nothing is. The mark covers the sentence, bullet or table row it stands in. The work package that builds it corrects the text to what was built and removes the mark.
 
 ## 1. Purpose and scope
 
