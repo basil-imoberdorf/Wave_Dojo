@@ -37,26 +37,26 @@
         "name": "Eyepiece",
         "enabled": true,
         "pose": {
-          "x": 2.96e-05,
-          "y": 4.45e-05,
+          "x": 2.9882842712474624e-05,
+          "y": 5.01e-05,
           "angle": -1.5707963267948966
         },
         "entries": [
           {
-            "gap": 5.321573973e-06,
+            "gap": 8.862611833e-06,
             "element": {
               "type": "lens",
               "name": "Lens 1",
               "enabled": true,
-              "radius_1": 1.6e-05,
+              "radius_1": 8.6e-06,
               "radius_2": -2.8e-05,
               "conic_1": 0.0,
               "conic_2": 0.0,
               "centre_thickness": 4.2e-06,
               "clear_aperture": 1.36e-05,
               "material": {
-                "type": "library",
-                "name": "N-BK7"
+                "type": "custom_index",
+                "refractive_index": 1.5
               }
             }
           }
@@ -73,7 +73,7 @@
         },
         "entries": [
           {
-            "gap": 8.96e-05,
+            "gap": 8.08e-05,
             "element": {
               "type": "curved_mirror",
               "name": "Curved Mirror 1",

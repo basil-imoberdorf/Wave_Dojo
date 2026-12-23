@@ -174,7 +174,7 @@
           "envelope_width": 3.0020768567833682e-15
         },
         "start_time": 0.0,
-        "wavelength": 4.5e-07
+        "wavelength": null
       }
     ],
     "probes": [

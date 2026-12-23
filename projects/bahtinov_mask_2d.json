@@ -1,0 +1,185 @@
+{
+  "format_version": 1,
+  "scene": {
+    "width": 0.00023,
+    "height": 0.0001,
+    "cell_size": 5.5e-08,
+    "design_wavelength": 5.5e-07,
+    "edges": {
+      "periodic_x": false,
+      "periodic_y": false,
+      "left": "absorbing",
+      "right": "absorbing",
+      "bottom": "absorbing",
+      "top": "absorbing"
+    },
+    "optical_elements": [
+      {
+        "type": "basic_shape",
+        "name": "Mask, upper half",
+        "enabled": true,
+        "pose": {
+          "x": 1.4e-05,
+          "y": 6.3e-05,
+          "angle": 0.0
+        },
+        "geometry": {
+          "type": "diffraction_grating",
+          "spacing": 4e-06,
+          "slit_width": 2e-06,
+          "slit_count": 6,
+          "thickness": 5.5e-07
+        },
+        "material": {
+          "type": "reflective"
+        }
+      },
+      {
+        "type": "basic_shape",
+        "name": "Mask, lower half",
+        "enabled": true,
+        "pose": {
+          "x": 1.4e-05,
+          "y": 3.7625e-05,
+          "angle": 0.0
+        },
+        "geometry": {
+          "type": "diffraction_grating",
+          "spacing": 5.5e-06,
+          "slit_width": 2.75e-06,
+          "slit_count": 4,
+          "thickness": 5.5e-07
+        },
+        "material": {
+          "type": "reflective"
+        }
+      },
+      {
+        "type": "basic_shape",
+        "name": "Blocker above",
+        "enabled": true,
+        "pose": {
+          "x": 1.4e-05,
+          "y": 8.8e-05,
+          "angle": 0.0
+        },
+        "geometry": {
+          "type": "rectangle",
+          "width": 5.5e-07,
+          "height": 2.4e-05
+        },
+        "material": {
+          "type": "reflective"
+        }
+      },
+      {
+        "type": "basic_shape",
+        "name": "Blocker below",
+        "enabled": true,
+        "pose": {
+          "x": 1.4e-05,
+          "y": 1.2625e-05,
+          "angle": 0.0
+        },
+        "geometry": {
+          "type": "rectangle",
+          "width": 5.5e-07,
+          "height": 2.525e-05
+        },
+        "material": {
+          "type": "reflective"
+        }
+      },
+      {
+        "type": "lens",
+        "name": "Lens",
+        "enabled": true,
+        "pose": {
+          "x": 2.6e-05,
+          "y": 5e-05,
+          "angle": 0.0
+        },
+        "radius_1": null,
+        "radius_2": -7.5e-05,
+        "conic_1": 0.0,
+        "conic_2": -2.25,
+        "centre_thickness": 8e-06,
+        "clear_aperture": 5e-05,
+        "material": {
+          "type": "custom_index",
+          "refractive_index": 1.5
+        }
+      }
+    ],
+    "sources": [
+      {
+        "name": "Star",
+        "enabled": true,
+        "pose": {
+          "x": 5e-06,
+          "y": 5e-05,
+          "angle": 0.0
+        },
+        "amplitude": 1.0,
+        "shape": {
+          "type": "line",
+          "length": 7e-05,
+          "one_sided": true
+        },
+        "time_signal": {
+          "type": "continuous_wave",
+          "ramp_time": 5.5038075707695096e-15
+        },
+        "start_time": 0.0,
+        "wavelength": null
+      }
+    ],
+    "probes": [
+      {
+        "name": "Before the focus",
+        "enabled": true,
+        "pose": {
+          "x": 0.000155,
+          "y": 5e-05,
+          "angle": 0.0
+        },
+        "length": 6.4e-05
+      },
+      {
+        "name": "In focus",
+        "enabled": true,
+        "pose": {
+          "x": 0.000175,
+          "y": 5e-05,
+          "angle": 0.0
+        },
+        "length": 6.4e-05
+      },
+      {
+        "name": "Behind the focus",
+        "enabled": true,
+        "pose": {
+          "x": 0.000195,
+          "y": 5e-05,
+          "angle": 0.0
+        },
+        "length": 6.4e-05
+      }
+    ]
+  },
+  "simulation": {
+    "duration": 1.1924916403333937e-12,
+    "auto_precompute": true
+  },
+  "display": {
+    "field_colormap": "red_black_blue",
+    "intensity_colormap": "magma",
+    "gain": 1.0,
+    "scale_mode": "fixed",
+    "intensity_gain": null,
+    "intensity_scale_mode": null,
+    "playback_speed": 20.0,
+    "field_view_visible": true,
+    "intensity_view_visible": true
+  }
+}
