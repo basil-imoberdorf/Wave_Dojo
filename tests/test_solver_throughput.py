@@ -1,10 +1,9 @@
-"""Solver throughput with the full medium at 2048² (SPEC §8, WP1.5 acceptance), also with
-Sources active at every step (WP1.6), and without an absorbing Material, where the kernel
-doesn't read the damping field (WP1.13). The same at 4096², where the neighbour rows stay in the
-cache only with enough blocks per launch (WP1.16: 10 to 11.6 G cell-updates/s without). The
-CudaSolver's own, higher target is in ``test_solver_cuda.py``. The random Medium here is its worst
-case: every cell looks up another entry of its table of materials, where in a Scene nearly all
-neighbours are the same.
+"""Solver throughput with the full medium at 2048² and 4096² (SPEC §8), also with Sources active at
+every step, and without an absorbing Material.
+
+The random Medium here is the ``CudaSolver``'s worst case: every cell looks up another entry of its
+table of materials, where in a Scene nearly all neighbours are the same. The higher target for the
+Lens examples is in ``test_solver_cuda.py``.
 
 Marked ``performance``: deselect with ``-m "not performance"`` when the GPU is busy with
 something else. ``benchmarks/bench_solver.py`` gives the detailed numbers.
@@ -24,7 +23,7 @@ from wave_dojo.solver import Medium, Solver, SolverState
 RUN_TIME = 0.4  # [s] so that a moment's use of the GPU by another program hardly counts
 WARM_UP_TIME = 0.5  # [s]
 RUNS = 3  # [-] the median is compared, as WP1.1 recommends
-REQUIRED_CELL_UPDATES_PER_SECOND = 12e9  # [1/s] SPEC §8
+REQUIRED_CELL_UPDATES_PER_SECOND = 30e9  # [1/s] SPEC §8, measured: 38 to 44
 
 
 DESIGN_WAVELENGTH = 1e-6  # [m] 10 cells per wavelength, the default (SPEC §3.3)
@@ -92,7 +91,7 @@ def measured_rate(
         )
         if sources:
             solver.load_sources(sources, design_wavelength)
-        solver.step(2)  # Taichi compiles both ping-pong instances
+        solver.step(2)  # the first launch may take longer
         solver.synchronize()
         warm_up_steps = 0  # [-]
         start = time.perf_counter()  # [s]
@@ -122,7 +121,7 @@ def measured_rate(
     ids=["no Sources", "with Sources", "no Sources, no absorbing Material"],
 )
 @pytest.mark.parametrize("grid_cells", [2048, 4096])
-def test_full_medium_reaches_12_g_cell_updates_per_second(
+def test_full_medium_reaches_30_g_cell_updates_per_second(
     solver_class, grid_cells, with_sources, absorbing
 ):
     sources = always_active_sources(grid_cells) if with_sources else []

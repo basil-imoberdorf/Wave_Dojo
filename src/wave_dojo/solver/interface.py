@@ -1,7 +1,7 @@
 """The solver interface (SPEC §4, ADR 0001): what goes in, what comes out, and what a solver does.
 
-Pure Python and NumPy, with no Taichi, so app services can use it without a GPU runtime, and there
-can be several solvers behind the same interface.
+Pure Python and NumPy, and nothing here touches the GPU, so app services can use it without one, and
+there can be several solvers behind the same interface.
 
 - ``Medium``: the rasterized grid fields a solver loads (1/n² and the absorbing Materials' σ per
   cell, the Sponge Layer's σ per row and column), plus the grid's cell size, position and
@@ -73,8 +73,9 @@ class Medium:
 
     The damping σ of a cell is the sum of the absorbing Materials' σ (``damping``) and the
     Sponge Layer's σ_max (d/W)², which is a sum of one term per axis (SPEC §3.4) and so is
-    stored as two profiles, one value per column and one per row (``sponge_damping``). The
-    solver then reads the 2D field only for Scenes with an absorbing Material (WP1.13).
+    stored as two profiles, one value per column and one per row (``sponge_damping``). Only a few
+    different pairs of 1/n² and the Materials' σ are left then, so a solver can keep them in a table
+    (``material_codes.py``).
 
     The arrays are copied into read-only float32 arrays on construction.
     """
@@ -295,8 +296,8 @@ _EDGE_TOLERANCE_CELLS = 1e-6  # [-] sample points this close outside the grid st
 
 
 class Solver(ABC):
-    """A wave solver for SPEC §3.3 on one grid. Implementations: ``CudaSolver``, and
-    ``TaichiSolver``, which it replaces (ADR 0007).
+    """A wave solver for SPEC §3.3 on one grid. The application's is the ``CudaSolver``
+    (ADR 0007).
 
     A solver is made from a Medium, ``SomeSolver(medium)``, and is then at rest at step 0. It holds
     one Medium and one state. It knows nothing of Scenes, Optical Elements or Qt. All calls must

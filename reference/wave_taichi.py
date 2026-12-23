@@ -9,6 +9,9 @@ Optimisations compared to the original version:
   * Many solver steps per rendered frame, so the GPU is never blocked by drawing.
   * Race-free initialisation (two top-level loops, which Taichi runs one after the other).
 
+Needs Taichi, which this project no longer installs. From the project's folder:
+  uv run --with taichi==1.7.4 python reference/wave_taichi.py
+
 Usage:
   python wave_taichi.py            # interactive window
   python wave_taichi.py --bench    # solver only, no window, prints timing

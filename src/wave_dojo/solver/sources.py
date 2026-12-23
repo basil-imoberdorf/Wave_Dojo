@@ -1,6 +1,6 @@
 """Sources on the grid: rasterize a Source and evaluate its time signal (SPEC §3.5; WP1.6, WP2.5a).
 
-Pure Python and NumPy, with no Taichi. ``grid_source(source, medium, design_wavelength)`` turns a
+Pure Python and NumPy. ``grid_source(source, medium, design_wavelength)`` turns a
 model Source into a ``GridSource``: the cells it injects into, a strength and a delay per cell,
 and its time signal. A GridSource also evaluates its own injection in float64, which is the
 reference the GPU kernel is tested against.

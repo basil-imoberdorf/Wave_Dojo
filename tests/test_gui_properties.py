@@ -250,9 +250,7 @@ def test_closing_asks_about_what_is_being_typed(hands):
     assert hands.dialogs.asked[-1:] == ["save changes"]
 
 
-# Not 1e-300: Taichi makes the thread it starts on round numbers below 1e-308 to 0. That is the
-# worker's in the application, but the tests' own if solver tests ran before in the same process.
-@pytest.mark.parametrize("text", ["1e6", "1e12", "1e300", "1e-290", "-1e30", "abc", "", "nan"])
+@pytest.mark.parametrize("text", ["1e6", "1e12", "1e300", "1e-300", "-1e30", "abc", "", "nan"])
 def test_absurd_input_never_breaks_anything(hands, text):
     """In every number field of every node, and the panel can be used afterwards."""
     before = hands.project

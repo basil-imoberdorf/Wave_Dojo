@@ -1,4 +1,5 @@
-"""A whole Scene, run for 500 steps, against the float64 reference (WP3.1).
+"""Whole Scenes against the float64 reference: small ones for 500 steps (WP3.1), and an example's
+complete run (WP3.6).
 
 The other tests check one thing at a time, over a few steps or by its physics. Here everything a
 Scene can hold acts at once: glass, reflective layers one cell thick, an absorbing Material, the
@@ -14,8 +15,10 @@ multiple of the inner part ends within a tile.
 **The step counts** vary from 1 to 13 between two comparisons, from even and from odd steps,
 because such a solver groups its steps.
 
-**The last test turns the first one around:** solvers with deliberate errors must fail the same
-comparison, or it would prove nothing.
+**Solvers with deliberate errors** must fail the same comparison, or it would prove nothing.
+
+**The complete run** shows what 500 steps can't: how far float32 rounding drifts. It grows about
+linearly with the steps, and no correct float32 solver avoids it (SPEC §7).
 """
 
 import itertools
@@ -23,8 +26,10 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 import pytest
-from solver_checks import ReferenceRun
+from solver_checks import FastReferenceRun, ReferenceRun
+from test_examples import EXAMPLES_FOLDER
 
+from wave_dojo.app.estimates import total_steps
 from wave_dojo.model import (
     AbsorbingMaterial,
     BasicShape,
@@ -45,6 +50,7 @@ from wave_dojo.model import (
     WavePacket,
     period,
 )
+from wave_dojo.model.project_json import load_project
 from wave_dojo.raster import rasterize
 from wave_dojo.solver import Medium, Solver, SolverState, grid_source
 
@@ -55,6 +61,11 @@ PERIOD = period(WAVELENGTH)  # [s] 10.3 steps
 STEP_COUNT = 500  # [-]
 STEPS_BETWEEN_COMPARISONS = (1, 6, 7, 2, 12, 5, 3, 13)  # [-] over and over
 LARGEST_DIFFERENCE = 5e-5  # [-] of the largest value
+
+# After the concave mirror's complete run at 1024² visible cells, of the largest value. Measured in
+# WP3.6: 1.9e-4 (Field) and 3.2e-5 (Intensity). The limits leave a margin of about 1.6
+LARGEST_FIELD_DRIFT = 3e-4  # [-]
+LARGEST_INTENSITY_DRIFT = 5e-5  # [-]
 
 ABSORBING, REFLECTIVE = EdgeKind.ABSORBING, EdgeKind.REFLECTIVE
 
@@ -343,3 +354,61 @@ def test_the_comparison_notices_a_wrong_solver(solver_class, with_error, in_the_
         assert differences.field > 10 * LARGEST_DIFFERENCE
     else:
         assert differences.field < LARGEST_DIFFERENCE
+
+
+# ============================================
+# A COMPLETE RUN
+# ============================================
+
+
+@pytest.mark.parametrize("name", SCENES)
+def test_the_fast_reference_is_the_reference(name):
+    scene = SCENES[name]
+    medium = medium_of(scene)
+    sources = [grid_source(source, medium, scene.design_wavelength) for source in scene.sources]
+    reference, fast = ReferenceRun(medium, sources), FastReferenceRun(medium, sources)
+    for run in (reference, fast):
+        run.step(201)
+    for quantity in ("field", "previous_field", "intensity"):
+        expected = getattr(reference, quantity)
+        largest = np.abs(expected).max()  # [u] or [u²]
+        assert largest > 0
+        np.testing.assert_allclose(getattr(fast, quantity), expected, rtol=0, atol=1e-12 * largest)
+
+
+def with_a_slightly_wrong_wave_speed(solver_class: type[Solver]) -> type[Solver]:
+    """1/n² is too small by 2·10⁻⁶ in every cell, about 30 float32 roundings."""
+
+    class SlowWaves(solver_class):
+        def __init__(self, medium):
+            super().__init__(replace(medium, coefficient=medium.coefficient * (1.0 - 2e-6)))
+
+    return SlowWaves
+
+
+def test_a_complete_run_drifts_from_the_reference_only_by_rounding(solver_class):
+    """The concave mirror, from start to end: of the examples at 1024², the one in which two
+    float32 solvers differed most (WP3.6). A solver with a slightly wrong wave speed must fail."""
+    project = load_project(EXAMPLES_FOLDER / "concave_mirror.json")
+    scene = project.scene
+    medium = medium_of(scene)
+    step_count = total_steps(project.simulation.duration, medium.time_step)  # [-]
+    sources = [grid_source(source, medium, scene.design_wavelength) for source in scene.sources]
+    reference = FastReferenceRun(medium, sources)
+    reference.step(step_count)
+
+    drifts = []  # [-] of the Field and the Intensity
+    for tested_class in (solver_class, with_a_slightly_wrong_wave_speed(solver_class)):
+        with tested_class(medium) as solver:
+            solver.load_sources(scene.sources, scene.design_wavelength)
+            solver.step(step_count)
+            state = solver.get_state()
+        field = np.abs(state.field - reference.field).max() / np.abs(reference.field).max()
+        intensity = np.abs(state.intensity - reference.intensity).max() / reference.intensity.max()
+        print(f"{tested_class.__name__}: Field {field:.2e}, Intensity {intensity:.2e}")
+        drifts.append((field, intensity))
+    (field, intensity), (wrong_field, wrong_intensity) = drifts
+    assert field < LARGEST_FIELD_DRIFT
+    assert intensity < LARGEST_INTENSITY_DRIFT
+    assert wrong_field > LARGEST_FIELD_DRIFT
+    assert wrong_intensity > LARGEST_INTENSITY_DRIFT

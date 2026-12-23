@@ -34,6 +34,7 @@ from gui_mouse import (  # noqa: E402
     settle,
     show_views_on_screen,
 )
+from precompute_fakes import control_delays  # noqa: E402
 from PySide6.QtCore import QEvent, QPointF, Qt  # noqa: E402
 from PySide6.QtGui import QFocusEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
@@ -390,15 +391,17 @@ def test_other_buttons_and_keys_do_nothing_during_a_drag(window):
 
 def test_the_first_source_starts_the_precompute_and_plays_from_the_start(empty):
     jobs, view = empty.worker.jobs, empty.views.field_view
+    loop = control_delays(empty)
     add_item(empty, LENS, view, 40e-6, 16.5e-6)
-    wait(EDIT_DELAY + 0.1)
+    loop.advance(10 * EDIT_DELAY)
     assert jobs == [] and empty.precomputes.phase is PrecomputePhase.NO_SOURCE
     add_item(empty, LINE, view, 8e-6, 16.5e-6)
     source = empty.document.project.scene.sources[0]
     assert source.shape.one_sided and source.pose.angle == 0.0 and source.wavelength is None
-    wait(EDIT_DELAY + 0.1)
+    loop.advance(10 * EDIT_DELAY)
     assert len(jobs) == 1 and jobs[0].project.scene == empty.document.project.scene
     empty.worker.finish()
+    loop.run_all()
     QApplication.processEvents()
     assert empty.player.playing and empty.worker.frame_steps[0] < 50
     wait(0.1)
@@ -407,14 +410,16 @@ def test_the_first_source_starts_the_precompute_and_plays_from_the_start(empty):
 
 def test_no_precompute_starts_during_a_drag(window):
     jobs, view = window.worker.jobs, window.views.field_view
+    loop = control_delays(window)
     window.document.apply(place_node(window.document.project, LENS_PATH, Pose(31e-6, 16.5e-6)))
     point = position(view, 45e-6, 10e-6)
     carry_item(window, LENS, view, point)
-    wait(EDIT_DELAY + 0.1)
+    loop.advance(10 * EDIT_DELAY)
     assert len(jobs) == 1
     drop_item(window, LENS, view, point)
+    loop.advance(0.98 * EDIT_DELAY)
     assert len(jobs) == 1  # the drop is an Edit of its own
-    wait(EDIT_DELAY + 0.1)
+    loop.advance(10 * EDIT_DELAY)
     assert len(jobs) == 2 and jobs[1].project.scene == window.document.project.scene
 
 

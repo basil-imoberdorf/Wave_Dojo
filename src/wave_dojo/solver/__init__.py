@@ -1,13 +1,9 @@
-"""The wave solver: interface, discretization, Sources and two implementations
+"""The wave solver: interface, discretization, Sources and the implementation on the GPU
 (SPEC §3.3, §3.5, §4).
 
-This package's top level imports no Taichi, so app services can use the interface, the scheme
-(time step, estimates) and the Source rasterization without a GPU runtime. The GPU solvers are
-
-- ``wave_dojo.solver.cuda_solver``, which the application uses. It needs nothing but NVIDIA's
-  driver.
-- ``wave_dojo.solver.taichi_solver``, which it replaces (ADR 0007). Tests and benchmarks still
-  compare the two. It needs Taichi initialized first (``initialize_taichi()``).
+This package's top level doesn't touch the GPU, so app services can use the interface, the scheme
+(time step, estimates) and the Source rasterization without one. The solver itself is
+``wave_dojo.solver.cuda_solver`` (ADR 0007). It needs nothing but NVIDIA's driver.
 """
 
 from wave_dojo.solver.interface import Medium, Quantity, SavedState, Solver, SolverState

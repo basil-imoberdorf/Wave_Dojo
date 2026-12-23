@@ -26,12 +26,12 @@ def solver(solver_class):
     ("absorbing", "sponge"), [(True, False), (False, True), (True, True), (False, False)]
 )
 def test_steps_match_the_numpy_reference(solver_class, start_step, absorbing, sponge):
-    """Both Intensity parities, and the kernels with and without the damping field."""
+    """Both Intensity parities, with and without an absorbing Material and the Sponge Layer."""
     medium = random_medium(absorbing=absorbing, sponge=sponge)
     state = random_state(medium, step_number=start_step)
     with solver_class(medium) as gpu_solver:
         gpu_solver.set_state(state)
-        gpu_solver.step(7)  # odd, so the ping-pong buffers end swapped
+        gpu_solver.step(7)  # [-] not a multiple of the 6 steps of a launch, and odd
         result = gpu_solver.get_state()
 
     field, previous_field, intensity = state.field, state.previous_field, state.intensity

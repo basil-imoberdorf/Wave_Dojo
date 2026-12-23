@@ -1,6 +1,6 @@
 """The discretization shared by every solver implementation (SPEC §3.3, §3.6; ADR 0005).
 
-Pure Python and NumPy, with no Taichi. It defines:
+Pure Python and NumPy. It defines:
 
 - the fourth-order Laplacian: its weights, its symbol g(s) along one axis, and the rule at
   reflective cells,
@@ -19,7 +19,7 @@ which is SPEC §3.3's damped leapfrog divided by (1 + σΔt/2), and SPEC §3.6's
 Source increment s^n = Δt² f^n / (1 + d) is computed by ``wave_dojo.solver.sources``.
 
 **The Intensity is updated every second step** (WP1.13), with twice the weight, which saves
-8 of 28 bytes on every other cell-update. τ_I = 2 Periods spans about 34 steps at the default
+work. τ_I = 2 Periods spans about 34 steps at the default
 resolution, so the moving average barely changes: its mean is the same, and only its ripple at
 twice the wave frequency (±4% of a Continuous Wave's mean) is sampled half as often.
 

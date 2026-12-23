@@ -37,6 +37,7 @@ from gui_mouse import (  # noqa: E402
     send,
     settle,
 )
+from precompute_fakes import control_delays  # noqa: E402
 from PySide6.QtCore import QEvent, QPointF, Qt  # noqa: E402
 from PySide6.QtGui import QFocusEvent, QKeyEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
@@ -891,16 +892,19 @@ def wait(duration):
 @pytest.mark.parametrize("cancelled", [False, True])
 def test_no_precompute_starts_during_a_drag_and_one_after_its_end(window, cancelled):
     jobs = window.worker.jobs
+    loop = control_delays(window)
     window.document.apply(place_node(window.document.project, CIRCLE_PATH, Pose(61e-6, 15e-6)))
     window.document.select(LENS_PATH)  # that Edit's Precompute is waiting
     view, point = begin(window)
-    wait(EDIT_DELAY + 0.1)
+    loop.advance(10 * EDIT_DELAY)
     assert len(jobs) == 1 and window.precomputes.phase is PrecomputePhase.SETTLING
     if cancelled:
         QTest.keyClick(view.plot_widget, Key.Key_Escape)
     release(view, point)
+    settle()
+    loop.advance(0.98 * EDIT_DELAY)
     assert len(jobs) == (2 if cancelled else 1)
-    wait(EDIT_DELAY + 0.1)
+    loop.advance(10 * EDIT_DELAY)
     assert len(jobs) == 2 and jobs[1].project.scene == window.document.project.scene
 
 

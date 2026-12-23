@@ -1,6 +1,6 @@
 """Rasterization: turn a Scene into the grid fields the solver reads (SPEC §3.2, §3.4, §4).
 
-Python, NumPy and Numba (CPU only), with no Taichi or Qt. ``rasterize(scene)`` returns, for the
+Python, NumPy and Numba (CPU only), with no Qt. ``rasterize(scene)`` returns, for the
 padded grid (visible Scene plus Sponge Layers), the coefficient c²/c₀² = 1/n², the reflective
 mask and the damping σ, plus the overlaps between Optical Elements. ``rasterize_reference`` gives
 the same with NumPy only, for tests. ``grid_layout(scene)`` gives the grid size without

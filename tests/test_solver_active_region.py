@@ -79,8 +79,7 @@ def test_nonzero_box_finds_the_outermost_values_and_counts_negative_zero():
     arrays = [np.zeros((200, 150), dtype=np.float32) for _ in range(3)]
     assert nonzero_box(arrays) is None
     arrays[0][70, 20] = 1.0
-    # the smallest denormal, set as bits: once Taichi runs in the process, the CPU flushes
-    # denormals to zero, and assigning 1e-42 would store +0.0
+    # the smallest number above 0 (a denormal), by its bits
     arrays[1].view(np.uint32)[199, 60] = 1
     arrays[2][90, 149] = -0.0
     assert nonzero_box(arrays) == CellBox(70, 200, 20, 150)

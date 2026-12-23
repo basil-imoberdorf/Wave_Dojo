@@ -21,8 +21,7 @@ cell's value comes from the same operations in the same order (``wave_kernels.cu
 **The active region** (``active_region.py``): only the tiles that touch the box are launched.
 Outside it everything is +0.0, in both pairs. That holds because the box never shrinks between two
 calls of ``set_state`` or ``reset``, which clear the pair they don't fill. Very small numbers aren't
-flushed to zero here, as Taichi does. The box doesn't depend on that, only on how far the stencil
-reaches.
+flushed to zero. The box doesn't depend on that, only on how far the stencil reaches.
 
 **A Checkpoint stays in GPU memory** (``GpuState``): 12 bytes per cell, copied there and back within
 the GPU. It remembers its active region, because finding that needs the values on the CPU.

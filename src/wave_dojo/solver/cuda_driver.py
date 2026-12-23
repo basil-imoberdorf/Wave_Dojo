@@ -9,9 +9,8 @@ at the first use, and every call needs it to be the calling thread's current one
     with cuda_context():
         array = GpuArray(1024)
 
-Afterwards the thread has the context it had before. That matters while Taichi, with a context of
-its own, runs on the same thread (the tests, until WP3.6). It also doesn't matter which thread
-calls.
+Afterwards the thread has the context it had before. So another library may use CUDA on the same
+thread, and it doesn't matter which thread calls.
 
 **Failures** raise ``CudaError``, which names the call, or ``CudaUnavailableError`` if this computer
 can't run the solver at all.

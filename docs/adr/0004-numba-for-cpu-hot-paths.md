@@ -1,6 +1,12 @@
 # Numba for CPU hot paths, Taichi stays the only GPU runtime
 
-*Partly replaced by [ADR 0007](0007-native-cuda-solver-replaces-taichi.md): a native CUDA solver is to replace Taichi.*
+*Partly replaced by [ADR 0007](0007-native-cuda-solver-replaces-taichi.md): a native CUDA solver has replaced Taichi (WP3.6). For what this decision says about Taichi, that means:*
+
+- *GPU work stays in the CUDA C kernels of the `CudaSolver`. **Never use `numba.cuda`**: there must be no second CUDA context that competes with the solver for GPU memory.*
+- *Numba stays pinned, and Python 3.13 with it, because each version of Numba supports only a narrow range of NumPy and Python versions.*
+- *There is only one LLVM in the process now, so that risk is gone.*
+
+*Everything else holds as it is written.*
 
 Rasterizing a 2048² Scene with NumPy took 0.55–1.6 s (WP1.4), most of it in per-sample array operations that each make a separate pass over memory with float64 temporaries. Numba compiles such loops to machine code, fuses the operations and runs them on all CPU cores, which typically gains 10–50×. We therefore use Numba (`@njit`, `prange`) for CPU-side code wherever profiling shows a hot loop, starting with the rasterizer (WP1.11). Taichi remains the only GPU runtime: Numba's CUDA target is not used, so there is never a second CUDA context competing with the solver for GPU memory. Numba 0.68.1 resolves against the locked numpy 2.5.5 on Python 3.13 and runs in the same process as Taichi 1.7.4 on CUDA, in either import order (checked 2026-12-21).
 

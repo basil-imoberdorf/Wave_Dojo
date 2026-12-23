@@ -1,6 +1,6 @@
 """The Wave Dojo model: Project, Scene, Optical Elements, Sources, Probes and settings (SPEC §5).
 
-Pure Python, with no Taichi, Qt or NumPy. All model objects are immutable (frozen dataclasses)
+Pure Python, with no Qt or NumPy. All model objects are immutable (frozen dataclasses)
 and validate themselves on construction, raising ProjectError for impossible states. Change one
 with ``dataclasses.replace``. JSON save and load are in ``wave_dojo.model.project_json``.
 """

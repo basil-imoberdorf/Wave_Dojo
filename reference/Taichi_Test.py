@@ -1,3 +1,5 @@
+# Needs Taichi, which this project no longer installs. From the project's folder:
+#   uv run --with taichi==1.7.4 python reference/Taichi_Test.py
 
 import taichi as ti
 import numpy as np

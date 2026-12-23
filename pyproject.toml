@@ -1,7 +1,7 @@
 [project]
 name = "wave-dojo"
 version = "0.1.0"
-description = "Build 2D optical setups and watch scalar waves travel through them (Taichi GPU solver)."
+description = "Build 2D optical setups and watch scalar waves travel through them (CUDA solver for NVIDIA GPUs)."
 readme = "README.md"
 requires-python = "==3.13.*"
 dependencies = [
@@ -9,7 +9,6 @@ dependencies = [
     "numpy>=2.0",
     "pyqtgraph>=0.13.7",
     "pyside6-essentials>=6.8",
-    "taichi==1.7.4",  # pinned: releases are irregular and 1.7.4 is verified on Python 3.13 (ADR 0001)
 ]
 
 [project.scripts]
@@ -31,11 +30,6 @@ testpaths = ["tests"]
 addopts = "-ra"
 markers = [
     "performance: GPU throughput tests against SPEC §8 (deselect with -m \"not performance\")",
-]
-filterwarnings = [
-    # warnings raised inside Taichi 1.7.4 itself on Python 3.13, not by our code
-    "ignore::SyntaxWarning",
-    "ignore:.*getdefaultlocale.*:DeprecationWarning",
 ]
 
 [tool.ruff]

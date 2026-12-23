@@ -63,6 +63,13 @@ class FakeEventLoop:
         self.now = end
 
 
+def control_delays(window) -> FakeEventLoop:
+    """Give the Precompute controller of an EditorWindow an event loop that the test moves on. The
+    delay after an edit is then over when the test says so, however slow the computer is."""
+    window.precomputes._event_loop = FakeEventLoop()
+    return window.precomputes._event_loop
+
+
 @dataclass(eq=False)
 class FakeJob:
     """A Precompute the SerialWorker was asked for."""
