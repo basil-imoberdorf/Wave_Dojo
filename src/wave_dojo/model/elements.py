@@ -18,10 +18,16 @@ none (pose is None): its Pose is derived from the axis and the Gaps (``placed_el
 An element that is Switched off (``enabled`` is False) keeps its place in every list, and on an
 Optical Axis. Whoever computes waves, warnings or estimates leaves it out. What is attached to a
 Switched off axis is off, but keeps its own setting: ``placed_elements`` says what counts.
+
+Two neighbours on an Optical Axis are *cemented* where the rear surface of one is the front surface
+of the next (``are_cemented``): they touch, and both surfaces are curved alike. They have one common
+surface then, with neither vacuum nor an overlap between them.
 """
 
 import math
 from dataclasses import dataclass, field, replace
+from itertools import pairwise
+from typing import NamedTuple
 
 from wave_dojo.model.common import (
     Pose,
@@ -64,6 +70,14 @@ def surface_sag(radius: float, height: float, conic: float = 0.0) -> float:
     height_squared = height * height  # [m²]
     root = math.sqrt(1.0 - (1.0 + conic) * height_squared / (radius * radius))  # [-]
     return height_squared / (radius * (1.0 + root))
+
+
+class EndSurface(NamedTuple):
+    """The front or the rear surface of an element, as far as it reaches from the axis."""
+
+    radius: float  # [m]
+    conic: float  # [-]
+    half_aperture: float  # [m]
 
 
 def _check_surface_spans_aperture(
@@ -156,6 +170,14 @@ class Lens:
         """Local x [m] of the front and rear vertex, used to place the Lens on an Optical Axis."""
         return (-self.centre_thickness / 2, self.centre_thickness / 2)
 
+    def end_surfaces(self) -> tuple[EndSurface, EndSurface]:
+        """The front and the rear surface."""
+        half = self.clear_aperture / 2  # [m]
+        return (
+            EndSurface(radius=self.radius_1, conic=self.conic_1, half_aperture=half),
+            EndSurface(radius=self.radius_2, conic=self.conic_2, half_aperture=half),
+        )
+
 
 @dataclass(frozen=True, kw_only=True)
 class CurvedMirror:
@@ -195,6 +217,13 @@ class CurvedMirror:
     def axial_extent(self) -> tuple[float, float]:
         """Local x [m] of the front and rear vertex."""
         return (-self.thickness / 2, self.thickness / 2)
+
+    def end_surfaces(self) -> tuple[EndSurface, EndSurface]:
+        """The front and the rear surface, which are the same curve."""
+        surface = EndSurface(
+            radius=self.radius, conic=self.conic, half_aperture=self.clear_aperture / 2
+        )
+        return (surface, surface)
 
 
 # ============================================
@@ -377,6 +406,14 @@ class BasicShape:
         on an Optical Axis (SPEC §5)."""
         return self.geometry.x_extent()
 
+    def end_surfaces(self) -> tuple[EndSurface, EndSurface] | None:
+        """The front and the rear surface of a rectangle, which are flat. None for every other
+        shape: nothing can be cemented to it."""
+        if not isinstance(self.geometry, Rectangle):
+            return None
+        surface = EndSurface(radius=math.inf, conic=0.0, half_aperture=self.geometry.height / 2)
+        return (surface, surface)
+
 
 # ============================================
 # Optical Axis
@@ -384,6 +421,49 @@ class BasicShape:
 
 type AttachableElement = Lens | CurvedMirror | BasicShape
 ATTACHABLE_ELEMENT_TYPES = (Lens, CurvedMirror, BasicShape)
+
+# [-] of the Design Wavelength: a Gap this thin counts as none, 1.1 nm at 550 nm. Light doesn't
+# notice it. A film of vacuum in glass of index n reflects (π d / λ) (n − 1/n) of the amplitude,
+# which is 0.5% for n = 1.5, and 3·10⁻⁵ of the light. The grid can't show such a film: it leaves it
+# out, or makes it a quarter of a cell thick, which reflects 12 times the amplitude.
+TOUCHING_GAP = 1 / 500
+_COMPARED_HEIGHTS = 9  # [-] where two surfaces are compared, from the axis to the rim
+
+
+def are_touching(gap: float, design_wavelength: float) -> bool:
+    """Whether a Gap [m] is so thin that the elements on both sides count as touching."""
+    return gap <= TOUCHING_GAP * design_wavelength
+
+
+def are_cemented(
+    front: AttachableElement, rear: AttachableElement, gap: float, design_wavelength: float
+) -> bool:
+    """Whether the rear surface of one element and the front surface of the next one behind it are
+    a common surface: nowhere, as far as both reach from the axis, is one further from the other
+    than a Gap that counts as none.
+
+    Args:
+        front, rear: two neighbours on an Optical Axis.
+        gap: between their vertices [m].
+        design_wavelength: [m].
+    """
+    if not are_touching(gap, design_wavelength):
+        return False
+    front_ends, rear_ends = front.end_surfaces(), rear.end_surfaces()
+    if front_ends is None or rear_ends is None:
+        return False
+    first, second = front_ends[1], rear_ends[0]
+    rim = min(first.half_aperture, second.half_aperture)  # [m]
+    for step in range(1, _COMPARED_HEIGHTS):
+        height = rim * (step / (_COMPARED_HEIGHTS - 1))  # [m]
+        distance = (
+            gap
+            + surface_sag(second.radius, height, second.conic)
+            - surface_sag(first.radius, height, first.conic)
+        )  # [m]
+        if not are_touching(abs(distance), design_wavelength):
+            return False
+    return True
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -458,6 +538,19 @@ class OpticalAxis:
             )
             distance = front_distance + (rear - front)
         return tuple(placed)
+
+    def cemented_indices(self, design_wavelength: float) -> tuple[int, ...]:
+        """The index of the first of every two neighbours that are cemented and both on. The Design
+        Wavelength is in m."""
+        if not self.enabled:
+            return ()
+        return tuple(
+            index
+            for index, (entry, following) in enumerate(pairwise(self.entries))
+            if entry.element.enabled
+            and following.element.enabled
+            and are_cemented(entry.element, following.element, following.gap, design_wavelength)
+        )
 
 
 type OpticalElement = Lens | CurvedMirror | BasicShape | OpticalAxis

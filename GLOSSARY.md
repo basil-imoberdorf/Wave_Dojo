@@ -47,12 +47,20 @@ The number K that says which curve a surface of a Lens or Curved Mirror follows:
 _Avoid_: Asphericity, eccentricity
 
 **Focal point**:
-The textbook point where a Lens or Curved Mirror focuses light that arrives along its axis, for rays close to the axis. A crosshair marks it. It is *virtual* where the light only seems to come from it.
+The textbook point where a Lens or Curved Mirror, or all Lenses on an Optical Axis together, focus light that arrives along the axis, for rays close to the axis. A crosshair marks it. It is *virtual* where the light only seems to come from it.
 _Avoid_: Focus (without saying which), paraxial focus (in the UI)
 
 **Expected focus**:
 The point on the axis of a Lens or Curved Mirror where a plane wave that fills its aperture is calculated to be brightest. A dot marks it. It usually lies closer to the element than the Focal point, because of aberration and diffraction.
 _Avoid_: Real focus, true focus, best focus
+
+**Afocal**:
+Said of the Lenses on an Optical Axis if parallel light leaves them parallel, as in a telescope or a beam expander. They have a magnification instead of a focal length.
+_Avoid_: Collimated (that is the light), infinite focal length
+
+**Cemented**:
+Said of two neighbours on an Optical Axis that touch and share one surface. There is no vacuum between them, and it is no overlap.
+_Avoid_: Glued, merged
 
 **Curved Mirror**:
 An Optical Element with one surface defined like a Lens surface and a reflective Material.

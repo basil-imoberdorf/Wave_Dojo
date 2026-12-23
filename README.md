@@ -59,7 +59,7 @@ While the new waves are being computed, the old ones are shown in grey with stri
 
 On an item that looks small, some or all of the white handles are missing, so that they don't get in the way. Zoom in to see them.
 
-**Two pink marks show where a Lens or curved mirror focuses.** The crosshair is the textbook focal point. The dot is where the light is expected to be brightest, if a plane wave fills the whole aperture. It lies a little closer, because of diffraction and because the outer rays are bent more. A shorter or tilted Line Source, or a Point Source, focuses somewhere else. A pale, broken crosshair marks a virtual focal point, from which the light only seems to come. The exact distances are in the Properties panel.
+**Two pink marks show where a Lens or curved mirror focuses.** The crosshair is the textbook focal point. The dot is where the light is expected to be brightest, if a plane wave fills the whole aperture. It lies a little closer, because of diffraction and because the outer rays are bent more. A shorter or tilted Line Source, or a Point Source, focuses somewhere else. A pale, broken crosshair marks a virtual focal point, from which the light only seems to come. The exact distances are in the Properties panel. A Lens on an Optical Axis shows its marks only while it is selected. Select the axis to see where all its Lenses together focus.
 
 Every panel and either view can be closed. The View menu brings them back.
 

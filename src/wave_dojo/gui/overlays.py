@@ -29,6 +29,10 @@ They are smaller than a Point Source's dot, which is cyan.
 their own: a crosshair at every Focal point and a small dot at every Expected focus. The crosshair
 is open in the middle, so that it doesn't hide the light there, and the dot fits in where both are
 at the same place. It turns with its element. That of a virtual Focal point is dashed and dimmer.
+
+**Overlap icons**, amber triangles with an exclamation mark, stand where two elements overlap, of
+the present Scene also before its Precompute. They are drawn below the handles, and the mouse goes
+through them. Only ``overlaps_at`` knows them, for the tooltip.
 """
 
 import math
@@ -53,11 +57,14 @@ from wave_dojo.app import (
     focal_marks,
     handles,
     node_outlines,
+    overlap_texts,
     pieces_within,
     scene_focal_marks,
     scene_outlines,
+    selected_focal_marks,
 )
 from wave_dojo.model import Project, Scene
+from wave_dojo.raster import OverlapPlace, overlap_places
 
 # Of the Probes in the order of the tree, here and in the Scope. The sixth has that of the first
 # again. ΔE (OKLab ×100) between two of them is at least 18, and 10 for people with red-green colour
@@ -107,6 +114,9 @@ VIRTUAL_DASH = 2.7  # [px] a dashed arm is a dash, a space and a dash of this le
 FOCUS_DOT_RADIUS = 2.7  # [px]
 SELECTED_MARK_GROWTH = 1.3  # [-] marks of the selected node are larger by this factor
 MARK_MARGIN = 21.0  # [px] a mark reaches no further from its point
+OVERLAP_COLOUR = QColor(255, 176, 32)
+OVERLAP_SIGN_COLOUR = QColor(30, 24, 10)  # the exclamation mark
+OVERLAP_ICON_SIZE = 17.0  # [px] width and height of the triangle
 GUIDE_COLOUR = QColor(110, 255, 140)  # the centre line or an axis that a dragged node is on
 GUIDE_WIDTH = 2.0  # [px]
 GUIDE_AREAS = 16  # [-] boxes that cover a guide line, as a single one would be the whole view
@@ -119,7 +129,9 @@ class SceneOverlays:
     def __init__(self, project: Project) -> None:
         self._project = project
         self._outlines: tuple[float, tuple[Outline, ...]] | None = None  # (pixel size [m], they)
-        self._marks: tuple[FocalMark, ...] | None = None
+        self._marks: tuple[FocalMark, ...] | None = None  # those that always show
+        self._selected_marks: tuple[FocalMark, ...] | None = None
+        self._overlaps: tuple[OverlapPlace, ...] | None = None
         self.selection: NodePath | None = None
         self.dragging = False  # the selected node is drawn elsewhere, by a MovingOutline
         self.visible = True
@@ -129,12 +141,13 @@ class SceneOverlays:
     def show_project(self, project: Project) -> None:
         previous, self._project = self._project, project
         if project.scene is not previous.scene:  # a change of the Display settings keeps the Scene
-            self._outlines = self._marks = None
+            self._outlines = self._marks = self._selected_marks = self._overlaps = None
             self.revision += 1
 
     def show_selection(self, selection: NodePath | None) -> None:
         if selection != self.selection:
             self.selection = selection
+            self._selected_marks = None
             self.revision += 1
 
     def show_dragging(self, dragging: bool) -> None:
@@ -161,10 +174,35 @@ class SceneOverlays:
         return self._outlines[1]
 
     def marks(self) -> tuple[FocalMark, ...]:
-        """The focal marks of all Lenses and Curved Mirrors."""
+        """The focal marks of all Lenses and Curved Mirrors on no Optical Axis, and those of an
+        Optical Axis or an element on one, if it is selected."""
         if self._marks is None:
             self._marks = scene_focal_marks(self._project.scene)
-        return self._marks
+        if self._selected_marks is None:
+            self._selected_marks = selected_focal_marks(self._project.scene, self.selection)
+        return (*self._marks, *self._selected_marks)
+
+    def overlaps(self) -> tuple[OverlapPlace, ...]:
+        """Where two elements of the present Scene overlap."""
+        if self._overlaps is None:
+            try:
+                self._overlaps = overlap_places(self._project.scene)
+            except (ArithmeticError, MemoryError):  # numbers near the largest there are
+                self._overlaps = ()
+        return self._overlaps
+
+    def overlaps_at(self, x: float, y: float, pixel_size: float) -> tuple[str, ...]:
+        """What the overlap icons at a point [m] mean, a sentence for each. The zoom is in m per
+        logical pixel."""
+        if not self.visible:
+            return ()
+        reach = OVERLAP_ICON_SIZE / 2 * pixel_size  # [m]
+        hit = [
+            place
+            for place in self.overlaps()
+            if abs(place.x - x) <= reach and abs(place.y - y) <= reach
+        ]
+        return overlap_texts(self._project, hit)
 
     def draw_handles(self, painter: QPainter, viewport: "Viewport") -> None:
         """Draw the handles that the selected node has in this view."""
@@ -268,6 +306,7 @@ class OverlayImage:
         selection = None if overlays.dragging else overlays.selection
         draw_outlines(painter, overlays.outlines(viewport.pixel_size), viewport, selection)
         draw_focal_marks(painter, overlays.marks(), viewport, selection)
+        _draw_overlap_icons(painter, viewport, overlays.overlaps())
         overlays.draw_handles(painter, viewport)
         painter.end()
         image.setDevicePixelRatio(1.0)  # from here on, only copied
@@ -426,6 +465,34 @@ def draw_focal_marks(
             pen = _pen(colour, width)
             pen.setCapStyle(Qt.PenCapStyle.FlatCap)
             painter.strokePath(arms, pen)
+
+
+def _draw_overlap_icons(
+    painter: QPainter, viewport: Viewport, overlaps: tuple[OverlapPlace, ...]
+) -> None:
+    """A warning triangle at every overlap that the picture shows. Drawn by hand: loading the font
+    that has such a character takes 0.16 s."""
+    half = OVERLAP_ICON_SIZE / 2  # [px]
+    x_min, y_min, x_max, y_max = viewport.rectangle(OVERLAP_ICON_SIZE)  # [m]
+    for place in overlaps:
+        if not (x_min <= place.x <= x_max and y_min <= place.y <= y_max):
+            continue
+        (centre,) = viewport.to_pixels(np.array([(place.x, place.y)]))  # [px]
+        triangle = QPainterPath()
+        corners = [QPointF(0.0, -half), QPointF(half, half), QPointF(-half, half)]  # [px]
+        triangle.addPolygon(QPolygonF([centre + corner for corner in corners]))
+        triangle.closeSubpath()
+        for colour, width in ((HALO_COLOUR, 2 + 2 * HALO_WIDTH), (OVERLAP_COLOUR, 2.0)):
+            pen = _pen(colour, width)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            painter.strokePath(triangle, pen)
+        painter.fillPath(triangle, OVERLAP_COLOUR)
+        sign = QPainterPath(centre + QPointF(0.0, -0.35 * half))
+        sign.lineTo(centre + QPointF(0.0, 0.3 * half))
+        painter.strokePath(sign, _pen(OVERLAP_SIGN_COLOUR, 2.0))
+        dot = QPainterPath()
+        dot.addEllipse(centre + QPointF(0.0, 0.7 * half), 1.2, 1.2)
+        painter.fillPath(dot, OVERLAP_SIGN_COLOUR)
 
 
 def _draw_rotation_handle(

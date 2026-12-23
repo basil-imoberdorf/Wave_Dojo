@@ -206,3 +206,16 @@ class Scene:
             else:
                 placed.append(element)
         return tuple(placed)
+
+    def cemented_pairs(self) -> tuple[tuple[int, int], ...]:
+        """(front, rear) of every two elements that are on and cemented (``are_cemented``), by their
+        places in ``placed_optical_elements``."""
+        pairs, first = [], 0
+        for element in self.optical_elements:
+            if not isinstance(element, OpticalAxis):
+                first += 1
+                continue
+            for index in element.cemented_indices(self.design_wavelength):
+                pairs.append((first + index, first + index + 1))
+            first += len(element.entries)
+        return tuple(pairs)

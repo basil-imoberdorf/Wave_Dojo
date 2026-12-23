@@ -36,6 +36,8 @@ in tree order):
 - ``polygon_offsets`` (int64, n + 1) and ``polygon_vertices`` (float64, m × 2): element k's
   vertices are rows ``polygon_offsets[k]`` to ``polygon_offsets[k + 1]``, local frame [m].
 - ``owners`` (int64): the element's owner number, the row of the Material tables (0 = vacuum).
+- ``front_neighbours`` (int64): the element whose rear surface is this one's front surface, because
+  the two are cemented; −1 for none.
 - ``pair_index`` (int64, n × n): for elements a < b whose sample boxes intersect, the column of
   ``pair_counts`` that counts their shared samples; −1 otherwise.
 """
@@ -72,9 +74,10 @@ def _clip(value, lowest, highest):
 
 @numba.njit(cache=True)
 def _contains(
-    element, kinds, parameters, polygon_offsets, polygon_vertices, local_x, local_y
+    element, kinds, parameters, polygon_offsets, polygon_vertices, local_x, local_y, is_behind
 ) -> bool:
-    """Same as ``geometry.contains`` for one point (local_x, local_y) [m] of one element."""
+    """Same as ``geometry.contains`` for one point (local_x, local_y) [m] of one element. If the
+    point is known to be behind the front surface (``is_behind``), that isn't tested."""
     kind = kinds[element]
     if kind == KIND_LENS:
         half_aperture = parameters[element, 0]  # [m]
@@ -86,7 +89,7 @@ def _contains(
         rear_sag = _surface_sag(parameters[element, 4], height, parameters[element, 5])  # [m]
         front = -half_thickness + front_sag  # [m]
         rear = half_thickness + rear_sag  # [m]
-        return local_x >= front and local_x <= rear
+        return (is_behind or local_x >= front) and local_x <= rear
     if kind == KIND_CURVED_MIRROR:
         half_aperture = parameters[element, 0]  # [m]
         if not abs(local_y) <= half_aperture:
@@ -95,9 +98,12 @@ def _contains(
         height = _clip(local_y, -half_aperture, half_aperture)  # [m]
         front_sag = _surface_sag(parameters[element, 2], height, parameters[element, 3])  # [m]
         front = -thickness / 2 + front_sag  # [m]
-        return local_x >= front and local_x <= front + thickness
+        return (is_behind or local_x >= front) and local_x <= front + thickness
     if kind == KIND_RECTANGLE:
-        return abs(local_x) <= parameters[element, 0] and abs(local_y) <= parameters[element, 1]
+        half_width = parameters[element, 0]  # [m]
+        if not abs(local_y) <= parameters[element, 1]:
+            return False
+        return (is_behind or local_x >= -half_width) and local_x <= half_width
     if kind == KIND_CIRCLE:
         radius = parameters[element, 0]  # [m]
         return local_x * local_x + local_y * local_y <= radius * radius
@@ -125,6 +131,45 @@ def _contains(
 
 
 @numba.njit(cache=True, inline="always")
+def _local_point(element, poses, scene_x, scene_y):
+    """A point of the Scene [m] in an element's local frame [m]: rotated by −angle."""
+    offset_x = scene_x - poses[element, 0]  # [m]
+    offset_y = scene_y - poses[element, 1]  # [m]
+    cos_angle = poses[element, 2]
+    sin_angle = poses[element, 3]
+    return (
+        cos_angle * offset_x + sin_angle * offset_y,
+        -sin_angle * offset_x + cos_angle * offset_y,
+    )
+
+
+@numba.njit(cache=True)
+def _side_of_rear_surface(element, kinds, parameters, local_x, local_y) -> int:
+    """Where a point (local_x, local_y) [m] is, for an element that another one is cemented to:
+    1 behind its rear surface, −1 on it or in front of it, 0 further from the axis than it reaches.
+    The surface is computed exactly as in ``_contains``."""
+    kind = kinds[element]
+    if kind == KIND_RECTANGLE:
+        if not abs(local_y) <= parameters[element, 1]:
+            return 0
+        rear = parameters[element, 0]  # [m]
+    else:  # a Lens or a Curved Mirror
+        half_aperture = parameters[element, 0]  # [m]
+        if not abs(local_y) <= half_aperture:
+            return 0
+        height = _clip(local_y, -half_aperture, half_aperture)  # [m]
+        if kind == KIND_LENS:
+            rear_sag = _surface_sag(parameters[element, 4], height, parameters[element, 5])  # [m]
+            rear = parameters[element, 1] + rear_sag  # [m]
+        else:
+            thickness = parameters[element, 1]  # [m]
+            front_sag = _surface_sag(parameters[element, 2], height, parameters[element, 3])  # [m]
+            front = -thickness / 2 + front_sag  # [m]
+            rear = front + thickness  # [m]
+    return 1 if local_x > rear else -1
+
+
+@numba.njit(cache=True, inline="always")
 def _sample_owner(
     sample_x,
     sample_y,
@@ -138,6 +183,7 @@ def _sample_owner(
     polygon_offsets,
     polygon_vertices,
     owners,
+    front_neighbours,
     pair_index,
     hits,
     pair_counts,
@@ -161,14 +207,23 @@ def _sample_owner(
             or sample_y > sample_boxes[element, 3]
         ):
             continue
-        offset_x = scene_x - poses[element, 0]  # [m]
-        offset_y = scene_y - poses[element, 1]  # [m]
-        cos_angle = poses[element, 2]
-        sin_angle = poses[element, 3]
-        local_x = cos_angle * offset_x + sin_angle * offset_y  # [m] rotate by −angle
-        local_y = -sin_angle * offset_x + cos_angle * offset_y  # [m]
+        side = 0
+        neighbour = front_neighbours[element]
+        if neighbour >= 0:  # same as geometry.cemented_contains
+            neighbour_x, neighbour_y = _local_point(neighbour, poses, scene_x, scene_y)  # [m]
+            side = _side_of_rear_surface(neighbour, kinds, parameters, neighbour_x, neighbour_y)
+            if side < 0:
+                continue
+        local_x, local_y = _local_point(element, poses, scene_x, scene_y)  # [m]
         if not _contains(
-            element, kinds, parameters, polygon_offsets, polygon_vertices, local_x, local_y
+            element,
+            kinds,
+            parameters,
+            polygon_offsets,
+            polygon_vertices,
+            local_x,
+            local_y,
+            side > 0,
         ):
             continue
         if hit_count == 0:
@@ -192,6 +247,7 @@ def rasterize_visible_cells(
     polygon_offsets,
     polygon_vertices,
     owners,
+    front_neighbours,
     pair_index,
     inverse_index_squared_table,
     is_reflective_table,
@@ -276,6 +332,7 @@ def rasterize_visible_cells(
                         polygon_offsets,
                         polygon_vertices,
                         owners,
+                        front_neighbours,
                         pair_index,
                         hits,
                         pair_counts,
@@ -303,6 +360,7 @@ def rasterize_visible_cells(
                             polygon_offsets,
                             polygon_vertices,
                             owners,
+                            front_neighbours,
                             pair_index,
                             hits,
                             pair_counts,

@@ -16,6 +16,7 @@ from wave_dojo.model.elements import (
     OpticalAxis,
     Polygon,
     Rectangle,
+    are_touching,
     surface_sag,
 )
 from wave_dojo.model.material_library import (
@@ -88,6 +89,7 @@ __all__ = [
     "SimulationSettings",
     "Source",
     "WavePacket",
+    "are_touching",
     "period",
     "surface_sag",
 ]

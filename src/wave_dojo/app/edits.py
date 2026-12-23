@@ -533,6 +533,16 @@ def move_node_down(project: Project, path: NodePath) -> Edit:
     return _move_node(project, path, +1, "down")
 
 
+def move_node(project: Project, path: NodePath, places: int) -> Edit:
+    """Move a node by some places in its group, or along its Optical Axis, as one Edit. The result
+    is that of moving it up (negative) or down as many times."""
+    shift, direction = (-1, "up") if places < 0 else (1, "down")
+    edit = _move_node(project, path, shift, direction)
+    for _ in range(abs(places) - 1):
+        edit = _move_node(edit.project, edit.selection, shift, direction)
+    return edit
+
+
 # ============================================
 # ON AN OPTICAL AXIS
 # Distances along an axis are measured from its origin, in its direction.

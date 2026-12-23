@@ -16,6 +16,13 @@ every surface is like a circle.
 **Expected focus:** where the brightest point should really be (``expected_focus.py``). Only for a
 focal point that isn't virtual.
 
+**Of a whole Optical Axis:** the Focal points of all its Lenses together (``ray_matrices.py``),
+without an Expected focus.
+
+**Marks.** An element of its own always shows them. An Optical Axis, or an element on one, does only
+while it is selected (decided with the user, WP3.12): a telescope of seven Lenses would have up to
+28.
+
 Distances count from the vertex where the light leaves. Both sides of a Lens are given, but only the
 front of a Curved Mirror, which is its reflecting surface (SPEC §5). All at the Design Wavelength.
 """
@@ -26,9 +33,8 @@ from enum import Enum, auto
 
 from wave_dojo.app.edits import ListedNode, NodeGroup, NodePath
 from wave_dojo.app.expected_focus import expected_focus_of_lens, expected_focus_of_mirror
+from wave_dojo.app.ray_matrices import WEAKEST_POWER, LensSystem, lens_system
 from wave_dojo.model import BasicShape, CurvedMirror, Lens, OpticalAxis, Scene
-
-WEAKEST_POWER = 1e-9  # [-] clear aperture / focal length: anything weaker counts as a flat plate
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -39,7 +45,7 @@ class FocalPoint:
     focal_length: float  # [m] negative if the light diverges
     distance: float  # [m] of the focal point, negative if it is virtual
     expected_distance: float | None  # [m] of the Expected focus, None if there is none
-    local_x: float  # [m] of the focal point on the element's axis
+    local_x: float  # [m] of the focal point, on the axis of the element or on the Optical Axis
     expected_local_x: float | None  # [m]
 
     @property
@@ -117,6 +123,27 @@ def focal_points(
     return tuple(point for point in sides if point is not None)
 
 
+def system_focal_points(system: LensSystem) -> tuple[FocalPoint, ...]:
+    """The FocalPoints of all Lenses on an Optical Axis together: first that for light from the
+    front. Empty if they are afocal. There is no Expected focus."""
+    if system.is_afocal:
+        return ()
+    return tuple(
+        FocalPoint(
+            from_front=front,
+            focal_length=system.focal_length,
+            distance=distance,
+            expected_distance=None,
+            local_x=place,
+            expected_local_x=None,
+        )
+        for front, distance, place in (
+            (True, system.distance_behind, system.rear_vertex + system.distance_behind),
+            (False, system.distance_before, system.front_vertex - system.distance_before),
+        )
+    )
+
+
 # ============================================
 # MARKS
 # ============================================
@@ -132,9 +159,9 @@ class MarkKind(Enum):
 
 @dataclass(frozen=True, kw_only=True)
 class FocalMark:
-    """A mark on the axis of an element."""
+    """A mark on the axis of an element, or on an Optical Axis."""
 
-    path: NodePath  # of the element
+    path: NodePath  # of the element or the Optical Axis
     kind: MarkKind
     x: float  # [m] in the Scene
     y: float  # [m]
@@ -144,20 +171,17 @@ class FocalMark:
 def focal_marks(
     node: ListedNode, path: NodePath, design_wavelength: float
 ) -> tuple[FocalMark, ...]:
-    """The marks of a node, which needn't be in the Scene: of a Lens, a Curved Mirror, or all those
-    on an Optical Axis. Empty for everything else, and for what is Switched off."""
+    """The marks of a node, which needn't be in the Scene: of a Lens, a Curved Mirror, or all the
+    Lenses on an Optical Axis together. Empty for everything else, and for what is Switched off."""
     if isinstance(node, OpticalAxis):
-        return tuple(
-            mark
-            for index, element in enumerate(node.placed_elements())
-            for mark in focal_marks(
-                element, NodePath(path.group, path.index, index), design_wavelength
-            )
-        )
-    if not isinstance(node, Lens | CurvedMirror) or not node.enabled:
+        system = lens_system(node, design_wavelength)
+        points = () if system is None else system_focal_points(system)
+    elif isinstance(node, Lens | CurvedMirror) and node.enabled:
+        points = focal_points(node, design_wavelength)
+    else:
         return ()
     marks = []
-    for point in focal_points(node, design_wavelength):
+    for point in points:
         kind = MarkKind.VIRTUAL_FOCAL_POINT if point.is_virtual else MarkKind.FOCAL_POINT
         for shown, local_x in (
             (kind, point.local_x),
@@ -170,11 +194,26 @@ def focal_marks(
 
 
 def scene_focal_marks(scene: Scene) -> tuple[FocalMark, ...]:
-    """The marks of all elements of a Scene that are on."""
+    """The marks that always show: of the elements of a Scene that are on, and on no Optical
+    Axis."""
     return tuple(
         mark
         for index, node in enumerate(scene.optical_elements)
+        if not isinstance(node, OpticalAxis)
         for mark in focal_marks(
             node, NodePath(NodeGroup.OPTICAL_ELEMENTS, index), scene.design_wavelength
         )
     )
+
+
+def selected_focal_marks(scene: Scene, selection: NodePath | None) -> tuple[FocalMark, ...]:
+    """The marks that only show while their node is selected: of an Optical Axis, or of an element
+    on one. Empty for any other selection."""
+    if selection is None or selection.group is not NodeGroup.OPTICAL_ELEMENTS:
+        return ()
+    node = scene.optical_elements[selection.index]
+    if not isinstance(node, OpticalAxis):
+        return ()
+    if selection.is_attached:
+        node = node.placed_elements()[selection.attached_index]
+    return focal_marks(node, selection, scene.design_wavelength)

@@ -79,6 +79,7 @@ from wave_dojo.app import (
     detach_node,
     duplicate_node,
     estimate_precompute,
+    move_node,
     move_node_down,
     move_node_up,
     new_project,
@@ -338,6 +339,7 @@ class EditorWindow(QMainWindow):
         self.tree.node_selected.connect(self.document.select)
         self.tree.node_renamed.connect(self._rename)
         self.tree.node_switched.connect(self._switch)
+        self.tree.node_dragged.connect(self._move_in_the_tree)
         self.tree.node_clicked.connect(self._bring_scope_back)
         for widget in (self.tree, *(view.plot_widget for view in self.views.views)):
             widget.addAction(self.switch_action)  # H works where the keyboard is in one of them
@@ -511,6 +513,11 @@ class EditorWindow(QMainWindow):
         edit = switch_node(self.document.project, path)
         self.document.apply(replace(edit, selection=self.document.selection))
 
+    def _move_in_the_tree(self, path: NodePath, places: int) -> None:
+        """A node was dragged to another place in its list."""
+        self.finish_typing()
+        self.document.apply(move_node(self.document.project, path, places))
+
     def set_automatic_precompute(self, automatic: bool) -> None:
         """Switch the automatic Precompute on or off: an Edit of the Simulation settings."""
         project = self.document.project
@@ -582,8 +589,7 @@ class EditorWindow(QMainWindow):
         except (MemoryError, ArithmeticError) as error:
             estimate = f"A Precompute is impossible: {error}."
         try:
-            overlaps = () if self.result is None else self.result.overlaps
-            return derived_values(project, path, estimate, overlaps)
+            return derived_values(project, path, estimate, self.views.overlays.overlaps())
         except ArithmeticError:  # numbers near the largest there are
             return DerivedValues(warnings=("The grid is too large to calculate anything.",))
 

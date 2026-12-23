@@ -98,8 +98,11 @@ def local_bounds(element: PlacedElement) -> tuple[float, float, float, float]:
     raise TypeError(f"Cannot rasterize a {type(element).__name__}")
 
 
-def contains(element: PlacedElement, local_x: np.ndarray, local_y: np.ndarray) -> np.ndarray:
-    """Which points (local_x, local_y) [m], in the element's local frame, lie inside it."""
+def _surface_positions(element: PlacedElement, local_y: np.ndarray):
+    """Where the front and the rear surface are at each height off the axis [m].
+
+    Returns whether the element reaches that far, and local x of both surfaces [m]. Only for
+    elements with ``end_surfaces``: a Lens, a Curved Mirror or a rectangle."""
     match element:
         case Lens():
             half_aperture = element.clear_aperture / 2  # [m]
@@ -108,20 +111,26 @@ def contains(element: PlacedElement, local_x: np.ndarray, local_y: np.ndarray) -
             height = np.clip(local_y, -half_aperture, half_aperture)  # [m] keeps the sqrt real
             front_sag = surface_sag_array(element.radius_1, height, element.conic_1)  # [m]
             rear_sag = surface_sag_array(element.radius_2, height, element.conic_2)  # [m]
-            front = -half_thickness + front_sag  # [m]
-            rear = half_thickness + rear_sag  # [m]
-            return within_aperture & (local_x >= front) & (local_x <= rear)
+            return within_aperture, -half_thickness + front_sag, half_thickness + rear_sag
         case CurvedMirror():
             half_aperture = element.clear_aperture / 2  # [m]
             within_aperture = np.abs(local_y) <= half_aperture
             height = np.clip(local_y, -half_aperture, half_aperture)  # [m]
             front_sag = surface_sag_array(element.radius, height, element.conic)  # [m]
             front = -element.thickness / 2 + front_sag  # [m]
-            return within_aperture & (local_x >= front) & (local_x <= front + element.thickness)
+            return within_aperture, front, front + element.thickness
         case BasicShape(geometry=Rectangle() as rectangle):
-            return (np.abs(local_x) <= rectangle.width / 2) & (
-                np.abs(local_y) <= rectangle.height / 2
-            )
+            within_height = np.abs(local_y) <= rectangle.height / 2
+            return within_height, -(rectangle.width / 2), rectangle.width / 2
+    raise TypeError(f"A {type(element).__name__} has no front and rear surface")
+
+
+def contains(element: PlacedElement, local_x: np.ndarray, local_y: np.ndarray) -> np.ndarray:
+    """Which points (local_x, local_y) [m], in the element's local frame, lie inside it."""
+    match element:
+        case Lens() | CurvedMirror() | BasicShape(geometry=Rectangle()):
+            within, front, rear = _surface_positions(element, local_y)
+            return within & (local_x >= front) & (local_x <= rear)
         case BasicShape(geometry=Circle() as circle):
             return local_x * local_x + local_y * local_y <= circle.radius * circle.radius
         case BasicShape(geometry=Ellipse() as ellipse):
@@ -131,6 +140,31 @@ def contains(element: PlacedElement, local_x: np.ndarray, local_y: np.ndarray) -
         case BasicShape(geometry=Polygon() as polygon):
             return _polygon_contains(polygon.vertices, local_x, local_y)
     raise TypeError(f"Cannot rasterize a {type(element).__name__}")
+
+
+def cemented_contains(
+    element: PlacedElement,
+    local_x: np.ndarray,
+    local_y: np.ndarray,
+    neighbour: PlacedElement,
+    neighbour_x: np.ndarray,
+    neighbour_y: np.ndarray,
+) -> np.ndarray:
+    """``contains`` for an element whose front surface is cemented to the rear one of a neighbour.
+
+    The common surface is that of the neighbour, as far as it reaches: a point isn't in front of
+    its rear surface, or it is behind it. Two tests, each with the surface where rounding puts it,
+    would leave points on the surface to both elements or to none.
+
+    Args:
+        element, neighbour: the one behind the surface, and the one in front of it.
+        local_x, local_y: the points [m] in the element's local frame.
+        neighbour_x, neighbour_y: the same points [m] in that of the neighbour.
+    """
+    within, front, rear = _surface_positions(element, local_y)
+    beside_neighbour, _, common_surface = _surface_positions(neighbour, neighbour_y)
+    behind = np.where(beside_neighbour, neighbour_x > common_surface, local_x >= front)
+    return within & behind & (local_x <= rear)
 
 
 def _polygon_contains(

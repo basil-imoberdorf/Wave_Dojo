@@ -9,28 +9,51 @@ their lines are kept and only the texts change, so a rename never deletes the li
 ``node_switched`` and never reaches the rest of the tree, so the selection stays. The name of a node
 that the waves ignore is grey.
 
+**Dragging an entry** up or down changes its place among the entries of the same list: its group, or
+its Optical Axis. A line across the tree shows where it would go. Beyond the ends of the list it
+goes to the end, so nothing is ever attached or detached here. ``node_dragged`` reports it when the
+button is released, by how many places, and the window moves the node as Ctrl+Up or Ctrl+Down would.
+A drag is no click. It can't begin on an eye, and Esc cancels it. The tree does this by itself and
+not with Qt's drag and drop, which is made to carry things elsewhere and has an event loop of its
+own.
+
 **Letters** do nothing in the tree. Qt would jump to the entry that begins with them, but H switches
 the selected node, so whoever looks for "Chopper" that way would switch something off.
 """
 
 from collections.abc import Callable, Iterator, Sequence
 
-from PySide6.QtCore import QAbstractItemModel, QModelIndex, QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import (
+    QAbstractItemModel,
+    QEvent,
+    QModelIndex,
+    QPoint,
+    QPointF,
+    QRectF,
+    QSize,
+    Qt,
+    QTimer,
+    Signal,
+)
 from PySide6.QtGui import (
     QAction,
     QBrush,
     QColor,
     QContextMenuEvent,
+    QCursor,
+    QFocusEvent,
     QKeyEvent,
     QMouseEvent,
     QPainter,
     QPainterPath,
+    QPaintEvent,
     QPalette,
     QPen,
 )
 from PySide6.QtWidgets import (
     QAbstractItemDelegate,
     QAbstractItemView,
+    QApplication,
     QHeaderView,
     QMenu,
     QStyledItemDelegate,
@@ -54,6 +77,9 @@ OFF_TEXT = QColor(125, 125, 125)  # the name of what the waves ignore
 OPEN_EYE = QColor(165, 165, 165)
 CROSSED_EYE = QColor(225, 225, 225)  # has to be found among the open ones
 PALE_EYE = QColor(95, 95, 95)  # open, but on an Optical Axis that is off
+INSERTION_LINE = QColor(110, 190, 255)  # where a dragged line would go
+INSERTION_WIDTH = 2  # [px]
+SCROLL_INTERVAL = 60  # [ms] between two lines, while a line is dragged beyond the tree
 _EDITABLE = Qt.ItemFlag.ItemIsEditable
 
 
@@ -135,12 +161,19 @@ class ProjectTree(QTreeWidget):
     node_clicked = Signal(object)  # the NodePath of a line that was clicked, selected before or not
     node_renamed = Signal(object, str)  # a NodePath and its new name
     node_switched = Signal(object)  # the NodePath whose eye was clicked
+    node_dragged = Signal(object, int)  # a NodePath and by how many places, negative: up
 
     def __init__(self, actions: Sequence[QAction] = ()) -> None:
         super().__init__()
         self._menu_actions = tuple(actions)
         self._entries: tuple[TreeEntry, ...] = ()
         self._eye_is_pressed = False
+        self._pressed: tuple[QTreeWidgetItem, QPoint] | None = None  # and where [px]
+        self._is_dragging = False  # the pressed line has been moved
+        self._places = 0  # [-] by how many the dragged line would move
+        self._scroll_timer = QTimer(self)
+        self._scroll_timer.setInterval(SCROLL_INTERVAL)
+        self._scroll_timer.timeout.connect(self._scroll_along)
         palette = self.palette()  # Fusion's own hardly shows the line once the panel has the focus
         palette.setColor(QPalette.ColorGroup.Inactive, QPalette.ColorRole.Highlight, SELECTED)
         self.setPalette(palette)
@@ -174,6 +207,7 @@ class ProjectTree(QTreeWidget):
         entries = tree_entries(project)
         blocked = self.blockSignals(True)
         if entries != self._entries:
+            self.cancel_drag()  # its line may not be there any more
             if _structure(entries) == _structure(self._entries):
                 self._update(self.root, entries)
             else:
@@ -283,20 +317,136 @@ class ProjectTree(QTreeWidget):
             self.node_switched.emit(path)
 
     def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802 (Qt override)
+        self.cancel_drag()
         self._press(event, super().mousePressEvent)
+        position = event.position().toPoint()
+        item = self.itemAt(position)  # after the press, which may have changed the tree
+        if (
+            event.buttons() == Qt.MouseButton.LeftButton
+            and not self._eye_is_pressed
+            and item is not None
+            and item.data(0, ENTRY_ROLE).can_be_renamed  # those are the ones in lists
+        ):
+            self._pressed = (item, position)
 
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:  # noqa: N802 (Qt override)
         """Two quick clicks on an eye switch twice."""
         self._press(event, super().mouseDoubleClickEvent)
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802 (Qt override)
-        if not self._eye_is_pressed:
+        if self._eye_is_pressed:
+            return
+        if self._pressed is None:
             super().mouseMoveEvent(event)
+            return
+        # never Qt's, which would select whatever line the mouse comes to
+        event.accept()
+        if not event.buttons() & Qt.MouseButton.LeftButton:
+            self.cancel_drag()  # the release got lost
+            return
+        position = event.position().toPoint()
+        distance = (position - self._pressed[1]).manhattanLength()  # [px]
+        if not self._is_dragging and distance >= QApplication.startDragDistance():
+            self._is_dragging = True
+            self.setFocus(Qt.FocusReason.MouseFocusReason)  # for Esc
+            self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
+        if self._is_dragging:
+            self._drag_to(position.y())
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802 (Qt override)
-        if not self._eye_is_pressed:
+        if self._eye_is_pressed:
+            self._eye_is_pressed = False
+            return
+        if not self._is_dragging or event.button() != Qt.MouseButton.LeftButton:
+            if event.button() == Qt.MouseButton.LeftButton:
+                self._pressed = None
             super().mouseReleaseEvent(event)
-        self._eye_is_pressed = False
+            return
+        event.accept()  # Qt would report a click
+        self._drag_to(event.position().toPoint().y())
+        path, places = self._pressed[0].data(0, ENTRY_ROLE).path, self._places
+        self.cancel_drag()
+        if places:
+            self.node_dragged.emit(path, places)
+
+    # --------------------------------------------
+    # Dragging a line
+    # --------------------------------------------
+
+    def cancel_drag(self) -> None:
+        """Leave the pressed line where it is."""
+        self._pressed = None
+        self._scroll_timer.stop()
+        if self._is_dragging:
+            self._is_dragging, self._places = False, 0
+            self.viewport().unsetCursor()
+            self.viewport().update()
+
+    def _drag_to(self, y: int) -> None:
+        """The mouse is at a height [px] of the tree: see between which lines that is."""
+        item, _ = self._pressed
+        siblings = item.parent()
+        middles = []  # [px] of each line in the list, with those below it
+        for index in range(siblings.childCount()):
+            top, bottom = self._extent(siblings.child(index))
+            middles.append((top + bottom) / 2)
+        own_index = siblings.indexOfChild(item)
+        others = middles[:own_index] + middles[own_index + 1 :]
+        places = sum(middle < y for middle in others) - own_index
+        if places != self._places:
+            self._places = places
+            self.viewport().update()
+        if 0 <= y < self.viewport().height():
+            self._scroll_timer.stop()
+        elif not self._scroll_timer.isActive():
+            self._scroll_timer.start()
+
+    def _scroll_along(self) -> None:
+        """The mouse is above or below the tree during a drag."""
+        y = self.viewport().mapFromGlobal(QCursor.pos()).y()  # [px]
+        bar = self.verticalScrollBar()
+        step = bar.singleStep()
+        bar.setValue(
+            bar.value() + (-step if y < 0 else step if y >= self.viewport().height() else 0)
+        )
+        self._drag_to(y)
+
+    def _extent(self, item: QTreeWidgetItem) -> tuple[int, int]:
+        """Top and bottom [px] of a line with all that is shown below it."""
+        last = item
+        while last.isExpanded() and last.childCount():
+            last = last.child(last.childCount() - 1)
+        return self.visualItemRect(item).top(), self.visualItemRect(last).bottom() + 1
+
+    def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802 (Qt override)
+        super().paintEvent(event)
+        if not self._places:
+            return
+        item, _ = self._pressed
+        siblings = item.parent()
+        target = siblings.child(siblings.indexOfChild(item) + self._places)
+        top, bottom = self._extent(target)
+        y = top if self._places < 0 else bottom  # [px]
+        left = self.visualItemRect(item).left()  # [px]
+        painter = QPainter(self.viewport())
+        painter.fillRect(
+            left,
+            y - INSERTION_WIDTH // 2,
+            self.viewport().width() - left,
+            INSERTION_WIDTH,
+            INSERTION_LINE,
+        )
+
+    def event(self, event: QEvent) -> bool:
+        """During a drag, Esc belongs to it, and no shortcut may change the nodes."""
+        if event.type() == QEvent.Type.ShortcutOverride and self._is_dragging:
+            event.accept()
+            return True
+        return super().event(event)
+
+    def focusOutEvent(self, event: QFocusEvent) -> None:  # noqa: N802 (Qt override)
+        self.cancel_drag()
+        super().focusOutEvent(event)
 
     def keyboardSearch(self, search: str) -> None:  # noqa: N802 (Qt override)
         """See *Letters* in the module docstring."""
@@ -304,6 +454,11 @@ class ProjectTree(QTreeWidget):
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802 (Qt override)
         """Ctrl+Up and Ctrl+Down move the node. At the end of its list they do nothing, where Qt
         would select its neighbour."""
+        if self._is_dragging:
+            event.accept()
+            if event.key() == Qt.Key.Key_Escape:
+                self.cancel_drag()
+            return
         keys = (Qt.Key.Key_Up, Qt.Key.Key_Down)
         if event.key() in keys and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
             event.accept()

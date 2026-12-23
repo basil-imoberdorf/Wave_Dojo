@@ -27,6 +27,8 @@ that is where the button was pressed. ``point_below`` tells it where in the Scen
 **The hint** (``show_hint``) says what to do in a Scene without a Source. It is only painted, so the
 mouse goes through it.
 
+**Tooltips.** Over an overlap icon, the tooltip names the two elements.
+
 **The keyboard during a drag.** The view takes it with the press, or when a Builder item sets off,
 so the keys work the same for both. While a node is dragged, only Esc, Shift and Alt do something.
 The view claims all other keys too (Qt asks it before any shortcut, with a ``ShortcutOverride``
@@ -50,7 +52,7 @@ from PySide6.QtGui import (
     QMouseEvent,
     QPainter,
 )
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QToolTip
 
 from wave_dojo.app import Grip, ShapeHandle
 from wave_dojo.app.number_text import MICROMETRE
@@ -124,6 +126,7 @@ class ScenePlot(pg.PlotWidget):
         super().__init__(background=BACKGROUND)
         self.viewport().setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         self.view_box: pg.ViewBox = self.getPlotItem().getViewBox()
+        self._overlays = overlays
         self.overlay_image = OverlayImage(overlays)
         self._dragging = dragging
         self._press: _Press | None = None
@@ -360,6 +363,24 @@ class ScenePlot(pg.PlotWidget):
         shape = _cursor_for(self._grip_at(position))
         if self.viewport().cursor().shape() != shape:
             self.viewport().setCursor(shape)
+
+    def viewportEvent(self, event: QEvent) -> bool:  # noqa: N802 (Qt override)
+        """Qt asks for a tooltip when the mouse has rested somewhere for a moment."""
+        if event.type() == QEvent.Type.ToolTip and self._press is None:
+            text = self.tooltip_at(QPointF(event.pos()))
+            if text:
+                QToolTip.showText(event.globalPos(), text, self.viewport())
+                event.accept()
+                return True
+            QToolTip.hideText()
+        return super().viewportEvent(event)
+
+    def tooltip_at(self, position: QPointF) -> str:
+        """What the overlap icons at a pixel of the widget mean."""
+        if not self._plot_area().contains(position):
+            return ""
+        sentences = self._overlays.overlaps_at(*self._scene_point(position), self.pixel_size())
+        return "\n".join(sentences)
 
     # ============================================
     # The keyboard

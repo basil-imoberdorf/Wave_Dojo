@@ -24,6 +24,12 @@ non-periodic axis the wrapped neighbour sits next to a reflective cell.
 Overlaps: two elements overlap when at least one sample lies inside both. Each overlapping pair
 is reported once, with the overlap area measured on the samples.
 
+**Cemented elements** (``Scene.cemented_pairs``) have one surface in common, and there the test of
+the front element decides for both (``geometry.cemented_contains``). So every sample beside the
+surface belongs to exactly one of them. Otherwise rounding would decide twice for samples that lie
+on it, as whole columns do with a flat surface. That made a false overlap, or a film of vacuum a
+quarter of a cell thick, which reflects light (WP3.12). A Gap that counts as none does the same.
+
 Two implementations give the same result (WP1.11):
 - ``rasterize`` samples the visible Scene with a Numba kernel (``sampling_kernel.py``), all CPU
   cores, one fused pass per cell. Only cells in the boundary band, which an element's boundary
@@ -54,7 +60,13 @@ from wave_dojo.model import (
     Rectangle,
     Scene,
 )
-from wave_dojo.raster.geometry import PlacedElement, boundary_points, contains, local_bounds
+from wave_dojo.raster.geometry import (
+    PlacedElement,
+    boundary_points,
+    cemented_contains,
+    contains,
+    local_bounds,
+)
 from wave_dojo.raster.layout import GridLayout, default_sponge_damping_max, grid_layout
 
 SAMPLES_PER_CELL_AXIS = 4  # [-] sub-cell samples along each axis (SPEC §3.2)
@@ -217,6 +229,17 @@ def _located_elements(scene: Scene, layout: GridLayout) -> list[tuple[int, _Elem
     ]
 
 
+def _front_neighbours(scene: Scene, located: list[tuple[int, _ElementSamples]]) -> list[int]:
+    """For each located element the position in the list of the one it is cemented to, in front of
+    it, or −1."""
+    position_of = {owner - 1: position for position, (owner, _) in enumerate(located)}
+    neighbours = [-1] * len(located)
+    for front, rear in scene.cemented_pairs():
+        if front in position_of and rear in position_of:
+            neighbours[position_of[rear]] = position_of[front]
+    return neighbours
+
+
 def _material_tables(elements, design_wavelength: float):
     """Per-sample lookup tables, indexed by owner: 0 is vacuum, k is element k − 1."""
     owner_count = len(elements) + 1
@@ -284,6 +307,7 @@ def _rasterize_visible(scene: Scene, layout: GridLayout):
         arrays["polygon_offsets"],
         arrays["polygon_vertices"],
         arrays["owners"],
+        np.array(_front_neighbours(scene, located), dtype=np.int64),
         pair_index,
         *_material_tables(elements, scene.design_wavelength),
         _boundary_band(located, layout),
@@ -455,6 +479,11 @@ def _rasterize_visible_reference(scene: Scene, layout: GridLayout):
         return coefficient, reflective_mask, damping, ()
     tables = _material_tables(elements, scene.design_wavelength)
     owner_dtype = np.min_scalar_type(len(elements))  # uint8 for up to 255 elements
+    cemented_to = {  # by owner
+        owner: located[neighbour][1].element
+        for (owner, _), neighbour in zip(located, _front_neighbours(scene, located), strict=True)
+        if neighbour >= 0
+    }
 
     block_cells_x = max(1, _SAMPLES_PER_BLOCK // (per_axis * per_axis * cells_y))  # [-]
     for first_cell_x in range(0, cells_x, block_cells_x):
@@ -486,14 +515,13 @@ def _rasterize_visible_reference(scene: Scene, layout: GridLayout):
             sample_y = _sample_coordinates(
                 placement.first_sample_y, placement.last_sample_y, sample_spacing
             )[None, :]  # [m]
-            pose = placement.element.pose
-            cos_angle = math.cos(pose.angle)
-            sin_angle = math.sin(pose.angle)
-            offset_x = sample_x - pose.x  # [m]
-            offset_y = sample_y - pose.y  # [m]
-            local_x = cos_angle * offset_x + sin_angle * offset_y  # [m] rotate by −angle
-            local_y = -sin_angle * offset_x + cos_angle * offset_y  # [m]
-            inside = contains(placement.element, local_x, local_y)
+            local = placement.element.pose.to_local(sample_x, sample_y)  # [m]
+            neighbour = cemented_to.get(element_owner)
+            if neighbour is None:
+                inside = contains(placement.element, *local)
+            else:
+                in_neighbour = neighbour.pose.to_local(sample_x, sample_y)  # [m]
+                inside = cemented_contains(placement.element, *local, neighbour, *in_neighbour)
             slice_x = slice(first_x - sample_origin_x, last_x - sample_origin_x + 1)
             slice_y = slice(
                 placement.first_sample_y - sample_origin_y,

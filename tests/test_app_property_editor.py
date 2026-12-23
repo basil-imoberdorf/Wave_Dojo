@@ -1542,6 +1542,93 @@ def test_the_design_wavelength_takes_along_what_follows_it():
     assert desk.document.project == project
 
 
+# ============================================
+# Cementing
+# ============================================
+
+FRONT_LENS = Lens(
+    name="Crown",
+    radius_1=40e-6,
+    radius_2=-30e-6,
+    conic_2=-0.7,
+    centre_thickness=6e-6,
+    clear_aperture=20e-6,
+    material=CustomIndexMaterial(refractive_index=1.5),
+)
+REAR_LENS = replace(FRONT_LENS, name="Flint", radius_1=-50e-6, radius_2=math.inf, conic_2=0.0)
+
+
+def desk_at_a_doublet(selected=1, gap=0.0, front=FRONT_LENS, rear=REAR_LENS):
+    entries = (AxisEntry(gap=5e-6, element=front), AxisEntry(gap=gap, element=rear))
+    axis = OpticalAxis(pose=Pose(10e-6, 16.5e-6), entries=entries)
+    return Desk(project_with(axis), NodePath(NodeGroup.OPTICAL_ELEMENTS, 0, selected))
+
+
+@pytest.mark.parametrize(
+    ("selected", "name", "conic_name", "expected"),
+    [(1, "radius_1", "conic_1", (-30e-6, -0.7)), (0, "radius_2", "conic_2", (-50e-6, 0.0))],
+)
+def test_cementing_copies_the_surface_that_touches(selected, name, conic_name, expected):
+    """From either side, as one Edit. Everything else of both Lenses stays."""
+    desk = desk_at_a_doublet(selected)
+    before = desk.document.project
+    field = desk.field("element", name)
+    touching = desk.editor.touching_surface(field)
+    assert (touching.radius, touching.conic, touching.is_same) == (*expected, False)
+    assert (touching.name, touching.side) == (("Crown", "rear") if selected else ("Flint", "front"))
+    desk.editor.cement(field)
+    assert desk.edit_count() == 1 and not desk.editor.has_draft
+    lenses = [entry.element for entry in desk.document.project.scene.optical_elements[0].entries]
+    wanted = [FRONT_LENS, REAR_LENS]
+    wanted[selected] = replace(wanted[selected], **{name: expected[0], conic_name: expected[1]})
+    assert lenses == wanted
+    assert desk.document.project.scene.cemented_pairs() == ((0, 1),)
+    assert desk.editor.touching_surface(field).is_same
+    desk.editor.cement(field)  # nothing left to copy
+    assert desk.edit_count() == 1
+    # independent afterwards
+    desk.type(("element", name), "-70")
+    assert not desk.document.project.scene.cemented_pairs()
+    for _ in range(2):
+        desk.document.undo()
+    assert desk.document.project == before
+
+
+def test_only_a_lens_that_touches_can_be_cemented():
+    mirror = replace(MIRROR, pose=None)
+    for desk in (
+        desk_at_a_doublet(gap=0.1e-6),
+        desk_at_a_doublet(front=mirror),
+        Desk(project_with(LENS), ELEMENT),
+    ):
+        for field in desk.editor.fields():
+            assert desk.editor.touching_surface(field) is None
+    desk = desk_at_a_doublet(gap=1e-10)  # far thinner than light can tell
+    assert desk.editor.touching_surface(desk.field("element", "radius_1")) is not None
+    assert desk.editor.touching_surface(desk.field("element", "radius_2")) is None  # the last one
+    assert desk.editor.touching_surface(desk.field("element", "centre_thickness")) is None
+
+
+def test_a_surface_that_the_lens_is_too_thin_for_waits_in_the_draft():
+    """The answer is the reason, and the user can give the Lens the thickness that it needs."""
+    bent = replace(FRONT_LENS, radius_2=30e-6, conic_2=-1.0)
+    thin = replace(REAR_LENS, radius_1=math.inf, centre_thickness=1e-6)
+    desk = desk_at_a_doublet(front=bent, rear=thin)
+    before = desk.document.project
+    desk.editor.cement(desk.field("element", "radius_1"))
+    assert desk.document.project is before
+    assert desk.editor.has_draft
+    assert "Lens surfaces cross" in desk.editor.message
+    assert "centre_thickness" not in desk.editor.message  # in the words of the panel
+    for name in ("radius_1", "conic_1"):
+        assert desk.editor.is_unapplied(desk.field("element", name))
+    desk.type(("element", "centre_thickness"), "3")
+    assert not desk.editor.has_draft
+    assert (desk.node.radius_1, desk.node.conic_1) == (30e-6, -1.0)
+    assert desk.document.project.scene.cemented_pairs() == ((0, 1),)
+    assert desk.edit_count() == 1
+
+
 def test_moving_an_element_down_changes_the_winner_of_an_overlap():
     """Seen in the rasterized Scene."""
     glass = replace(shape(Circle(radius=5e-6)), name="Glass")

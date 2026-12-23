@@ -230,7 +230,8 @@ class _TextLine(_Line):
 
 class _NumberLine(_TextLine):
     """A number with its unit, and a button for its special value (a flat surface), or one that
-    centres a position."""
+    centres a position. Beside the radius of a surface that touches another Lens, there is one that
+    copies its surface."""
 
     def __init__(self, panel, grid, row, placed) -> None:
         super().__init__(panel, grid, row, placed)
@@ -260,7 +261,34 @@ class _NumberLine(_TextLine):
             self.centre_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.centre_button.clicked.connect(self._on_centre)
             beside.addWidget(self.centre_button)
+        self.cement_button: QToolButton | None = None
+        if placed.path[-1] in ("radius_1", "radius_2"):
+            self.cement_button = QToolButton()
+            self.cement_button.setText("Cement")
+            self.cement_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            self.cement_button.clicked.connect(self._on_cement)
+            self.cement_button.hide()
+            beside.addWidget(self.cement_button)
         grid.addLayout(beside, row, 2)
+
+    def _on_cement(self) -> None:
+        self.panel.finish_typing()
+        self.editor.cement(self.placed)
+
+    def _show_cement_button(self) -> None:
+        touching = self.editor.touching_surface(self.placed)
+        self.cement_button.setVisible(touching is not None)
+        if touching is None:
+            return
+        self.cement_button.setEnabled(not touching.is_same)
+        self.cement_button.setToolTip(
+            f"This surface has the same curve as the {touching.side} of {touching.name}, "
+            "which it touches."
+            if touching.is_same
+            else f"Give this surface the curve of the {touching.side} of {touching.name},\n"
+            "which it touches: the same radius and conic constant. Then nothing is between them.\n"
+            "Afterwards each can be changed on its own."
+        )
 
     def _on_centre(self) -> None:
         self.panel.finish_typing()
@@ -279,6 +307,8 @@ class _NumberLine(_TextLine):
         self.unit.setText(self.editor.unit_text(self.placed))
         if self.special_button is not None:
             self.special_button.setChecked(self.editor.is_special(self.placed))
+        if self.cement_button is not None:
+            self._show_cement_button()
 
 
 class _ToggleLine(_Line):

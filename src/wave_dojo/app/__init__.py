@@ -37,6 +37,7 @@ they start.
 - ``derived_values``: the values and warnings below the fields (``derived_values``).
 - ``scene_outlines``, ``node_outlines`` and ``node_at_point``: what is drawn over the waves for each
   node, and which node is at a point (``overlays``).
+- ``lens_system``: all Lenses in a run on an Optical Axis taken together (``ray_matrices``).
 - ``focal_points``, ``focal_marks`` and ``scene_focal_marks``: the Focal points and the Expected
   focus of a Lens or Curved Mirror, and where they are drawn (``focal_points``). The Expected focus
   is calculated in ``expected_focus``.
@@ -115,6 +116,7 @@ from wave_dojo.app.edits import (
     detach_node,
     display_name,
     duplicate_node,
+    move_node,
     move_node_down,
     move_node_up,
     node_at,
@@ -147,6 +149,8 @@ from wave_dojo.app.focal_points import (
     focal_marks,
     focal_points,
     scene_focal_marks,
+    selected_focal_marks,
+    system_focal_points,
 )
 from wave_dojo.app.gpu_memory import NotEnoughGpuMemoryError, free_gpu_memory, gpu_memory_limit
 from wave_dojo.app.node_dragging import (
@@ -214,6 +218,7 @@ from wave_dojo.app.project_tree import (
     tree_names,
 )
 from wave_dojo.app.property_editor import PropertyEditor
+from wave_dojo.app.ray_matrices import LensSystem, lens_system
 from wave_dojo.app.recovery import Leftover, RecoveryCopy
 from wave_dojo.app.shape_handles import ShapeHandle
 from wave_dojo.app.simulation import (
@@ -257,6 +262,7 @@ __all__ = [
     "FrameRequest",
     "Grip",
     "Leftover",
+    "LensSystem",
     "Line",
     "MachineCalibration",
     "MarkKind",
@@ -323,12 +329,14 @@ __all__ = [
     "grip_at",
     "handles",
     "held_range",
+    "lens_system",
     "load_calibration",
     "maximum_refractive_index",
     "maximum_source_amplitude",
     "measure_machine",
     "middle_of_view",
     "minimum_checkpoint_interval",
+    "move_node",
     "move_node_down",
     "move_node_up",
     "new_project",
@@ -354,11 +362,13 @@ __all__ = [
     "scale_unit",
     "scene_focal_marks",
     "scene_outlines",
+    "selected_focal_marks",
     "shift_node",
     "simulation_inputs",
     "solver_gpu_memory",
     "steps_per_period",
     "switch_node",
+    "system_focal_points",
     "tidy_step",
     "total_steps",
     "tree_entries",

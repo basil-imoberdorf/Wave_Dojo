@@ -18,6 +18,7 @@ from wave_dojo.app import (
     focal_points,
     new_project,
     scene_focal_marks,
+    selected_focal_marks,
 )
 from wave_dojo.app.defaults import LENS_PRESETS
 from wave_dojo.app.edits import reversed_element
@@ -209,16 +210,17 @@ def test_a_diverging_lens_has_two_virtual_focal_points_and_no_dot():
     assert marks[0].x < 50e-6 < marks[1].x  # light from the left seems to come from the left
 
 
-def test_the_elements_on_an_optical_axis_have_marks_too():
+def test_the_elements_on_an_optical_axis_have_marks_only_while_selected():
     attached = lens(30e-6, -60e-6, 6e-6)
     axis = OpticalAxis(pose=Pose(10e-6, 16e-6), entries=(AxisEntry(gap=4e-6, element=attached),))
     project = add_node(
         add_node(new_project(1800), axis).project, replace(attached, pose=Pose(0, 0))
     )
-    marks = scene_focal_marks(project.project.scene)
-    assert [mark.path for mark in marks] == [NodePath(PATH.group, 0, 0)] * 4 + [
-        NodePath(PATH.group, 1)
-    ] * 4
+    scene = project.project.scene
+    assert [mark.path for mark in scene_focal_marks(scene)] == [NodePath(PATH.group, 1)] * 4
+    assert selected_focal_marks(scene, NodePath(PATH.group, 1)) == ()  # it shows them anyway
+    marks = selected_focal_marks(scene, NodePath(PATH.group, 0, 0))
+    assert [mark.path for mark in marks] == [NodePath(PATH.group, 0, 0)] * 4
     # rear vertex at 10 + 4 + 6 µm
     assert (marks[0].x, marks[0].y) == pytest.approx((20e-6 + 420e-6 / 11, 16e-6), abs=1e-15)
 
@@ -229,10 +231,14 @@ def test_what_is_off_has_no_marks():
         AxisEntry(gap=4e-6, element=replace(attached, enabled=enabled)) for enabled in (True, False)
     )
     axis = OpticalAxis(pose=Pose(10e-6, 16e-6), entries=entries)
-    assert {mark.path for mark in focal_marks(axis, PATH, WAVELENGTH)} == {
-        NodePath(PATH.group, PATH.index, 0)
-    }
-    assert focal_marks(replace(axis, enabled=False), PATH, WAVELENGTH) == ()
+    assert len(focal_marks(axis, PATH, WAVELENGTH)) == 2  # as if the second weren't there
+    scene = add_node(new_project(1800), axis).project.scene
+    assert len(selected_focal_marks(scene, NodePath(PATH.group, 0, 0))) == 4
+    assert selected_focal_marks(scene, NodePath(PATH.group, 0, 1)) == ()
+    switched_off = replace(axis, enabled=False)
+    assert focal_marks(switched_off, PATH, WAVELENGTH) == ()
+    scene = add_node(new_project(1800), switched_off).project.scene
+    assert selected_focal_marks(scene, NodePath(PATH.group, 0, 0)) == ()
     alone = replace(attached, pose=Pose(0, 0))
     assert focal_marks(alone, PATH, WAVELENGTH) != ()
     assert focal_marks(replace(alone, enabled=False), PATH, WAVELENGTH) == ()

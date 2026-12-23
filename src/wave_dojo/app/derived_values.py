@@ -6,18 +6,20 @@
   inside it with the warning if they are too few, and the overlaps it takes part in.
 - **A Lens or Curved Mirror** also: its focal length, and how far its Focal points and its Expected
   focus are from it, with a note on what the latter assumes.
+- **An Optical Axis:** the same of all its Lenses together, or that they are afocal, with the
+  magnification, or why there is no such value.
 - **A focused Gaussian Beam:** how far from the Source it should be brightest.
 - **Where wavelengths differ:** a note, for the Scene, for a Source with another wavelength than the
   Design Wavelength, and for a transparent Optical Element, that glass treats all of them alike. For
   the Scene also which wavelength sets the cell size, and how long the Intensity view averages.
 
-Overlaps are found by the rasterizer, so they come from the Precompute of the present Scene and are
-missing until there is one.
+Overlaps are those of the present Scene (``raster/overlaps.py``), whether or not it has been
+Precomputed. The icons in the views show the same ones.
 """
 
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from wave_dojo.app.conversions import cells_per_vacuum_wavelength
 from wave_dojo.app.edits import NodeGroup, NodePath, node_at
@@ -29,7 +31,7 @@ from wave_dojo.app.estimates import (
     maximum_refractive_index,
     resolution_warning,
 )
-from wave_dojo.app.focal_points import FocalPoint, focal_points
+from wave_dojo.app.focal_points import FocalPoint, focal_points, system_focal_points
 from wave_dojo.app.gpu_memory import CUDA_CONTEXT_MEMORY
 from wave_dojo.app.number_text import (
     FEMTOSECOND,
@@ -39,6 +41,7 @@ from wave_dojo.app.number_text import (
     short_text,
 )
 from wave_dojo.app.project_tree import placed_element_paths, tree_names
+from wave_dojo.app.ray_matrices import LensSystem, lens_system, other_elements
 from wave_dojo.model import (
     CurvedMirror,
     GaussianBeam,
@@ -50,7 +53,7 @@ from wave_dojo.model import (
     Source,
     period,
 )
-from wave_dojo.raster import Overlap, grid_layout
+from wave_dojo.raster import Overlap, OverlapPlace, grid_layout
 from wave_dojo.solver.scheme import intensity_time_constant
 
 
@@ -77,7 +80,7 @@ def derived_values(
     project: Project,
     path: NodePath | None,
     estimate: PrecomputeEstimate | str,
-    overlaps: Sequence[Overlap] = (),
+    overlaps: Sequence[Overlap | OverlapPlace] = (),
 ) -> DerivedValues:
     """What to show below the fields of a node.
 
@@ -85,14 +88,16 @@ def derived_values(
         project: the open Project.
         path: the selected node, or None.
         estimate: of the open Project, or a sentence that says why there is none.
-        overlaps: of the present Scene, from its Precompute.
+        overlaps: of the present Scene.
     """
     if path is None:
         return NOTHING
     if path.group in (NodeGroup.SCENE, NodeGroup.SIMULATION):
         return _of_the_simulation(project, estimate, overlap_texts(project, overlaps))
     node = node_at(project, path)
-    if path.group is NodeGroup.OPTICAL_ELEMENTS and not isinstance(node, OpticalAxis):
+    if isinstance(node, OpticalAxis):
+        return _of_an_axis(project, path)
+    if path.group is NodeGroup.OPTICAL_ELEMENTS:
         return _of_an_element(project, path, overlaps)
     if path.group is NodeGroup.SOURCES:
         return _of_a_source(project.scene, node)
@@ -162,7 +167,7 @@ def _wavelength_values(project: Project) -> list[DerivedValue]:
 
 
 def overlap_texts(
-    project: Project, overlaps: Sequence[Overlap], only: NodePath | None = None
+    project: Project, overlaps: Sequence[Overlap | OverlapPlace], only: NodePath | None = None
 ) -> tuple[str, ...]:
     """A sentence for every overlap, or for those one element takes part in."""
     paths, names = placed_element_paths(project), tree_names(project)
@@ -255,7 +260,9 @@ def _of_the_simulation(
     )
 
 
-def _of_an_element(project: Project, path: NodePath, overlaps: Sequence[Overlap]) -> DerivedValues:
+def _of_an_element(
+    project: Project, path: NodePath, overlaps: Sequence[Overlap | OverlapPlace]
+) -> DerivedValues:
     scene = project.scene
     element = node_at(project, path)
     material = element.material
@@ -286,6 +293,81 @@ def _of_an_element(project: Project, path: NodePath, overlaps: Sequence[Overlap]
     )
     notes = (*focus_notes, *_dispersion_notes(scene))
     return DerivedValues(values=values, notes=notes, warnings=texts)
+
+
+def _of_an_axis(project: Project, path: NodePath) -> DerivedValues:
+    """The focal length and the Focal points of all Lenses on an Optical Axis together."""
+    axis, wavelength = node_at(project, path), project.scene.design_wavelength  # [m]
+    if not axis.entries:
+        return NOTHING
+    system = lens_system(axis, wavelength)
+    if system is None or (system.lens_count == 1 and system.is_afocal):
+        if not axis.enabled:
+            reason = "none, the Optical Axis is switched off"
+        elif others := other_elements(axis):
+            name = tree_names(project)[replace(path, attached_index=others[0])]
+            reason = f"none, because {name} is not a Lens"
+        elif system is None:
+            reason = "none, no Lens on it is switched on"
+        else:
+            reason = "none, it doesn't focus"
+        tooltip = "Calculated if all that is switched on along the axis are Lenses"
+        return DerivedValues(
+            values=(DerivedValue(label="Focal length", text=reason, tooltip=tooltip),)
+        )
+    if system.is_afocal:
+        return DerivedValues(values=_afocal_values(system), notes=(_AXIS_NOTE,))
+    behind, before = system_focal_points(system)
+    values = [
+        DerivedValue(
+            label="Focal length",
+            text=_length_text(system.focal_length),
+            tooltip="Of all Lenses on the axis together that are switched on, for rays close to\n"
+            "the axis, at the Design Wavelength.\n"
+            "Negative if light from far away spreads instead of meeting in a point.",
+        )
+    ]
+    for point, side, words in (
+        (behind, "front", ("behind the last vertex", "before the last vertex")),
+        (before, "rear", ("before the first vertex", "behind the first vertex")),
+    ):
+        values.append(
+            DerivedValue(
+                label=f"Focal point, light from the {side}",
+                text=_distance_texts(point, words)[0],
+                tooltip="The crosshair: where rays close to the axis meet, or seem to come from\n"
+                "(virtual). Measured on the axis, from the outermost surface where the light\n"
+                "leaves the Lenses.",
+            )
+        )
+    return DerivedValues(values=tuple(values), notes=(_AXIS_NOTE,))
+
+
+_AXIS_NOTE = (
+    "These values count only the Lenses on this Optical Axis, for rays close to it. Rays further "
+    "out may meet elsewhere, which the waves show."
+)
+
+
+def _afocal_values(system: LensSystem) -> tuple[DerivedValue, ...]:
+    """Of Lenses behind which parallel light is still parallel."""
+    exactly = "" if not system.has_power else f"\nCalculated: {_length_text(system.focal_length)}."
+    return (
+        DerivedValue(
+            label="Focal length",
+            text="afocal",
+            tooltip="Parallel light leaves the Lenses parallel, as from a telescope or a beam\n"
+            "expander. If there is a focus at all, it is so far away that diffraction hides\n"
+            f"it.{exactly}",
+        ),
+        DerivedValue(
+            label="Magnification",
+            text=f"{short_text(system.magnification)} ×",
+            tooltip="A beam tilted by a small angle against the axis leaves at this many times\n"
+            "that angle, and it leaves this many times narrower. Negative: the image is\n"
+            "upside down. For light from the front.",
+        ),
+    )
 
 
 def _length_text(length: float) -> str:

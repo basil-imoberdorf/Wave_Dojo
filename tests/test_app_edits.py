@@ -22,6 +22,7 @@ from wave_dojo.app import (
     delete_node,
     detach_node,
     duplicate_node,
+    move_node,
     move_node_down,
     move_node_up,
     new_project,
@@ -276,6 +277,21 @@ def test_move_along_an_axis_keeps_the_gaps_and_the_elements_behind(project):
     gaps = [entry.gap for entry in node_at(edit.project, AXIS).entries]
     assert gaps == [4e-6, 2e-6, 5e-6]
     assert_same_pose(attached_poses(edit.project)["C"], attached_poses(project)["C"])
+
+
+@pytest.mark.parametrize("index", [0, 1, 2])
+@pytest.mark.parametrize("places", [-2, -1, 1, 2, 5])
+@pytest.mark.parametrize("attached", [False, True])
+def test_moving_by_several_places_is_moving_several_times(project, attached, index, places):
+    """The acceptance criterion: a drag in the tree does what Ctrl+Up or Ctrl+Down does."""
+    path = element(2, index) if attached else element(index)
+    once = move_node(project, path, places)
+    changed, selection = project, path
+    for _ in range(abs(places)):
+        step = (move_node_up if places < 0 else move_node_down)(changed, selection)
+        changed, selection = step.project, step.selection
+    assert once.project == changed and once.selection == selection
+    assert once.label.endswith("up" if places < 0 else "down")
 
 
 # ============================================

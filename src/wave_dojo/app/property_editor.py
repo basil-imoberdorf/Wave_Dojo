@@ -18,6 +18,11 @@ labels and metres by µm). A change back to the document's value leaves the Draf
 number of Periods (``conversions.time_at_wavelength``). Both go into the Draft together, so they are
 always shown for the same wavelength and become one Edit.
 
+**Cementing.** Where two Lenses on an Optical Axis touch, ``cement`` gives one the surface of the
+other: radius and conic constant, as one change. They are independent afterwards. If the Lens is
+too thin or too high for that surface, the two values stay in the Draft like typed ones, with the
+reason, so that the user can make it thicker or give up.
+
 **Preferences** (``PanelPreferences``) belong to the panel and not to a Project: whether positions
 are shown relative to the Scene's size, whether nodes move along when the Scene is resized, and
 whether the wavelength or the frequency of a wave is typed. The other one of the two is locked.
@@ -70,8 +75,9 @@ from wave_dojo.app.properties import (
     placed_fields,
     position_unit,
 )
+from wave_dojo.app.shape_handles import CONIC_OF
 from wave_dojo.app.user_settings import UserSettings
-from wave_dojo.model import AxisEntry, Project, ProjectError, Scene, Source
+from wave_dojo.model import AxisEntry, Lens, Project, ProjectError, Scene, Source, are_touching
 from wave_dojo.model.sources import TIME_SIGNAL_TYPES
 
 WAVELENGTH_PATH: Path = ("wavelength",)  # of a Source
@@ -94,6 +100,17 @@ class PanelPreferences:
         if not isinstance(stored, dict):
             return cls()
         return cls(**{name: stored.get(name) is True for name in asdict(cls())})
+
+
+@dataclass(frozen=True, kw_only=True)
+class TouchingSurface:
+    """The surface of another Lens that touches one of the selected Lens."""
+
+    name: str  # of the other Lens in the Project tree
+    side: str  # which of its surfaces: "front" or "rear"
+    radius: float  # [m]
+    conic: float  # [-]
+    is_same: bool  # the selected Lens has the same surface there already
 
 
 class PropertyEditor:
@@ -353,6 +370,42 @@ class PropertyEditor:
         """The user pressed the button beside a position: put it at the middle of the Scene."""
         extent = getattr(self._project.scene, placed.field.extent)  # [m]
         self._change(placed, {placed.path: extent / 2})
+
+    def touching_surface(self, placed: PlacedField) -> TouchingSurface | None:
+        """What touches the surface whose radius a field shows, if that is another Lens on the same
+        Optical Axis."""
+        name = placed.path[-1]
+        lens = self._base.element if isinstance(self._base, AxisEntry) else None
+        if not isinstance(lens, Lens) or name not in ("radius_1", "radius_2"):
+            return None
+        entries = node_at(self._project, replace(self.path, attached_index=None)).entries
+        own_index = self.path.attached_index
+        is_front = name == "radius_1"
+        other_index = own_index + (-1 if is_front else 1)
+        if not 0 <= other_index < len(entries):
+            return None
+        other = entries[other_index].element
+        gap = entries[max(own_index, other_index)].gap  # [m]
+        if not isinstance(other, Lens) or not are_touching(gap, self._design_wavelength):
+            return None
+        radius, conic = (
+            (other.radius_2, other.conic_2) if is_front else (other.radius_1, other.conic_1)
+        )
+        present = tuple(self.value((*placed.parent, each)) for each in (name, CONIC_OF[name]))
+        return TouchingSurface(
+            name=tree_names(self._project)[replace(self.path, attached_index=other_index)],
+            side="rear" if is_front else "front",
+            radius=radius,
+            conic=conic,
+            is_same=placed.path not in self._texts and present == (radius, conic),
+        )
+
+    def cement(self, placed: PlacedField) -> None:
+        """The user pressed the button beside a radius: copy the surface that touches it."""
+        touching = self.touching_surface(placed)
+        if touching is not None:
+            conic_path = (*placed.parent, CONIC_OF[placed.path[-1]])
+            self._change(placed, {placed.path: touching.radius, conic_path: touching.conic})
 
     def switch(self, placed: PlacedField, on: bool) -> None:
         """The user switched a ToggleField or PreferenceField on or off."""

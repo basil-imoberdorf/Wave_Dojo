@@ -966,7 +966,7 @@ Goal: build a real optical instrument with the mouse, and see what each of its p
   - **Dimensional check:** Gaps, thicknesses and distances along and across the axis are all [m]. Reach: [px] · [m/px] = [m]. The way with Shift: across [m] / across [–] · along [–] = [m]. Cosine and sine of the axis angle [rad] are [–].
 
 ### WP3.12: The Optical Axis for optical design
-- [ ] **Status**: open
+- [x] **Status**: done (2026-12-23). The user's trial by hand is still to come
 - **Depends on:** WP3.9, WP3.11
 - **Deliverables:**
   1. **Cementing:** the button beside the radius at Gap 0, which copies R and K. The surface between two cemented Lenses gives no overlap warning and leaves no vacuum between them.
@@ -982,6 +982,59 @@ Goal: build a real optical instrument with the mouse, and see what each of its p
   - No warning for either showcase. A real overlap of two attached elements still gives one.
 - **Decided with the user on 2026-12-23:** an element on an axis shows its own marks only while it is selected. Until now every Lens shows two crosshairs and up to two dots, which would make up to 28 marks for the telescope.
 - **Then the user tries it by hand.**
+- **Notes:**
+  - **Built:** all four deliverables. How they behave is in SPEC §3.2 (cemented elements) and §6. The rule for cemented surfaces is in `model/elements.py` (`are_cemented`) and the docstring of `raster/rasterize.py`, the ray matrices in `app/ray_matrices.py`, the search for overlaps without rasterizing in `raster/overlaps.py`.
+  - **Acceptance:**
+    - **One Lens has the values of WP2.11:** all Lens Presets, within 10⁻¹² (`test_app_ray_matrices.py`).
+    - **Two Lenses of f = 33 µm, 20 µm apart:** 9 µm behind the second, within 0.5 µm, for a clear aperture of 4 µm. Thicker ones are not at 9: with 20 µm (3.6 µm of glass) it is 7.2 µm, because their principal planes are further apart.
+    - **Cooke triplet:** f = 100.0 µm, 84.83 µm behind its last vertex. **Telescope:** afocal, magnification −4.298.
+    - **Against exact rays**, 1 nm beside the axis, by Snell's law (`studies/showcases.py`): focal length and both focal distances of the triplet, the single Lens, the objective and the eyepiece agree within 10⁻⁶.
+    - **No warning for either showcase, and a real overlap of two attached elements still gives one**, also at the rims of two Lenses that touch at their vertices (`test_raster_cemented.py`, `test_gui_optical_design.py`).
+    - **A drag in the tree gives the same as Ctrl+Up/Down pressed several times:** `test_app_edits.py` and `test_gui_optical_design.py`.
+  - **Cementing, before and after**, both rasterizers, 320 places each (60 with NumPy). A film is any cell at the surface that holds some vacuum:
+
+    | Surface, axis, Gap | overlap / film before | after |
+    |---|---|---|
+    | flat, on a column of samples, 0 | 85% / 0% | 0 / 0 |
+    | flat, on a column, 10⁻²¹ or 10⁻¹³ m | 0% / 4% | 0 / 0 |
+    | flat, on the samples, 45°, 0 | 51% / 47% | 0 / 0 |
+    | flat, on a column, 90°, 0 | 84% / 10% | 0 / 0 |
+    | flat, anywhere, 0.5 nm | 0% / 2% | 0 / 0 |
+    | flat, curved or conic, 0.35 rad or 0°, 0.5 nm | 0% / 100% | 0 / 0 |
+
+  - **All other grids have the same bits:** 1123 Scenes (the examples, 700 random ones, 400 random axes, both showcases) were hashed before the first change and after it, for both rasterizers. None differs, not even the telescope.
+  - **Tests:** the affected files only, all passed without the `performance` tests. The solver's own tests were not run, because nothing in `solver/` changed.
+  - **Existing tests changed on purpose:** two in `test_app_focal_points.py`, because attached elements show their marks only while selected (`…_have_marks_only_while_selected`, was `…_have_marks_too`, and `test_what_is_off_has_no_marks`).
+  - **Tried in the real window** with real waves, a script and settings of its own: both showcases, the marks by selection, an overlap made and cemented away, a drag in the tree. Nothing on stderr. The real mouse was not moved.
+  - **Measured:** rasterizing the telescope takes 60 ms (58 before), the triplet 40 ms (40). Finding overlaps takes 0.5 ms for the showcases and 15 ms at most for the random Scenes, once per Edit, on the interface's thread. The slowest: two Lenses 200 µm high on 4096² whose boxes overlap but not they, 35 ms, and 300 circles that all overlap, 1.7 s.
+  - **Decided here:**
+    - **A Gap up to 1/500 of the Design Wavelength counts as none** (`TOUCHING_GAP`), for the grid and for the button. The surfaces are compared at 8 heights from the vertex to the smaller rim.
+    - Curved Mirrors and rectangles can be cemented too, by the grid's rule. The button is only for two Lenses.
+    - **An impossible copy stays in the Draft**, red and with the reason. With more thickness or a smaller aperture it applies, and Esc gives up.
+    - The neighbour may be switched off when its surface is copied.
+    - **Afocal:** a is the half width of the outgoing beam when the widest parallel beam enters that passes all clear apertures. The plan's criterion alone (2a²/λ) accepts the telescope for Gaps from 221 to 364 µm, where beam width and angle no longer belong to one magnification. So A·D must also be 1 within 10%: 324 to 335 µm. Of two Lenses of f = 200 µm, a beam of 20 µm calls them afocal and one of 120 µm shows their focus 7 mm away.
+    - Two very weak Lenses close together are called afocal too, if their common focus is beyond 2a²/λ (two with f = 1400 µm, 20 µm high). The tooltip gives the calculated focal length. A single Lens never is.
+    - The marks of the whole axis show only while the axis is selected, not while an element on it is.
+    - The warnings in the Properties panel now come from the present Scene too, like the icons, and no longer from the Precompute. The number in the status bar still belongs to the run.
+    - The icon stands on the sample of the overlap that is nearest to its middle. Several at one place share a tooltip.
+    - The tree drags by itself and not with Qt's drag and drop, whose event loop stops everything else. While it drags, no key does anything but Esc.
+  - **Untested:** the speed of dragging with the new marks and icons (WP3.14), other screen scalings, scrolling the tree by itself while an entry is dragged beyond its end (needs a real cursor).
+  - **To know:**
+    - **Only an Optical Axis can cement.** Two free elements that are placed side by side to the last digit still get a false overlap or a film where their common surface lies on a column of samples.
+    - Two surfaces that differ by a little more than 1.1 nm are two surfaces. What lies between them is there on the grid only where a sample falls into it, as before.
+  - **For WP3.13:**
+    - `lens_system(axis, wavelength, first, end)` takes any run of Lenses on an axis. `end` isn't included, and None means that something other than a Lens is in the run, or no Lens. For a Gap in front of element i: `lens_system(axis, λ, end=i)` in front, and `(axis, λ, i, i + 1)`, or with Shift `(axis, λ, i)`, behind. Afocal is where `front.distance_behind + rear.distance_before` equals the way between `front.rear_vertex` and `rear.front_vertex`: 329.72 µm for the telescope (`test_a_run_of_lenses_is_a_system_of_its_own`).
+    - `front_vertex` and `rear_vertex` count from the origin of the axis [m]. They are those of the first and last Lens that is *on*, so with switched-off ones the way isn't simply the Gap.
+    - Look at `has_power` first: without it the distances are infinite. A run may be afocal by itself, and its distances are still there.
+    - What is dragged is drawn by `MovingOutline`, which shows its own marks. The marks of a whole axis don't follow while an element on it is dragged.
+  - **For WP3.14:** the picture of a showcase has marks only for the selected axis or Lens. `overlap_places` runs once after every Edit: look at it if the waves follow an edit later than before. The README's table of controls doesn't mention dragging in the tree or cementing.
+  - **Dimensional check:** power (n₂ − n₁)/R: [–]/[m] = [1/m]. C [1/m], B [m], A and D [–], A·D − B·C = 1 [–]. f = −1/C [m], A f and D f [m]. 2a²/λ: [m²]/[m] = [m]. Sag, Gap and `TOUCHING_GAP` · λ [m]. Reach of an icon: [px] · [m/px] = [m].
+  - **For the trial by hand** (the Optical Axis as a whole; the list of WP3.11 belongs to it):
+    - Put three Lenses on an axis and select the axis. Do focal length and distances help while you change a Gap? Is "afocal" clear for a beam expander of two Lenses, and does it come soon enough?
+    - Select a Lens on the axis, then the axis. Is it right that only what is selected has marks?
+    - Push two Lenses together until they touch, and press *Cement* beside the radius. Then try it with a thin Lens that can't take the surface. Is the red answer clear?
+    - Drag entries in the tree: Lenses along the axis, elements in their group, a Probe. Is the line clear? Is it right that the Gaps stay in their places and the Lenses change theirs?
+    - Let two elements overlap, also with the automatic Precompute off. Is the triangle in a good place and of a good size, and does the tooltip say enough?
 
 ### WP3.13: Snapping
 - [ ] **Status**: open
