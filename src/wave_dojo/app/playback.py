@@ -19,10 +19,11 @@ slow Frame makes the display skip steps instead of falling behind.
 
 import math
 import time
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 
 from wave_dojo.app.colormaps import Colormap, colormap_table
+from wave_dojo.app.grid_cells import GridCells, cells_in_view
 from wave_dojo.app.probes import ProbeLine, ProbeSamples, sample_probes
 from wave_dojo.model import Project
 from wave_dojo.model.sources import period
@@ -188,6 +189,7 @@ class ViewRequest:
     value_range: ValueRange  # [u] or [u²]
     # [u] or [u²] A_max or A_max² of the Scene, in which the colour bar gives the range
     scale_unit: float = 1.0
+    with_cells: bool = False  # whether to bring the grid cells in the view along
 
 
 @dataclass(frozen=True)
@@ -202,12 +204,15 @@ class FrameRequest:
 @dataclass(frozen=True, eq=False)
 class Frame:
     """A computed Frame: per view its image with the value range it was coloured with
-    (``Solver.render``), and per Probe the waves along it, of the quantities that the views show."""
+    (``Solver.render``), and per Probe the waves along it, of the quantities that the views show.
+    Views that ask for the grid cells get those that the waves were computed on."""
 
     request: FrameRequest
     images: tuple[RenderedImage, ...]
     compute_time: float  # [s] seek and render on the worker
     samples: tuple[ProbeSamples, ...] = ()
+    # of the views that asked for them. None: the view is beside the Scene
+    cells: Mapping[Quantity, GridCells | None] = field(default_factory=dict)
 
 
 def render_frame(simulation, request: FrameRequest) -> Frame:
@@ -240,8 +245,13 @@ def draw_frame(solver: Solver, request: FrameRequest, start: float | None = None
         for view in request.views
     )
     samples = sample_probes(solver, request.probes, (view.quantity for view in request.views))
+    cells = {
+        view.quantity: cells_in_view(solver.medium, view.view)
+        for view in request.views
+        if view.with_cells
+    }
     compute_time = time.perf_counter() - start  # [s]
-    return Frame(request=request, images=images, compute_time=compute_time, samples=samples)
+    return Frame(request, images, compute_time, samples, cells)
 
 
 class FramePipeline:

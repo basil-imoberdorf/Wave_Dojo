@@ -22,6 +22,10 @@ stays grey.
 which also draws the Scene overlays and reports clicks). A Frame brings its value range along, so
 the colour bar in the header always belongs to the image below it.
 
+**The grid cells** (``show_grid_cells``) come with a Frame, too, but only on request: while the
+switch is off, no request asks for them and no ``CellsItem`` exists. A note in the corner of the
+plot says why none are to be seen.
+
 ``LinkedViews`` stacks the two views and keeps them at the same zoom. It shows a Project: its
 Scene's size and overlays, its Display settings, and Frames of it. The overlays are always the
 present Scene's, also over an Outdated Frame.
@@ -38,10 +42,12 @@ from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QGraphicsRectItem, QSplitter, QVBoxLayout, QWidget
 
 from wave_dojo.app import (
+    MINIMUM_CELL_WIDTH,
     BuilderItem,
     Edit,
     Frame,
     FrameRequest,
+    GridCells,
     NewNodeDrag,
     NodeGroup,
     NodePath,
@@ -50,6 +56,8 @@ from wave_dojo.app import (
     SimulationInputs,
     ViewRequest,
     WaveOrigin,
+    cell_width_on_screen,
+    cells_are_large_enough,
     colormap_of,
     enabled_probes,
     held_range,
@@ -58,6 +66,7 @@ from wave_dojo.app import (
     value_range_of,
 )
 from wave_dojo.app.number_text import MICROMETRE
+from wave_dojo.gui.grid_cells import CellsItem
 from wave_dojo.gui.node_dragging import NodeDragging
 from wave_dojo.gui.overlays import SceneOverlays
 from wave_dojo.gui.scene_plot import ScenePlot
@@ -260,6 +269,7 @@ class WaveView(QWidget):
         self._largest: float | None = None  # [-] |value| in the last image with the auto scale
         self.view_box.addItem(self.frame_item)
         self.plot_widget.frame_item = self.frame_item
+        self.cells_item: CellsItem | None = None  # only while the grid cells are switched on
         self._outline = QGraphicsRectItem()
         pen = QPen(SCENE_OUTLINE)
         pen.setCosmetic(True)  # one screen pixel wide at any zoom
@@ -270,6 +280,7 @@ class WaveView(QWidget):
 
     def set_scene(self, scene_size: tuple[float, float], cell_size: float) -> None:
         """Show a Scene of another size. The arguments are those of the class. The zoom stays."""
+        self._cell_size = cell_size  # [m]
         width, height = (size / MICROMETRE for size in scene_size)  # [µm]
         self.scene_rectangle = QRectF(0.0, 0.0, width, height)  # [µm]
         self._outline.setRect(self.scene_rectangle)
@@ -337,7 +348,32 @@ class WaveView(QWidget):
             colormap=colormap_of(project.display, self.quantity),
             value_range=value_range,
             scale_unit=unit,
+            with_cells=self.cells_item is not None
+            and cells_are_large_enough(project.scene.cell_size, self.scale() * MICROMETRE),
         )
+
+    def show_grid_cells(self, visible: bool) -> None:
+        """Show the grid cells of the Frames that follow, or remove them."""
+        if visible == (self.cells_item is not None):
+            return
+        if visible:
+            self.cells_item = CellsItem(self.frame_item)
+            self.plot_widget.note = self._note_about_cells
+        else:
+            self.cells_item.scene().removeItem(self.cells_item)
+            self.cells_item = self.plot_widget.note = None
+        self.plot_widget.viewport().update()
+
+    def _note_about_cells(self) -> str:
+        """Why the grid cells can't be seen, though they are switched on. Empty: they can."""
+        pixel_size = self.scale() * MICROMETRE  # [m]
+        if not cells_are_large_enough(self._cell_size, pixel_size):
+            factor = MINIMUM_CELL_WIDTH / cell_width_on_screen(self._cell_size, pixel_size)  # [-]
+            tenths = math.ceil(10 * factor - 1e-6)  # rounded up, but not for a rounding error
+            return f"Grid cells: zoom in {tenths / 10:.1f}×"
+        if self.frame_item.is_empty or self.frame_item.is_outdated:
+            return "Grid cells: they come with the new waves"
+        return ""
 
     def show_display(self, display: DisplaySettings) -> None:
         """Show the Display settings in the controls. The image and its colour bar follow with
@@ -347,10 +383,14 @@ class WaveView(QWidget):
             self.header.colour_bar.show_range(colormap_of(display, self.quantity), None)
 
     def show_frame(
-        self, image: RenderedImage, request: ViewRequest, origin: WaveOrigin | None
+        self,
+        image: RenderedImage,
+        request: ViewRequest,
+        origin: WaveOrigin | None,
+        cells: GridCells | None = None,
     ) -> None:
         """Show a rendered image, computed from ``origin``, and the value range it was coloured
-        with."""
+        with. The grid cells are None if the request didn't ask for them."""
         if not self.computed_from(None if origin is None else origin.inputs):
             self.outdated_since = -math.inf  # it gets no time in colour unless it is valid
         self.frame_origin = origin
@@ -364,6 +404,8 @@ class WaveView(QWidget):
             )
         x_min, y_min, x_max, y_max = (value / MICROMETRE for value in request.view)  # [µm]
         self.frame_item.set_frame(image.pixels, QRectF(x_min, y_min, x_max - x_min, y_max - y_min))
+        if self.cells_item is not None:
+            self.cells_item.show_cells(cells)
         self.header.colour_bar.show_range(request.colormap, image.value_range, request.scale_unit)
 
     def clear(self) -> None:
@@ -372,6 +414,8 @@ class WaveView(QWidget):
         self.outdated_since = None
         self._largest = None
         self.frame_item.clear()
+        if self.cells_item is not None:
+            self.cells_item.show_cells(None)
 
     def computed_from(self, inputs: SimulationInputs | None) -> bool:
         """Whether the image was computed from exactly these inputs."""
@@ -480,6 +524,11 @@ class LinkedViews(QSplitter):
         self.overlays.set_visible(visible)
         self._repaint()
 
+    def set_grid_cells_visible(self, visible: bool) -> None:
+        """Show or hide the grid cells in both views. They come with the next Frame."""
+        for view in self.views:
+            view.show_grid_cells(visible)
+
     def _repaint(self) -> None:
         for view in self.views:
             view.plot_widget.viewport().update()
@@ -560,7 +609,8 @@ class LinkedViews(QSplitter):
         way."""
         view_of = {view.quantity: view for view in self.views}
         for image, request in zip(frame.images, frame.request.views, strict=True):
-            view_of[request.quantity].show_frame(image, request, origin)
+            cells = frame.cells.get(request.quantity)
+            view_of[request.quantity].show_frame(image, request, origin, cells)
         self._grey_out()
         self.dragging.follow_frame()
         self.frame_shown.emit(frame, origin)
@@ -601,6 +651,8 @@ class LinkedViews(QSplitter):
         else:
             self._grey_timer.stop()
         if before != [view.frame_item.is_outdated for view in self.views]:
+            if self.field_view.cells_item is not None:
+                self._repaint()  # the note about the cells
             self.outdated_changed.emit()
 
     def clear(self) -> None:

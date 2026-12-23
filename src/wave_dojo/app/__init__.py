@@ -20,6 +20,8 @@ they start.
   and the Frames the worker computes for the views (``playback``).
 - ``probe_lines``, ``curve_numbers`` and ``curve_points``: what a Frame samples along the Probes,
   and what the Scope makes of it (``probes``).
+- ``GridCells`` and ``shaded_image``: the grid cells that the solver has loaded, and how they are
+  drawn (``grid_cells``).
 - ``colormap_table``: the RGBA lookup tables of the colormaps (``colormaps``).
 - ``value_range_of``, ``with_gain`` and others: the Gain, scale mode and colormap of each view, and
   the value range that follows from them (``display_scale``).
@@ -154,6 +156,13 @@ from wave_dojo.app.focal_points import (
     system_focal_points,
 )
 from wave_dojo.app.gpu_memory import NotEnoughGpuMemoryError, free_gpu_memory, gpu_memory_limit
+from wave_dojo.app.grid_cells import (
+    MINIMUM_CELL_WIDTH,
+    GridCells,
+    cell_width_on_screen,
+    cells_are_large_enough,
+    shaded_image,
+)
 from wave_dojo.app.node_dragging import (
     ROTATION_HANDLE_RADIUS,
     Grip,
@@ -239,6 +248,7 @@ __all__ = [
     "DISPLAY_PATH",
     "EDIT_DELAY",
     "MINIMUM_CELLS_PER_WAVELENGTH",
+    "MINIMUM_CELL_WIDTH",
     "PREVIEW_DELAY",
     "PREVIEW_INTERVAL",
     "ROTATION_HANDLE_RADIUS",
@@ -261,6 +271,7 @@ __all__ = [
     "Frame",
     "FramePipeline",
     "FrameRequest",
+    "GridCells",
     "Grip",
     "Leftover",
     "LensSystem",
@@ -303,6 +314,8 @@ __all__ = [
     "axis_line",
     "builder_node",
     "can_be_reversed",
+    "cell_width_on_screen",
+    "cells_are_large_enough",
     "cells_per_vacuum_wavelength",
     "cells_per_wavelength",
     "checkpoint_memory",
@@ -364,6 +377,7 @@ __all__ = [
     "scene_focal_marks",
     "scene_outlines",
     "selected_focal_marks",
+    "shaded_image",
     "shift_node",
     "simulation_inputs",
     "solver_gpu_memory",

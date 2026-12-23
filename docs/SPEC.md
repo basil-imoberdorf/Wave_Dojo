@@ -311,7 +311,7 @@ Dark theme throughout: the window background, panels, menus, dialogs and control
 - **File:** New, Open, Open Recent (the last 8 files opened or saved), Save, Save As, Quit. New, Open and Quit first ask "Save changes?" when the Scene or the Simulation settings differ from the saved file. Starting the application without a file opens a new Project.
   - **Examples** *(planned, WP3.14)*: the Projects in `examples/`. They open without a file, so Save asks for a name and can't overwrite them.
 - **Edit:** Undo, Redo, Rename (F2), Duplicate, Delete, Move up, Move down, Switch off or Switch on (H), Reverse, Detach from axis, and Remove axis, keep elements. All but the first two act on the selected node and are also the context menu of the Project tree.
-- **View:** show or hide each panel and view, fit the Scene, show or hide the Scene overlays, fullscreen (F11).
+- **View:** show or hide each panel and view, fit the Scene, show or hide the Scene overlays, show or hide the grid cells, fullscreen (F11).
 - **Help** *(planned, WP3.14)*: one window (F1) with the controls and the known limits (§1).
 - **Recovery copy:** after every edit the Project is also written to the user's local application folder. A normal exit removes the copy, and so does saving or undoing back to the saved state, as there is nothing to recover then. If one is left over from a crash, the next start offers to open it, to delete it, or to ask again next time. (A crash in the GPU driver ends the whole process.) An opened copy has unsaved changes, and Save writes to the file it came from. Every running copy of the application has its own recovery copy, and only those whose process has ended are offered.
 
@@ -435,6 +435,22 @@ A new item is named after its type with the lowest free number ("Lens 1").
 - **Afocal** (`app/ray_matrices.py`): rounded Gaps never make a telescope exactly afocal. It counts as afocal under two conditions. First, its focus is at least 2a²/λ away, with a the half width of the outgoing beam when the widest parallel beam enters that passes all clear apertures. Up to there, diffraction hides the focus (at most λ/4 of defocus, Rayleigh's limit). Second, angles grow by the same factor by which beams get narrower, within 10%, so that there is one magnification. The telescope of WP3.7 is afocal for Gaps from 324 to 335 µm. The magnification is that of angles, for light from the front, and negative if the image is upside down. A single Lens always shows its own values.
 - **Accuracy of the dot**, in % of f: for four Lenses (NA 0.2 to 0.4) and a mirror with Fresnel numbers a²/(λ f) of 8 or more (a: half aperture), the simulated focus is within 0.5% at 24 cells per wavelength, and 1.0% at 12. The Presets in a new Project have Fresnel numbers around 3, and the simulated focus lies 0.3 to 1.6% closer than the dot at 20 cells per wavelength, and 1.5 to 2.7% (about 0.9 µm at most) at the usual 10. Part of that is the grid. The rest is real and left out of the dot: the wave is weaker near the ends of a Line Source and along the rim of the glass. The brightness changes little over such a distance. **The Presets with conic surfaces** (WP3.9), both with an aperture angle far beyond that: for the Aspheric Lens (NA 0.5) the simulated focus lies 2.6% closer than the dot at 10 cells per wavelength, 1.5% at 12 and 0.9% at 24. For the Parabolic Mirror (60° at the rim) it is 0.35%, 0.24% and 0.05%. A Lens as strong as that with circles is 3.6% off at 10 and still 2.7% at 32, so there the dot itself is wrong by that much.
 - The mouse goes through the marks. While a node is dragged, they follow its outline.
+
+**Grid cells** (`app/grid_cells.py`). A switch in the View menu shows the cells that the solver computes on, in both views, as lines between them and a shading over the waves.
+- **They are the solver's own.** They are cut out of the Medium that the solver has loaded (§3.2), when a Frame is drawn, and nothing is rasterized for them. A cell (ix, iy) is drawn where it lies, from (ix, iy) dx to (ix + 1, iy + 1) dx. The waves on screen are interpolated between the cells' centres.
+- **From 8 logical pixels per cell on.** Below that, a note in the lower left corner of the view says how much further to zoom in ("Grid cells: zoom in 14.4×").
+- **The shading:**
+
+  | Cell | Drawn as |
+  |---|---|
+  | vacuum | only its lines |
+  | glass | grey, with an opacity of 0.7 (1 − 1/n²): 0.39 for n = 1.5. At a rim it is proportional to the area that is glass, because 1/n² is averaged by area. So a single grey can mean a weak glass or the rim of a strong one |
+  | reflective | opaque light and dark chequers, because u = 0 there. The outermost cells at a reflective Edge are reflective, too |
+  | absorbing | violet, however strong it is, over the grey of the glass that a part of it may be |
+
+- **The Sponge Layer isn't shown**, as in the images of the waves (§3.4).
+- **They belong to the waves on screen**, not to the present Scene. While a node is dragged, they stay as they are, like the waves. Once the waves are greyed out, the cells are gone, and the note says that they come with the new waves. Previews have them already. Without waves there are none.
+- The switch is off whenever the program starts: it isn't remembered, like that of the overlays. While it is off, no Frame asks for cells. It doesn't depend on the switch of the overlays: without the outlines, a rim can be seen better.
 
 **Mouse and keyboard**, the same in both views:
 - A click selects the topmost node: Sources, then Probes, then Optical Axes, each within 6 px of what is drawn, then the last Optical Element in tree order that contains the point. If there is none, an Optical Element whose outline is within 6 px, so that thin ones can be hit too. Edges are not hit.

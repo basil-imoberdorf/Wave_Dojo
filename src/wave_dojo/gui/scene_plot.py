@@ -27,6 +27,9 @@ that is where the button was pressed. ``point_below`` tells it where in the Scen
 **The hint** (``show_hint``) says what to do in a Scene without a Source. It is only painted, so the
 mouse goes through it.
 
+**The note** (``note``) is a short text in the lower left corner, asked for at every paint, because
+it depends on the zoom.
+
 **Tooltips.** Over an overlap icon, the tooltip names the two elements.
 
 **The keyboard during a drag.** The view takes it with the press, or when a Builder item sets off,
@@ -37,11 +40,12 @@ Losing the keyboard cancels it.
 """
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import pyqtgraph as pg
 from pyqtgraph.GraphicsScene.mouseEvents import MouseClickEvent
-from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QFocusEvent,
@@ -67,6 +71,7 @@ HINT_WIDTH = 560  # [px] at most, longer lines are broken
 HINT_MARGIN = 14  # [px] between the text and the border of its box
 HINT_HEIGHT = 0.12  # [-] of the plot: how far its box is from the top, off the centre line
 HINT_TITLE_SCALE = 1.4  # [-] size of the first line's letters
+NOTE_MARGIN = 6  # [px] around the note, inside its box and outside
 
 _LEFT = Qt.MouseButton.LeftButton
 _SHIFT, _ALT = Qt.KeyboardModifier.ShiftModifier, Qt.KeyboardModifier.AltModifier
@@ -133,6 +138,7 @@ class ScenePlot(pg.PlotWidget):
         self._moving_areas: list[QRect] = []  # [px] where the dragged outline was drawn last
         self.frame_item = None  # the FrameItem, once there is one
         self.hint: tuple[str, str] | None = None  # a title and a text
+        self.note: Callable[[], str] | None = None  # gives the note, or "" for none
         scene = self.scene()
         scene.setMoveDistance(DRAG_DISTANCE)
         scene.minDragTime = math.inf  # [s]
@@ -203,6 +209,7 @@ class ScenePlot(pg.PlotWidget):
         viewport, shown = self._viewport()
         self.overlay_image.paint(painter, viewport, shown.left(), shown.top(), rect)
         self._draw_hint(painter, shown)
+        self._draw_note(painter, shown)
         outline = self._dragging.outline
         self._moving_areas = outline.areas(viewport)
         if self._moving_areas:
@@ -248,6 +255,20 @@ class ScenePlot(pg.PlotWidget):
             painter.setFont(font)
             painter.drawText(QRect(left, top, text_width, part.height()), flags, text)
             top += part.height() + HINT_MARGIN // 2
+        painter.restore()
+
+    def _draw_note(self, painter: QPainter, shown: QRect) -> None:
+        text = "" if self.note is None else self.note()
+        if not text:
+            return
+        size = QFontMetrics(self.font()).size(Qt.TextFlag.TextSingleLine, text)
+        box = QRect(0, 0, size.width() + 2 * NOTE_MARGIN, size.height() + NOTE_MARGIN)
+        box.moveBottomLeft(shown.bottomLeft() + QPoint(NOTE_MARGIN, -NOTE_MARGIN))
+        painter.save()
+        painter.setFont(self.font())
+        painter.fillRect(box, HINT_FILL)
+        painter.setPen(HINT_TEXT)
+        painter.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
         painter.restore()
 
     def repaint_moving_outline(self) -> None:

@@ -333,6 +333,9 @@ class EditorWindow(QMainWindow):
         self.overlays_action.setCheckable(True)
         self.overlays_action.setChecked(True)
         self.overlays_action.toggled.connect(self.views.set_overlays_visible)
+        self.grid_cells_action = view_menu.addAction("&Grid cells")
+        self.grid_cells_action.setCheckable(True)
+        self.grid_cells_action.toggled.connect(self.views.set_grid_cells_visible)
         view_menu.addAction("F&ullscreen", QKeySequence(Qt.Key.Key_F11), self.toggle_fullscreen)
 
     def _connect_parts(self) -> None:

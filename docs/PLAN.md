@@ -1109,10 +1109,26 @@ Goal: build a real optical instrument with the mouse, and see what each of its p
   - All tests pass, and the targets of SPEC §8 hold.
 
 ### WP3.15: Show grid cells (optional)
-- [ ] **Status**: open
+- [x] **Status**: done (2026-12-23), before WP3.14 on purpose, so that its test run and review cover it
 - **Depends on:** WP3.9
 - **Deliverable:** at deep zoom, a switch in the View menu shows the cell grid, with each cell shaded by its Material as the solver holds it: glass cells are area-weighted mixes, reflective and absorbing ones a staircase (SPEC §3.2).
 - **Acceptance:** what is drawn is what the rasterizer gave to the solver, cell by cell. Switched off, it costs nothing.
+- **Notes:**
+  - **Built:** *Grid cells* in the View menu. How it behaves is in SPEC §6, *Grid cells*, and how it works in the docstring of `app/grid_cells.py`. A `ViewRequest` can ask for the cells (`with_cells`), and the Frame brings them (`Frame.cells`), cut out of `solver.medium` on the worker's thread. `CellsItem` (`gui/grid_cells.py`) draws them over the image, below the overlays.
+  - **Acceptance:**
+    - **Cell by cell:** `test_a_frame_brings_the_cells_that_the_solver_has_loaded` compares the Frame's cells with the CudaSolver's Medium and with the rasterizer's arrays, bit for bit. `test_what_is_drawn_is_what_the_solver_holds_cell_by_cell` compares the colours on the screen with the Medium, for every cell in both views, in all four quarters of the cell. So neither an exchange of up and down nor a shift by half a cell can pass. `test_a_cell_is_where_the_rasterizer_put_it` checks both with single cells, without Qt.
+    - **Switched off, it costs nothing:** no request asks for cells, so the worker never looks at the Medium, and the plot has no item for them (`test_switched_off_nothing_of_it_exists`, `test_without_the_switch_nobody_asks_for_the_cells`). What is left is a few comparisons with None or False per Frame. No time was measured.
+  - **It needs no GPU memory and no call of the GPU:** the Medium's arrays are in host memory. At 8 pixels per cell, a screen of 2560 × 1440 has at most 58,000 cells, 0.5 MB to copy per Frame. While it plays, the same cells aren't shaded again.
+  - **Decided here:** all that SPEC §6 says about it, as the plan had only the deliverable. In short: from 8 pixels per cell, both views, off at every start, gone while the waves are greyed out. Glass is grey by 1 − 1/n², reflective cells are chequered, absorbing ones violet. *To change the looks:* the constants at the top of `app/grid_cells.py`.
+    - Reflective cells were plain grey at first. On Red-White-Blue that looked like glass over u = 0, hence the chequers.
+    - All absorbers have the same violet, so the strength of σ can't be read off.
+    - No keyboard shortcut.
+  - **Looked at** in the real window with real waves: a Lens rim, a mirror 0.15 µm thick and an absorber, at 8 and 14 pixels per cell, on Wildfire with Magma and on Red-White-Blue with Viridis. The staircases and the waves are both clear. The mixtures at the rim of a Lens are subtle, and clearer with the overlays hidden. Nothing on stderr. The mouse was never needed.
+  - **Tests:** the new files and the affected ones (all `test_gui_*`, and those of playback, Previews, Probes, the display scale, the controller, the Simulation and the worker), without `performance`: 716 passed.
+  - **Not tested:** Frames per second with the switch on, other screen scalings than 100%.
+  - **For WP3.14:** the README and F1 don't mention the switch yet. The 60 Frames per second of SPEC §8 count with the switch off. A look at playback with it on, at 8 pixels per cell in fullscreen, would be good.
+  - **For the trial by hand:** zoom to the rim of a Lens and switch it on. Does it show what "area-weighted" and "staircase" mean? Is 8 pixels per cell the right limit?
+  - **Dimensional check:** place of a cell: (view edge − origin) [m] / dx [m] = [–], and back · dx = [m]. Width on screen: dx [m] / zoom [m/px] = [px]. Opacity: 1 − 1/n² [–]. Only the sign of σ [1/s] is used.
 
 ## M4: Colour and accuracy upgrades (outline)
 
