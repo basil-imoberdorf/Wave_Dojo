@@ -15,6 +15,7 @@ from wave_dojo.app import (
     NodeGroup,
     NodePath,
     add_node,
+    automatic_colour,
     builder_node,
     derived_values,
     new_project,
@@ -24,6 +25,7 @@ from wave_dojo.app import (
 )
 from wave_dojo.app.diffraction_orders import MOST_ORDERS, highest_order, order_angle
 from wave_dojo.model import (
+    SPECTRUM,
     AxisEntry,
     CustomIndexMaterial,
     OpticalAxis,
@@ -32,6 +34,7 @@ from wave_dojo.model import (
 )
 
 WAVELENGTH = 550e-9  # [m]
+RED, GREEN, BLUE = 630e-9, 532e-9, 467e-9  # [m]
 GRATING = NodePath(NodeGroup.OPTICAL_ELEMENTS, 0)
 GLASS = CustomIndexMaterial(refractive_index=1.5)
 EVERYWHERE = 1e-9  # [m] how exactly a ray has to end on the border
@@ -227,3 +230,62 @@ def test_a_grating_that_is_off_has_no_warnings():
     fine = grating(spacing=0.3e-6, slit_width=0.15e-6)
     assert len(derived(fine)[2]) == 2
     assert derived(replace(fine, enabled=False))[2] == ()
+
+
+# ============================================
+# SEVERAL WAVELENGTHS
+# ============================================
+
+
+def in_white_light(node, *emitted):
+    """The Project with a beam that emits the Spectrum, or one for each of these wavelengths [m]."""
+    project = project_with(node)
+    for wavelength in emitted or (SPECTRUM,):
+        beam = builder_node(BuilderItem.GAUSSIAN_BEAM, project.scene, 5e-6, 16.5e-6)
+        project = add_node(project, replace(beam, wavelength=wavelength)).project
+    return project
+
+
+def test_every_wavelength_in_use_has_its_rays_in_its_colour():
+    """Order 0 goes straight on for all of them, so it is one ray, and white."""
+    scene = in_white_light(grating(angle=0.3)).scene
+    rays = selected_order_rays(scene, GRATING)
+    assert len(rays) == 2 * (1 + 3 * 2)
+    for is_reflected in (False, True):
+        side = [ray for ray in rays if ray.is_reflected is is_reflected]
+        (straight,) = (ray for ray in side if ray.order == 0)
+        assert straight.wavelengths == (RED, GREEN, BLUE) and straight.colour == "#ffffff"
+        first = {ray.wavelengths: ray for ray in side if ray.order == 1}
+        assert set(first) == {(RED,), (GREEN,), (BLUE,)}
+        for (wavelength,), ray in first.items():
+            assert math.sin(ray.angle) == pytest.approx(wavelength / 0.8e-6)
+            assert ray.colour == automatic_colour(wavelength)
+    assert "light of 0.63, 0.532 and 0.467 µm that arrives" in straight.text
+    assert "light of 0.467 µm that arrives" in first[(BLUE,)].text
+    assert "at 35.7° to the axis" in first[(BLUE,)].text
+
+
+def test_the_wavelength_of_the_only_source_counts_and_not_the_design_wavelength():
+    scene = in_white_light(grating(), BLUE).scene
+    assert {ray.wavelengths for ray in selected_order_rays(scene, GRATING)} == {(BLUE,)}
+
+
+def test_an_order_that_only_short_waves_have():
+    project = in_white_light(grating(spacing=0.5e-6, slit_width=0.25e-6, material=GLASS))
+    rays = selected_order_rays(project.scene, GRATING)
+    assert [ray.wavelengths for ray in rays if ray.order] == [(BLUE,)] * 2
+    result = derived_values(project, GRATING, "")
+    orders = {value.label: value.text for value in result.values if "Order" in value.label}
+    assert orders == {"Order ±1, 0.467 µm": "±69.1°"}
+    assert any("(0.63 and 0.532 µm), so this light isn't split" in text for text in result.warnings)
+
+
+def test_the_panel_lists_the_angles_of_every_wavelength():
+    result = derived_values(in_white_light(grating()), GRATING, "")
+    orders = {value.label: value.text for value in result.values if "Order" in value.label}
+    assert orders == {
+        "Order ±1, 0.63 µm": "±52°",
+        "Order ±1, 0.532 µm": "±41.7°",
+        "Order ±1, 0.467 µm": "±35.7°",
+    }
+    assert "light of 0.63, 0.532 and 0.467 µm that arrives" in result.notes[0]

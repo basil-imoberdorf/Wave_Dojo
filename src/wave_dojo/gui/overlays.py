@@ -39,10 +39,13 @@ at the same place. It turns with its element. That of a virtual Focal point is d
   make room for each other (``_labels``), first above the mark, then below it, then further away
   with a line to it.
 - A tooltip explains each mark (``texts_at``).
+- *Of each wavelength in use* (``app/chromatic_shift.py``), the selected node has a crosshair of
+  half the size, in the colour of the light. It fits into the open middle of the pink one. Its
+  tooltip names the wavelength.
 
 **Rays of the orders** (``app/diffraction_orders.py``) leave a selected Diffraction grating, thin
-and in the cyan of light, below all outlines. A tooltip names the order. While the grating is
-dragged, ``MovingOutline`` draws them.
+and in the colours of the light, below all outlines. A tooltip names order and wavelength. While the
+grating is dragged, ``MovingOutline`` draws them.
 
 **Docking signs** (``app/contacts.py``) cross the edge where two neighbours on an Optical Axis
 touch: "=" where they are cemented, "≠" where their surfaces don't match. While an element is
@@ -95,6 +98,7 @@ from wave_dojo.app import (
     edge_outlines,
     focal_marks,
     handles,
+    line_colour,
     node_outlines,
     order_rays,
     overlap_texts,
@@ -104,8 +108,10 @@ from wave_dojo.app import (
     scene_outlines,
     selected_focal_marks,
     selected_order_rays,
+    selected_wavelength_marks,
+    wavelength_marks,
 )
-from wave_dojo.app.overlays import Line, all_pieces_within
+from wave_dojo.app.overlays import Line, all_pieces_within, pieces_within
 from wave_dojo.app.snapping import Attraction, reflected_focal_marks
 from wave_dojo.model import OpticalAxis, Project, Scene
 from wave_dojo.raster import OverlapPlace, overlap_places
@@ -166,6 +172,10 @@ CROSSHAIR_ARM = 8.0  # [px] length of an arm
 VIRTUAL_DASH = 2.7  # [px] a dashed arm is a dash, a space and a dash of this length
 FOCUS_DOT_RADIUS = 2.7  # [px]
 SELECTED_MARK_GROWTH = 1.3  # [-] marks of the selected node are larger by this factor
+LIGHT_MARK_SIZE = 0.5  # [-] the crosshairs of single wavelengths are smaller by this factor
+VIEW_COUNT = 2  # [-] Field and Intensity
+# [px] a whole number of device pixels at every usual scale of a screen: 1.25, 1.5, 1.75
+PICTURE_MARGIN = 4
 MARK_MARGIN = 21.0  # [px] a mark reaches no further from its point
 MARK_REACH = 9.0  # [px] the tooltip of a mark appears from this far away
 LABEL_FONT_SIZE = 12  # [px]
@@ -176,7 +186,7 @@ LABEL_DISTANCE = 19.0  # [px] from the mark to the box of its label
 LABEL_ROWS = 4  # [-] above the mark, and as many below
 LABEL_FILL = QColor(0, 0, 0, 200)
 PINK_LABEL_COLOUR = QColor(255, 150, 215)  # lighter than the marks, to be read more easily
-RAY_COLOUR = QColor(0, 230, 255, 200)  # that of light, a little fainter than a Source
+RAY_OPACITY = 200  # [-] of 255: a ray is a little fainter than a Source
 RAY_HALO_COLOUR = QColor(0, 0, 0, 110)
 RAY_WIDTH = 1.2  # [px]
 RAY_REACH = 5.0  # [px] the tooltip of a ray appears from this far away
@@ -208,6 +218,7 @@ class SceneOverlays:
         self._outlines: tuple[float, tuple[Outline, ...]] | None = None  # (pixel size [m], they)
         self._marks: tuple[FocalMark, ...] | None = None  # those that always show
         self._selected_marks: tuple[FocalMark, ...] | None = None
+        self._light_marks: tuple[FocalMark, ...] | None = None
         self._order_rays: tuple[OrderRay, ...] | None = None
         self._overlaps: tuple[OverlapPlace, ...] | None = None
         self._contacts: tuple[Contact, ...] | None = None
@@ -222,13 +233,13 @@ class SceneOverlays:
         previous, self._project = self._project, project
         if project.scene is not previous.scene:  # a change of the Display settings keeps the Scene
             self._outlines = self._marks = self._selected_marks = None
-            self._overlaps = self._contacts = self._order_rays = None
+            self._overlaps = self._contacts = self._order_rays = self._light_marks = None
             self.revision += 1
 
     def show_selection(self, selection: NodePath | None) -> None:
         if selection != self.selection:
             self.selection = selection
-            self._selected_marks = self._order_rays = None
+            self._selected_marks = self._order_rays = self._light_marks = None
             self.revision += 1
 
     def show_dragging(self, dragging: bool) -> None:
@@ -274,6 +285,14 @@ class SceneOverlays:
         if self.dragging:
             return tuple(mark for mark in self._marks if mark.path != self.selection)
         return (*self._marks, *self._selected_marks)
+
+    def light_marks(self) -> tuple[FocalMark, ...]:
+        """The crosshairs of single wavelengths of the selected node, unless it is dragged."""
+        if self.dragging:
+            return ()
+        if self._light_marks is None:
+            self._light_marks = selected_wavelength_marks(self._project.scene, self.selection)
+        return self._light_marks
 
     def order_rays(self) -> tuple[OrderRay, ...]:
         """The rays of the selected Diffraction grating, unless it is dragged."""
@@ -322,7 +341,15 @@ class SceneOverlays:
             for contact, sign_x, sign_y in placed_signs(self.contacts(), pixel_size)
             if is_near(sign_x, sign_y, SIGN_LENGTH / 2)
         ]
-        marks = [mark.text for mark in self.marks() if is_near(mark.x, mark.y, MARK_REACH)]
+        marks = [
+            mark.text
+            for marks, reach in (
+                (self.marks(), MARK_REACH),
+                (self.light_marks(), MARK_REACH * LIGHT_MARK_SIZE),
+            )
+            for mark in marks
+            if is_near(mark.x, mark.y, reach)
+        ]
         distances = {
             Line(np.array([ray.start, ray.end])).distance_to(x, y): ray.text
             for ray in self.order_rays()
@@ -448,13 +475,28 @@ class OverlayImage:
         draw_order_rays(painter, overlays.order_rays(), viewport)
         draw_outlines(painter, outlines, viewport, selection, _group_colours(marks))
         draw_contacts(painter, overlays.contacts(), viewport)
-        draw_focal_marks(painter, marks, viewport, selection)
+        draw_focal_marks(painter, (*marks, *overlays.light_marks()), viewport, selection)
         _draw_overlap_icons(painter, viewport, overlays.overlaps())
         overlays.draw_handles(painter, viewport)
         painter.end()
         image.setDevicePixelRatio(1.0)  # from here on, only copied
         self._tiles = _tiles_in_use(image)
         self.draw_count += 1
+
+
+def _place_in(picture: Viewport, view: Viewport) -> QPointF | None:
+    """Where a view begins in a picture [px], rounded to the device's pixels, or None if the picture
+    doesn't show all of it at the same scale."""
+    if picture.pixel_ratio != view.pixel_ratio or not math.isclose(
+        picture.pixel_size, view.pixel_size, rel_tol=1e-9
+    ):
+        return None
+    ratio = view.pixel_ratio
+    x = round((view.left - picture.left) / view.pixel_size * ratio) / ratio  # [px]
+    y = round((picture.top - view.top) / view.pixel_size * ratio) / ratio  # [px]
+    fits_x = 0 <= x <= picture.size[0] - view.size[0]
+    fits_y = 0 <= y <= picture.size[1] - view.size[1]
+    return QPointF(x, y) if fits_x and fits_y else None
 
 
 class MovingOutline:
@@ -469,24 +511,45 @@ class MovingOutline:
         # (pixel size [m], those of the node, those of what moves with it)
         self._outlines: tuple[float, tuple[Outline, ...], tuple[Outline, ...]] | None = None
         self._marks: tuple[FocalMark, ...] = ()
+        self._light_marks: tuple[FocalMark, ...] = ()
         self._order_rays: tuple[OrderRay, ...] = ()
         self._contacts: tuple[Contact, ...] = ()
+        # what a grating looks like, with what each picture shows, and memory for more of them
+        self._pictures: list[tuple[Viewport, QImage]] = []
+        self._spare_images: list[QImage] = []
+        self.picture_count = 0  # [-] for tests: how often such a picture was drawn
 
     def show(self, path: NodePath, placement: Placement, scene: Scene) -> None:
         """Draw a node, which needn't be in the Scene, at a placement."""
         self._moving = (path, placement, scene)
         self._outlines = None
+        self._forget_pictures()
         wavelength = scene.design_wavelength  # [m]
         self._marks, self._contacts = placement.marks, placement.contacts
         if self._marks is None:
             self._marks = focal_marks(placement.node, path, wavelength)
+        place = placement.axis_place
+        self._light_marks = wavelength_marks(
+            placement.node if place is None else place.axis,
+            path,
+            scene,
+            placement.flat_sides,
+            None if place is None else place.index,
+        )
         self._order_rays = order_rays(placement.node, path, scene)
         if isinstance(placement.node, OpticalAxis):
             self._contacts = axis_contacts(placement.node, path, wavelength)
 
     def clear(self) -> None:
         self._moving = self._outlines = None
-        self._marks = self._contacts = self._order_rays = ()
+        self._marks = self._light_marks = self._contacts = self._order_rays = ()
+        self._pictures.clear()
+        self._spare_images.clear()
+
+    def _forget_pictures(self) -> None:
+        images = [image for _, image in self._pictures]
+        self._spare_images = [*images, *self._spare_images][:VIEW_COUNT]
+        self._pictures.clear()
 
     def _outlines_at(self, pixel_size: float) -> tuple[tuple[Outline, ...], tuple[Outline, ...]]:
         """The outlines of the node, and those of what moves with it."""
@@ -533,6 +596,49 @@ class MovingOutline:
         """The painter's coordinates are logical pixels from the viewport's top left corner."""
         if self._moving is None:
             return
+        if not self._order_rays:
+            self._draw(painter, viewport)
+            return
+        # A grating has many bars and rays: 100 slits in the light of three wavelengths take 5 ms,
+        # and in both views that left no time for 60 Frames per second. So it is drawn once for
+        # both. They may show the Scene half a pixel apart, and then the lines are off by that
+        for shown, picture in self._pictures:
+            corner = _place_in(shown, viewport)
+            if corner is not None:
+                painter.drawImage(-corner, picture)
+                return
+        if len(self._pictures) >= VIEW_COUNT:  # the views were moved or zoomed meanwhile
+            self._forget_pictures()
+        margin = PICTURE_MARGIN * viewport.pixel_size  # [m]
+        width, height = viewport.size
+        wider = replace(
+            viewport,
+            left=viewport.left - margin,
+            top=viewport.top + margin,
+            size=(width + 2 * PICTURE_MARGIN, height + 2 * PICTURE_MARGIN),
+        )
+        picture = self._picture(wider)
+        self._pictures.append((wider, picture))
+        painter.drawImage(QPointF(-PICTURE_MARGIN, -PICTURE_MARGIN), picture)
+
+    def _picture(self, viewport: Viewport) -> QImage:
+        """What ``_draw`` draws, on a transparent ground."""
+        ratio = viewport.pixel_ratio
+        size = QSize(*(round(length * ratio) for length in viewport.size))  # [px] device pixels
+        # new memory takes longer to fill than to draw in
+        image = self._spare_images.pop() if self._spare_images else QImage()
+        if image.size() != size:
+            image = QImage(size, QImage.Format.Format_ARGB32_Premultiplied)
+        image.setDevicePixelRatio(ratio)
+        image.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(image)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        self._draw(painter, viewport)
+        painter.end()
+        self.picture_count += 1
+        return image
+
+    def _draw(self, painter: QPainter, viewport: Viewport) -> None:
         path, placement, _ = self._moving
         draw_order_rays(painter, self._order_rays, viewport)
         guide = self._guide_line(viewport.pixel_size)
@@ -548,7 +654,7 @@ class MovingOutline:
         draw_outlines(painter, others, viewport)
         draw_outlines(painter, outlines, viewport, path, _group_colours(self._marks))
         draw_contacts(painter, self._contacts, viewport)
-        draw_focal_marks(painter, self._marks, viewport, path)
+        draw_focal_marks(painter, (*self._marks, *self._light_marks), viewport, path)
         for points in self._snap_lines():
             _draw_snap_dot(painter, viewport.to_pixels(points)[0])
         for points in self._snap_rings():
@@ -582,9 +688,10 @@ class MovingOutline:
         if placement.rotation_handle is not None:
             groups.append(np.array([placement.rotation_handle]))
         areas = [viewport.bounds(points, MOVING_MARGIN) & everything for points in groups]
-        for mark in _marks_in(self._marks, viewport):
+        marks = (*self._marks, *self._light_marks)
+        for mark in _marks_in(marks, viewport):
             areas.append(viewport.bounds(np.array([(mark.x, mark.y)]), MARK_MARGIN) & everything)
-        for label in _labels(self._marks, viewport):
+        for label in _labels(marks, viewport):
             areas.append(label.area.toAlignedRect() & everything)
         for _, x, y in placed_signs(self._contacts, viewport.pixel_size):
             areas.append(viewport.bounds(np.array([(x, y)]), SIGN_MARGIN) & everything)
@@ -665,7 +772,9 @@ def _crosshair(centre: QPointF, angle: float, size: float, dashed: bool) -> QPai
 
 
 def _mark_colour(mark: FocalMark) -> QColor:
-    """Paler for a virtual one."""
+    """Paler for a virtual one, unless it has the colour of its light."""
+    if mark.wavelength is not None:
+        return QColor(line_colour(mark.colour))
     virtual = mark.kind is MarkKind.VIRTUAL_FOCAL_POINT
     if mark.group is None:
         return VIRTUAL_MARK_COLOUR if virtual else MARK_COLOUR
@@ -826,14 +935,22 @@ def draw_focal_marks(
     selection: NodePath | None = None,
 ) -> None:
     """Draw crosshairs and dots with their halos, those of the selected node on top and larger, and
-    then the names. A dot comes above a crosshair. The painter's coordinates are those of
-    ``draw_outlines``."""
+    then the names. A dot comes above a crosshair, and those of single wavelengths come last. The
+    painter's coordinates are those of ``draw_outlines``."""
     shown = _marks_in(marks, viewport)
-    shown.sort(key=lambda mark: (mark.path == selection, mark.kind is MarkKind.EXPECTED_FOCUS))
+    shown.sort(
+        key=lambda mark: (
+            mark.wavelength is not None,
+            mark.path == selection,
+            mark.kind is MarkKind.EXPECTED_FOCUS,
+        )
+    )
     for mark in shown:
         (centre,) = viewport.to_pixels(np.array([(mark.x, mark.y)]))  # [px]
         is_selected = mark.path == selection and mark.group is None
         size = SELECTED_MARK_GROWTH if is_selected else 1.0  # [-]
+        if mark.wavelength is not None:
+            size = LIGHT_MARK_SIZE
         mark_colour = _mark_colour(mark)
         if mark.kind is MarkKind.EXPECTED_FOCUS:
             radius = FOCUS_DOT_RADIUS * size  # [px]
@@ -857,20 +974,28 @@ def draw_focal_marks(
 def draw_order_rays(painter: QPainter, rays: tuple[OrderRay, ...], viewport: Viewport) -> None:
     """Draw the rays of a Diffraction grating's orders. The painter's coordinates are those of
     ``draw_outlines``."""
-    lines = [Line(np.array([ray.start, ray.end])) for ray in rays]  # [m]
-    pieces = all_pieces_within(lines, viewport.rectangle(CLIP_MARGIN))
-    polygons = viewport.all_to_pixels([piece.points for piece in pieces])
     # Not as one path: Qt looks for every crossing in it, which took 24 ms for 42 rays that all
     # meet in one point
-    segments = [QLineF(polygon.at(0), polygon.at(1)) for polygon in polygons]
-    for colour, width in (
-        (RAY_HALO_COLOUR, RAY_WIDTH + 2 * HALO_WIDTH),
-        (RAY_COLOUR, RAY_WIDTH),
-    ):
+    segments: dict[str, list[QLineF]] = {}  # [px] by colour
+    points, colours = [], []  # [m] both ends of what the picture shows of each ray
+    for ray in rays:
+        line = Line(np.array([ray.start, ray.end]))
+        for piece in pieces_within(line, viewport.rectangle(CLIP_MARGIN)):
+            points.append(piece.points)
+            colours.append(ray.colour)
+    for colour, polygon in zip(colours, viewport.all_to_pixels(points), strict=True):
+        segments.setdefault(colour, []).append(QLineF(polygon.at(0), polygon.at(1)))
+    halos = [segment for of_a_colour in segments.values() for segment in of_a_colour]
+    drawn = [(RAY_HALO_COLOUR, RAY_WIDTH + 2 * HALO_WIDTH, halos)]
+    for name, of_a_colour in segments.items():
+        colour = QColor(line_colour(name))
+        colour.setAlpha(RAY_OPACITY)
+        drawn.append((colour, RAY_WIDTH, of_a_colour))
+    for colour, width, segments_of_it in drawn:
         pen = _pen(colour, width)
         pen.setCapStyle(Qt.PenCapStyle.FlatCap)
         painter.setPen(pen)
-        painter.drawLines(segments)
+        painter.drawLines(segments_of_it)
 
 
 def _draw_overlap_icons(

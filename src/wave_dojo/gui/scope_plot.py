@@ -10,12 +10,13 @@ plot has pixels.
 **The value under the cursor** is that of the curve that passes closest to it, at the position of
 the cursor. It is read again at every repaint, so it follows the waves under a cursor at rest.
 
-The colours of the Probes are those of their lines in the views (``overlays.PROBE_COLOURS``). Text
-has the usual text colours, with a coloured mark beside it.
+The colours of the Probes are those of their lines in the views (``overlays.PROBE_COLOURS``), and
+the curves of single wavelengths have those of their light (``light_colours.line_colour``). Text has
+the usual text colours, with a coloured mark beside it.
 """
 
 import math
-from dataclasses import dataclass
+from dataclasses import KW_ONLY, dataclass
 
 import numpy as np
 from pyqtgraph.functions import arrayToQPolygonF
@@ -72,7 +73,7 @@ def micrometres(length: float) -> str:
 
 @dataclass(frozen=True, eq=False)
 class Curve:
-    """One Probe in one plot."""
+    """One Probe in one plot, or one wavelength along it."""
 
     name: str
     colour: QColor
@@ -346,9 +347,11 @@ def _tick_text(value: float, decimals: int) -> str:
 
 @dataclass(frozen=True)
 class ProbeRow:
-    """What the table says about one Probe."""
+    """What the table says about one Probe, or about one wavelength along it."""
 
     name: str
+    light: str = ""  # its wavelength, "0.63 µm". "": all waves together
+    _: KW_ONLY
     colour: QColor
     numbers: CurveNumbers | None  # its peak [-] in units of A_max². None: there is no Intensity
     outside: bool = False  # the Probe lies outside the Scene
@@ -438,7 +441,10 @@ class ProbeTable(QWidget):
             painter.fillRect(swatch, row.colour)
             name_left = swatch.right() + 2 * SPACING  # [px]
             room = max(names_end - name_left, 0)  # [px]
-            name = metrics.elidedText(row.name, Qt.TextElideMode.ElideRight, room)
+            # the wavelength is never cut, as it tells the rows of a Probe apart
+            taken = metrics.horizontalAdvance(f", {row.light}") if row.light else 0  # [px]
+            name = metrics.elidedText(row.name, Qt.TextElideMode.ElideRight, max(room - taken, 0))
+            name = ", ".join(filter(None, (name, row.light)))
             painter.setPen(STRONG_TEXT_COLOUR)
             painter.drawText(QRect(name_left, top, room, height), at_the_left, name)
             painter.setPen(OUTDATED_COLOUR if self.outdated else STRONG_TEXT_COLOUR)

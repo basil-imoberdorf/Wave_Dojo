@@ -127,12 +127,33 @@ class FakeWorker:
                     )
                     for view in request.views
                 },
+                {
+                    view.quantity: tuple(
+                        share
+                        * self.samples(
+                            request.step_number,
+                            line.start,
+                            line.end,
+                            line.sample_count,
+                            view.quantity,
+                        )
+                        for share in self.shares(len(line.wavelengths))
+                    )
+                    for view in request.views
+                    if line.wavelengths
+                },
             )
             for line in request.probes
         )
         future: Future = Future()
         future.set_result(Frame(request, images, compute_time=0.0, samples=samples))
         return future
+
+    @staticmethod
+    def shares(wavelength_count: int) -> list[float]:
+        """What each wavelength has of the made-up wave [-]: the first the least, 1 in all."""
+        total = wavelength_count * (wavelength_count + 1) / 2
+        return [(index + 1) / total for index in range(wavelength_count)]
 
     @staticmethod
     def samples(step_number: int, start, end, sample_count: int, quantity) -> np.ndarray:

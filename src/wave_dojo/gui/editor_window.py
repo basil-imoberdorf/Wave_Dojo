@@ -564,6 +564,7 @@ class EditorWindow(QMainWindow):
         if change & (Change.OPENED | Change.SCENE | Change.SELECTION):
             # at once, as the old path may lead nowhere now, and a progress bar paints immediately
             self.views.show_selection(self.document.selection)
+            self.scope.show_selection()
         if change & (Change.OPENED | Change.DISPLAY):
             self._show_display()
         if change & (Change.OPENED | Change.HISTORY):

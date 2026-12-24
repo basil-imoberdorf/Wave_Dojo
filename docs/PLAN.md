@@ -187,7 +187,7 @@ Goal: **a white beam, made of red, green and blue, hits a grating and a prism si
 | WP4.4b One run per wavelength | done | Every wavelength has its own n on screen. K wavelengths take K times the time and the memory, 62 Frames/s with three at 2048² |
 | WP4.5 The Spectrum | done | The wavelengths of the Scene, their colours, the choice on the Source. The views don't show the colours yet |
 | WP4.6 Colours of light | done | Both views show each wavelength in its colour, preselected with several. 62 Frames/s with three at 2048² |
-| WP4.7 Marks and Scope per wavelength | not started | Coloured crosshairs, chromatic shift, curves per wavelength |
+| WP4.7 Marks and Scope per wavelength | done | Rays, angles, crosshairs and Scope curves for each wavelength, the chromatic shift. Dragging a grating is even again: 95% under 17 ms |
 | WP4.8 Examples and acceptance | not started | Example, help, README, trial by the user |
 
 **Decided with the user**
@@ -544,7 +544,7 @@ Goal: **a white beam, made of red, green and blue, hits a grating and a prism si
   - **Tests:** the 3,860 tests without `performance` ran in eight parallel groups (2:10 minutes), and five failed: a limit in a new test and the tie, both corrected, and two that depend on time, which failed only under full load (the race of WP4.3, and `test_the_cells_go_with_the_waves_they_belong_to`). All pass when repeated. Of the 78 with `performance` (7:20 minutes), 77 passed. `test_edits_in_quick_succession…` saw 25 MB *less* GPU memory in use afterwards, which counts all programs. Alone it passed three times out of three, with at most 0.7 MB.
 
 ### WP4.7: Marks and Scope per wavelength
-- [ ] **Status**: not started
+- [x] **Status**: done 2026-12-24
 - **Depends on:** WP4.2, WP4.6
 - **Deliverables:**
   1. **Grating:** its rays and its list of angles for every wavelength in use, in the colours of the light.
@@ -558,6 +558,29 @@ Goal: **a white beam, made of red, green and blue, hits a grating and a prism si
   - Behind a grating, the peaks in the Scope lie where sin θ = m λ/d puts them, within 0.5°, for all three wavelengths.
   - The chromatic shift equals the one calculated by hand from n(λ), within 10⁻¹² m.
   - No drag gets slower than 60 Frames per second.
+- **Notes:**
+  - **Built:** `app/chromatic_shift.py` has the Focal points of each wavelength (`light_foci`) and their crosshairs. `order_rays` gives rays for every wavelength in use, and `Waves.sample_line_of_each` samples each wave alone for the Scope. Behaviour is in SPEC §6, and the help has a paragraph on each of the three.
+  - **Acceptance:**
+    - Peaks in the Scope 40 µm behind the grating from the Builder (24 slits, d = 0.8 µm), against sin θ = λ/d: 51.78° (51.95°) for 630 nm, 41.77° (41.68°) for 532 nm, 35.70° (35.71°) for 467 nm. At most 0.17° off.
+    - The Chromatic shift is within 10⁻¹² m of the lensmaker's equation, written out in the test, for N-BK7, N-SF11 and a Custom n with V = 10, for light from both sides.
+    - Drags at 2048² with white light, both views in colour, offscreen on an idle GPU: 62.6 to 62.8 Frames/s with a grating of 100 slits (95% of the intervals under 16.9 to 17.2 ms), and 62.5 to 62.7 with a Lens and its crosshairs (under 18.1 ms).
+  - **The acceptance needs a wide, collimated beam.** With a waist of 5 µm it holds at 30 and 40 µm behind the grating. At 20 µm the orders still overlap (up to 1.3° off). With a waist of 2.5 to 3 µm the peak of red lies 0.6 to 1.2° too low, as a narrow beam holds many directions.
+  - **Uneven Frames while a grating is dragged (open since WP4.5): cause found.** The interface thread was full. The picture of a grating (its bars, one by one, and its rays) takes about 5 ms, and both views drew it anew for every Frame. With three wavelengths that left 55 Frames/s, in bursts 54 ms apart. Now it is drawn once and copied into both views (`MovingOutline.paint`). The views can show the Scene half a pixel apart, so in one of them the moving lines may be off by up to half a pixel, only during the drag. Joining the bars into longer paths, and a shorter switch interval of Python's threads, didn't help.
+  - **Limit:** if the splitter makes the views differ in height by more than a few pixels, each has its own picture again, and a grating with many slits in white light may fall below 60 Frames/s. Not measured.
+  - **Decided here, beyond the text above:**
+    - The rays and angles of a grating are for the wavelengths *in use*, no longer always for the Design Wavelength. They differ if the only Source has a wavelength of its own.
+    - Order 0 is one ray in the mixed colour, not three on top of each other.
+    - A single wavelength in use that isn't the Design Wavelength has crosshairs, too. Without dispersion there are none, as all would lie in one place.
+    - The Chromatic shift is that between the longest and the shortest wavelength (GLOSSARY), without a sign. If it differs for light from the front and the rear, the panel has a row for each.
+    - Blue lines are made lighter on the dark ground (#0000ff becomes about #4c4cff). The button of the Scope isn't remembered.
+  - **Seen in pictures from an offscreen window:** the rays can be told apart on beams of the same colour, thanks to their dark halos, and red, green and blue crosshairs from the pink one by their size. In the Scope, blue is readable. **The user hasn't looked at it yet.**
+  - **For WP4.8:**
+    - Behind the prism of the example, the peaks in the Scope belong to focused beams, so the trap of WP4.1 (up to 1.4° by coma) holds for *By wavelength*, too.
+    - Scripts that open an `EditorWindow` must not wait with `QTest.qWait`: the worker then hardly gets on (1,400 of 6,560 steps in 12 s instead of all in 1.2 s). A `QEventLoop` works.
+  - **Dimensional check:** Chromatic shift: |[m] − [m]| = [m]. Focal length: 1 / ([–] · (1/[m] + [–] · [m] / ([–] · [m] · [m]))) = [m]. Order: asin([–] · [m] / [m]) = [rad]. Crosshair: [m] in the Scene, its size [px]. Samples of one wave: [u] and [u²], and their sum is that of all waves.
+  - **Tests:** 3,903 of the 3,904 tests without `performance` pass in eight parallel groups (2:15 minutes), and all 80 with `performance` on an idle GPU (7:32 minutes).
+    - **One fails, and did before this package:** `test_example_file_matches_its_generator[newtonian_telescope]`. The file was saved from the application and went into the commit of WP4.6 with the scale mode *auto*, where `make_examples.py` says *fixed*. The user decides which one is meant.
+    - **Agreed with the user for the next packages:** only the `performance` tests that a change can affect. All of them only if the solver or its kernels change, and at the end of the milestone (WP4.8).
 
 ### WP4.8: Examples and acceptance
 - [ ] **Status**: not started

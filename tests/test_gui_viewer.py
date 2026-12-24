@@ -28,6 +28,7 @@ from wave_dojo.gui.node_dragging import NodeDragging  # noqa: E402
 from wave_dojo.gui.overlays import SceneOverlays  # noqa: E402
 from wave_dojo.gui.views import LinkedViews, WaveView  # noqa: E402
 from wave_dojo.model import (  # noqa: E402
+    SPECTRUM,
     BasicShape,
     DiffractionGrating,
     FieldColormap,
@@ -324,6 +325,32 @@ def test_dragging_a_grating_with_its_rays_keeps_60_frames_per_second(tmp_path, s
     assert report["frame_rate"] >= 57.0
     assert report["frame_interval_95th_percentile"] < 0.025  # [s] evenly, not in bursts
     assert report["playback_speed"] == pytest.approx(report["set_speed"], rel=0.03)
+
+
+@pytest.mark.performance
+@pytest.mark.parametrize("element", ["grating", "lens"])
+def test_dragging_with_the_marks_of_three_wavelengths_keeps_60_frames_per_second(tmp_path, element):
+    """WP4.7's acceptance at 2048² with white light: a tilted grating with 100 slits and the rays of
+    every wavelength, or a Lens with a crosshair for each. Both views are in colour."""
+    project = load_project(ROOT / "examples" / "plano_convex_lens_2048.json")
+    scene = project.scene
+    (source,) = scene.sources
+    scene = replace(scene, sources=(replace(source, wavelength=SPECTRUM),))
+    if element == "grating":
+        grating = BasicShape(
+            pose=Pose(0.45 * scene.width, 0.5 * scene.height, 1.2),
+            geometry=DiffractionGrating(
+                spacing=1.6e-6, slit_width=0.8e-6, slit_count=100, thickness=0.55e-6
+            ),
+            material=ReflectiveMaterial(),
+        )
+        scene = replace(scene, optical_elements=(grating,))
+    path = tmp_path / "white.json"
+    save_project(replace(project, scene=scene), path)
+    report = run_scenario("--project", str(path), "--play-seconds", "3", "--drag", "8")
+    assert report["drag_left_the_project"] and report["drag_move_rate"] > 50
+    assert report["frame_rate"] >= 57.0
+    assert report["frame_interval_95th_percentile"] < 0.025  # [s]
 
 
 @pytest.mark.performance

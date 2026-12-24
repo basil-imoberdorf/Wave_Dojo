@@ -27,10 +27,27 @@ from wave_dojo.app import (
     render_frame,
     value_at,
 )
-from wave_dojo.model import EdgeKind, Edges, Pose, Probe, Scene
+from wave_dojo.model import (
+    SPECTRUM,
+    BasicShape,
+    ContinuousWave,
+    DiffractionGrating,
+    EdgeKind,
+    Edges,
+    GaussianBeam,
+    Pose,
+    Probe,
+    Project,
+    ReflectiveMaterial,
+    Scene,
+    SimulationSettings,
+    Source,
+)
 from wave_dojo.solver import Quantity
 
 CELL = 50e-9  # [m]
+RED, GREEN, BLUE = 630e-9, 532e-9, 467e-9  # [m]
+SPEED_OF_LIGHT = 299_792_458.0  # [m/s]
 WIDTH, HEIGHT = 80 * CELL, 40 * CELL  # [m]
 UPRIGHT, ALONG_X = 0.0, -math.pi / 2  # [rad] local +y points up, or to the right
 REFLECTIVE = Edges.uniform(EdgeKind.REFLECTIVE)  # no Sponge Layer, so the grid ends at the Edge
@@ -358,3 +375,73 @@ def test_a_probe_changes_nothing_that_a_precompute_depends_on():
 
     project = small_project()
     assert simulation_inputs(add_node(project, PROBES[0]).project) == simulation_inputs(project)
+
+
+# ============================================
+# BY WAVELENGTH
+# ============================================
+
+
+def test_only_the_split_probe_names_wavelengths_and_only_if_there_are_several():
+    source = small_project().scene.sources[0]
+    probes = {0: PROBES[0], 1: PROBES[1]}
+    scene = small_project().scene
+    white = replace(scene, sources=(replace(source, wavelength=SPECTRUM),))
+    assert [line.wavelengths for line in probe_lines(probes, white, 1)] == [(), (RED, GREEN, BLUE)]
+    for lines in (probe_lines(probes, white), probe_lines(probes, scene, 1)):
+        assert [line.wavelengths for line in lines] == [(), ()]
+
+
+def test_behind_a_grating_the_peaks_of_the_scope_lie_where_its_equation_says(solver_class):
+    """WP4.7's acceptance: with white light, the peak of each wavelength on a Probe 40 µm behind the
+    grating from the Builder is within 0.5° of sin θ = m λ/d. The curves are those of the Scope, and
+    add up to the one of all waves together.
+
+    The beam is collimated: the brightest point of a focused one lies aside of the direction, by
+    coma (WP4.1). The Probe only reaches order +1, because the Scope gives the highest peak."""
+    behind, x, y = 40e-6, 7e-6, 12e-6  # [m] the Probe behind the grating, and where that is
+    probe = Probe(pose=Pose(x + behind, y + 1.05 * behind), length=1.3 * behind)
+    grating = BasicShape(
+        pose=Pose(x, y),
+        geometry=DiffractionGrating(
+            spacing=0.8e-6, slit_width=0.4e-6, slit_count=24, thickness=0.55e-6
+        ),
+        material=ReflectiveMaterial(),
+    )
+    beam = Source(
+        pose=Pose(x - 5e-6, y),
+        amplitude=1.0,
+        shape=GaussianBeam(waist=5e-6, one_sided=True),
+        time_signal=ContinuousWave.with_default_ramp(550e-9),
+        wavelength=SPECTRUM,
+    )
+    scene = Scene(
+        width=x + behind + 2e-6,
+        height=y + 1.75 * behind,
+        cell_size=BLUE / 12,
+        design_wavelength=550e-9,
+        optical_elements=(grating,),
+        sources=(beam,),
+        probes=(probe,),
+    )
+    # light of order +1 needs 65 µm to the Probe for red, and then the waves settle
+    duration = 120e-6 / SPEED_OF_LIGHT  # [s]
+    project = Project(scene=scene, simulation=SimulationSettings(duration=duration))
+    simulation = Simulation(solver_factory=solver_class, memory_limit=lambda held: 2 * 10**9)
+    try:
+        last_step = simulation.precompute(project).last_step
+        views = make_previews(project, last_step)[0].views.at_the_moment
+        lines = probe_lines({0: probe}, scene, split=0)
+        (samples,) = render_frame(simulation, FrameRequest(last_step, views, lines)).samples
+    finally:
+        simulation.close()
+    apart = samples.by_wavelength[Quantity.INTENSITY]
+    np.testing.assert_allclose(sum(apart), samples.values[Quantity.INTENSITY], rtol=1e-5)
+    assert samples.line.wavelengths == (RED, GREEN, BLUE)
+    for wavelength, values in zip(samples.line.wavelengths, apart, strict=True):
+        numbers = curve_numbers(samples.line.positions(), values)
+        height = probe.pose.y + numbers.peak_position - y  # [m] above the grating's axis
+        measured = math.degrees(math.atan2(height, behind))  # [°]
+        expected = math.degrees(math.asin(wavelength / 0.8e-6))  # [°]
+        print(f"{wavelength * 1e9:.0f} nm: peak at {measured:.2f}° ({expected:.2f}°)")
+        assert measured == pytest.approx(expected, abs=0.5)

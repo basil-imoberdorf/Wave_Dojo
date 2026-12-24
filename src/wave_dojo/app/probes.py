@@ -13,16 +13,21 @@ from, which isn't the present one while its waves are Outdated.
 **Positions** along a Probe are in m from its middle, positive toward its local +y (``Pose``). They
 belong to the whole Probe, also where a part of it isn't sampled.
 
+**By wavelength** (WP4.7): the waves of one Probe can be sampled for each wavelength alone, too
+(``split`` of ``probe_lines``). The line then names the wavelengths of the waves, because only the
+Scene that they were computed from says which there are.
+
 A ``ProbeLine`` knows its Probe by the place among the Scene's Probes, like a ``NodePath``. The
 colour of a Probe follows from that place, so the ones that are Switched off count too.
 """
 
 import math
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
+from wave_dojo.app.wavelength_runs import sources_by_wavelength
 from wave_dojo.model import Probe, Scene
 from wave_dojo.raster.layout import grid_layout
 from wave_dojo.solver import Quantity, Waves
@@ -53,6 +58,8 @@ class ProbeLine:
     start_position: float  # [m] along the Probe, from its middle
     end_position: float  # [m]
     sample_count: int  # [-] at even distances, both ends included
+    # [m] in vacuum: those of all waves, in their order, to sample each alone, too. Empty: don't
+    wavelengths: tuple[float, ...] = ()
 
     def positions(self) -> np.ndarray:
         """Where the samples are along the Probe [m], from its middle."""
@@ -116,11 +123,26 @@ def probe_line(index: int, probe: Probe, scene: Scene) -> ProbeLine | None:
     )
 
 
-def probe_lines(probes: Mapping[int, Probe], scene: Scene) -> tuple[ProbeLine, ...]:
-    """What to sample of several Probes, each with its place among the Scene's Probes. Those outside
-    the Scene that the waves were computed from are left out."""
-    lines = (probe_line(index, probe, scene) for index, probe in probes.items())
-    return tuple(line for line in lines if line is not None)
+def probe_lines(
+    probes: Mapping[int, Probe], scene: Scene, split: int | None = None
+) -> tuple[ProbeLine, ...]:
+    """What to sample of several Probes. Those outside the Scene are left out.
+
+    Args:
+        probes: each with its place among the Scene's Probes.
+        scene: what the waves were computed from.
+        split: the place of the Probe along which every wavelength is sampled alone, too, if there
+            is more than one.
+    """
+    lines = []
+    for index, probe in probes.items():
+        line = probe_line(index, probe, scene)
+        if line is not None and index == split:
+            wavelengths = tuple(sources_by_wavelength(scene))  # [m]
+            line = replace(line, wavelengths=wavelengths if len(wavelengths) > 1 else ())
+        if line is not None:
+            lines.append(line)
+    return tuple(lines)
 
 
 def enabled_probes(probes: Mapping[int, Probe]) -> dict[int, Probe]:
@@ -139,6 +161,8 @@ class ProbeSamples:
 
     line: ProbeLine
     values: Mapping[Quantity, np.ndarray]  # u [u] and I [u²] at ``line.positions()``, float32
+    # the same for each of ``line.wavelengths`` alone. Their sum is ``values``
+    by_wavelength: Mapping[Quantity, tuple[np.ndarray, ...]] = field(default_factory=dict)
 
 
 def sample_probes(
@@ -152,6 +176,13 @@ def sample_probes(
             values={
                 quantity: waves.sample_line(line.start, line.end, line.sample_count, quantity)
                 for quantity in quantities
+            },
+            by_wavelength={
+                quantity: waves.sample_line_of_each(
+                    line.start, line.end, line.sample_count, quantity
+                )
+                for quantity in quantities
+                if line.wavelengths
             },
         )
         for line in lines

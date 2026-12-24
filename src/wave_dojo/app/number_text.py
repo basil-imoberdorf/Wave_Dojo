@@ -12,6 +12,7 @@ before the one rounding to a float. Reading is independent of the computer's lan
 
 import math
 import re
+from collections.abc import Sequence
 from decimal import Decimal
 
 SHOWN_DIGITS = 10  # [-] significant digits of a value in a field: enough to hide float noise only
@@ -72,6 +73,12 @@ def short_text(value: float) -> str:
     else:
         text = field_text(float(f"{value:.4g}"))
     return text.replace("-", MINUS, 1) if value < 0 else text
+
+
+def wavelengths_text(wavelengths: Sequence[float]) -> str:
+    """One or several wavelengths [m] for reading: "0.55 µm", "0.63, 0.532 and 0.467 µm"."""
+    *others, last = (short_text(wavelength / MICROMETRE) for wavelength in wavelengths)
+    return f"{', '.join(others)} and {last} µm" if others else f"{last} µm"
 
 
 def format_duration(duration: float) -> str:

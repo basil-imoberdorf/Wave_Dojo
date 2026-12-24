@@ -170,6 +170,17 @@ class SolverGroup(Waves):
         first, *others = self._loaded()
         return first.sample_line(start, end, sample_count, quantity, others)
 
+    def sample_line_of_each(
+        self,
+        start: tuple[float, float],
+        end: tuple[float, float],
+        sample_count: int,
+        quantity: Quantity = Quantity.FIELD,
+    ) -> tuple[np.ndarray, ...]:
+        return tuple(
+            solver.sample_line(start, end, sample_count, quantity) for solver in self._loaded()
+        )
+
     def render(
         self,
         view: ViewRectangle,

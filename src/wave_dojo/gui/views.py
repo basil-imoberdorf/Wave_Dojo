@@ -498,6 +498,7 @@ class LinkedViews(QSplitter):
         self._waves_expected = False
         # the Scene of the waves, the present one, and the colours that follow from them
         self._light_colours: tuple[Scene, Scene, LightColours] | None = None
+        self._by_wavelength = False  # the selected Probe is sampled for each wavelength alone, too
         self._grey_timer = QTimer(self)  # for images whose time in colour runs out
         self._grey_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._grey_timer.setSingleShot(True)
@@ -612,6 +613,20 @@ class LinkedViews(QSplitter):
         for view in self.views:
             view.interpolated = not visible
 
+    def set_by_wavelength(self, by_wavelength: bool) -> None:
+        """Whether to sample the waves along the selected Probe for each wavelength alone, too, for
+        the Scope. It comes with the next Frame."""
+        self._by_wavelength = by_wavelength
+
+    @property
+    def split_probe(self) -> int | None:
+        """The place among the Scene's Probes of the one that is sampled for each wavelength alone.
+        None: there is none."""
+        path = self.overlays.selection
+        if not self._by_wavelength or path is None or path.group is not NodeGroup.PROBES:
+            return None
+        return path.index
+
     def _repaint(self) -> None:
         for view in self.views:
             view.plot_widget.viewport().update()
@@ -658,7 +673,7 @@ class LinkedViews(QSplitter):
         return PreviewViews(
             at_the_moment=self._view_requests(computed_project),
             on_the_way=self._view_requests(computed_project, on_the_way=True),
-            probes=probe_lines(self.probes_shown(), computed_project.scene),
+            probes=probe_lines(self.probes_shown(), computed_project.scene, self.split_probe),
         )
 
     @property
@@ -679,13 +694,13 @@ class LinkedViews(QSplitter):
         """What to sample along the Probes in the waves of a Precompute, default: one of the Project
         shown."""
         if origin is None:
-            return probe_lines(self.probes_shown(), self._project.scene)
+            return probe_lines(self.probes_shown(), self._project.scene, self.split_probe)
         x, y = self._shift_since(origin)  # [m]
         probes = {
             index: replace(probe, pose=shifted_pose(probe.pose, -x, -y))
             for index, probe in self.probes_shown().items()
         }
-        return probe_lines(probes, origin.project.scene)
+        return probe_lines(probes, origin.project.scene, self.split_probe)
 
     def _view_requests(
         self,

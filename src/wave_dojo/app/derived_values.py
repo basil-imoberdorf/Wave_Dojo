@@ -13,11 +13,14 @@
   distances count along the light then.
 - **An Optical Axis:** the same of all its Lenses together, or that they are afocal, with the
   magnification, or why there is no such value.
+- **Where several wavelengths are in use:** the Chromatic shift of a Lens, a cemented group or all
+  Lenses on an axis, which is how far apart they focus the longest and the shortest.
 - **A focused Gaussian Beam:** how far from the Source it should be brightest, for each wavelength.
 - **A Source with the Spectrum:** a note with its wavelengths, and what they cost.
 - **A Source whose colour doesn't count**, because the same wavelength has another one: a note.
-- **A Diffraction grating:** its height, and the angle of every order, for light along its own axis
-  and in vacuum. Warnings if there is none, or if the cells can't show its slits or bars.
+- **A Diffraction grating:** its height, and the angle of every order for every wavelength in use,
+  for light along its own axis and in vacuum. Warnings if there is none, or if the cells can't show
+  its slits or bars.
 - **Where wavelengths differ:** for the Scene which one sets the cell size, and that each is
   computed on its own. The cells per wavelength are those of the shortest, with the n of its light.
 - **A glass without data at a wavelength in use:** a note which n it has there, for the Scene, the
@@ -31,6 +34,7 @@ import math
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 
+from wave_dojo.app.chromatic_shift import light_foci
 from wave_dojo.app.contacts import LensGroup, cemented_group
 from wave_dojo.app.conversions import (
     CELLS_PER_WAVELENGTH_WITH_SPECTRUM,
@@ -60,9 +64,11 @@ from wave_dojo.app.number_text import (
     format_duration,
     format_memory,
     short_text,
+    wavelengths_text,
 )
 from wave_dojo.app.project_tree import placed_element_paths, tree_names
 from wave_dojo.app.ray_matrices import LensSystem, lens_system, other_elements
+from wave_dojo.app.wavelength_runs import sources_by_wavelength
 from wave_dojo.model import (
     MATERIAL_LIBRARY,
     CurvedMirror,
@@ -165,9 +171,8 @@ def _spectrum_notes(source: Source, wavelengths: Sequence[float]) -> tuple[str, 
         return ()
     if len(wavelengths) == 1:
         return (f"Only {_length_text(wavelengths[0])} of the Spectrum is switched on.",)
-    *others, last = (short_text(wavelength / MICROMETRE) for wavelength in wavelengths)
     return (
-        f"It emits {', '.join(others)} and {last} µm at once, each with the full amplitude. The "
+        f"It emits {wavelengths_text(wavelengths)} at once, each with the full amplitude. The "
         "list is in the properties of the Scene. Each wavelength is computed on its own, so they "
         f"take about {len(wavelengths)} times as long as one.",
     )
@@ -375,6 +380,7 @@ def _of_an_element(
         focus_values, focus_notes = _focus_of_a_group(project, path, axis, group)
     elif isinstance(element, Lens | CurvedMirror):
         focus_values, focus_notes = _focus(element, scene.design_wavelength)
+        focus_values += _chromatic_values(element, scene)
     elif isinstance(element.geometry, DiffractionGrating):
         focus_values, focus_notes, warnings = _of_a_grating(scene, element.geometry)
         if element.enabled:
@@ -446,8 +452,9 @@ def _of_a_grating(
     scene: Scene, grating: DiffractionGrating
 ) -> tuple[tuple[DerivedValue, ...], tuple[str, ...], tuple[str, ...]]:
     """The values, notes and warnings of a Diffraction grating."""
-    wavelength = scene.design_wavelength  # [m]
-    highest = highest_order(grating.spacing, wavelength)
+    wavelengths = tuple(sources_by_wavelength(scene))  # [m] the longest first
+    several = len(wavelengths) > 1
+    highest = highest_order(grating.spacing, wavelengths[-1])  # the shortest has the most
     values = [
         DerivedValue(
             label="Total height",
@@ -456,24 +463,27 @@ def _of_a_grating(
         )
     ]
     for order in range(1, min(highest, MOST_ORDERS) + 1):
-        angle = order_angle(order, grating.spacing, wavelength)  # [rad]
-        values.append(
+        values += [
             DerivedValue(
-                label=f"Order ±{order}",
-                text=f"±{angle_text(angle)}",
+                label=f"Order ±{order}" + f", {_length_text(wavelength)}" * several,
+                text=f"±{angle_text(order_angle(order, grating.spacing, wavelength))}",
                 tooltip="Where this order leaves, measured from the grating's own axis:\n"
                 "sin θ = order × wavelength / spacing. Order 0 goes straight on.",
             )
-        )
+            for wavelength in wavelengths
+            if order <= highest_order(grating.spacing, wavelength)
+        ]
     if highest > MOST_ORDERS:
         values.append(
             DerivedValue(label="Higher orders", text=f"up to ±{highest}, neither listed nor drawn")
         )
     warnings = []
-    if highest == 0:
+    not_split = [each for each in wavelengths if highest_order(grating.spacing, each) == 0]  # [m]
+    if not_split:
         warnings.append(
-            f"The spacing isn't larger than the wavelength ({_length_text(wavelength)}), so light "
-            "that arrives along the grating's axis isn't split. It only goes straight on and back."
+            f"The spacing isn't larger than the wavelength ({wavelengths_text(not_split)}), so "
+            "this light isn't split where it arrives along the grating's axis. It only goes "
+            "straight on and back."
         )
     widths = {"slits": grating.slit_width, "bars": grating.bar_width}  # [m]
     cells = {name: width / scene.cell_size for name, width in widths.items()}  # [-]
@@ -486,8 +496,8 @@ def _of_a_grating(
             "cells per wavelength."
         )
     note = (
-        "The angles, and the rays in the views, hold for light of the Design Wavelength "
-        f"({_length_text(wavelength)}) that arrives along the grating's own axis, and in vacuum."
+        f"The angles, and the rays in the views, hold for light of {wavelengths_text(wavelengths)} "
+        "that arrives along the grating's own axis, and in vacuum."
     )
     return tuple(values), (note,) if highest else (), tuple(warnings)
 
@@ -528,7 +538,8 @@ def _of_an_axis(project: Project, path: NodePath) -> DerivedValues:
     if system.is_afocal:
         return DerivedValues(values=_afocal_values(system), notes=(_AXIS_NOTE,))
     notes = (_AXIS_NOTE, *_reflection_notes(project.scene, path))
-    return DerivedValues(values=_system_values(system, "the axis"), notes=notes)
+    values = (*_system_values(system, "the axis"), *_chromatic_values(axis, project.scene))
+    return DerivedValues(values=values, notes=notes)
 
 
 def _system_values(system: LensSystem, where: str) -> tuple[DerivedValue, ...]:
@@ -560,6 +571,38 @@ def _system_values(system: LensSystem, where: str) -> tuple[DerivedValue, ...]:
     return tuple(values)
 
 
+def _chromatic_values(
+    node: Lens | CurvedMirror | OpticalAxis, scene: Scene, member: int | None = None
+) -> tuple[DerivedValue, ...]:
+    """The Chromatic shift, if more than one wavelength is in use and there is a Focal point. The
+    arguments are those of ``light_foci``. One line, or one for each side that light can come from
+    if they differ."""
+    foci = light_foci(node, scene, member)
+    if foci is None or len(foci.by_wavelength) == 1:
+        return ()
+    texts = {}
+    for front, side in ((True, "front"), (False, "rear")):
+        shift = foci.shift(front)  # [m]
+        if shift is None:
+            texts[side] = "none, not every wavelength is focused"
+        elif foci.are_all_the_same:
+            texts[side] = "none, n is the same for every wavelength"
+        else:
+            texts[side] = _length_text(shift)
+    longest, shortest = map(_length_text, foci.outermost)
+    tooltip = (
+        f"How far apart light of {longest} and of {shortest} is focused, the longest and\n"
+        "the shortest wavelength in use. Measured along the axis, for rays close to it.\n"
+        "The small crosshairs show the focal point of each wavelength in its colour."
+    )
+    if texts["front"] == texts["rear"]:
+        return (DerivedValue(label="Chromatic shift", text=texts["front"], tooltip=tooltip),)
+    return tuple(
+        DerivedValue(label=f"Chromatic shift, light from the {side}", text=text, tooltip=tooltip)
+        for side, text in texts.items()
+    )
+
+
 def _focus_of_a_group(
     project: Project, path: NodePath, axis: OpticalAxis, group: LensGroup
 ) -> tuple[tuple[DerivedValue, ...], tuple[str, ...]]:
@@ -573,7 +616,10 @@ def _focus_of_a_group(
     if system.is_afocal:  # said of a group only if it has no power at all
         values = (DerivedValue(label="Focal length", text="none, it doesn't focus"),)
     else:
-        values = _system_values(system, "the group")
+        values = (
+            *_system_values(system, "the group"),
+            *_chromatic_values(axis, project.scene, path.attached_index),
+        )
     alone = focal_points(axis.entries[path.attached_index].element, wavelength)
     return (
         DerivedValue(

@@ -6,10 +6,11 @@ order m, the wavelength λ and the spacing d, both in m. θ counts from that axi
 so a positive order goes toward local +y. Only orders with |m| λ < d exist. The slits, the thickness
 and the Material decide how bright an order is, but not where it goes.
 
-**Rays** go from the middle of the grating to the border of the Scene, for the Design Wavelength:
-behind the grating for every Material, and in front of it for reflective bars, which send the same
-orders back. They ignore everything else in the Scene, also the direction from which the light
-really comes, and that it bends in glass.
+**Rays** go from the middle of the grating to the border of the Scene, for every wavelength in use,
+in the colour of its light. Order 0 goes straight on for all of them, so it is a single ray in the
+colour of all together. They are drawn behind the grating for every Material, and in front of it for
+reflective bars, which send the same orders back. They ignore everything else in the Scene, also the
+direction from which the light really comes, and that it bends in glass.
 
 A coarse grating has many orders, close together. More than ``MOST_ORDERS`` on each side are neither
 listed nor drawn.
@@ -19,7 +20,9 @@ import math
 from dataclasses import dataclass
 
 from wave_dojo.app.edits import ListedNode, NodeGroup, NodePath, display_name
-from wave_dojo.app.number_text import MICROMETRE, short_text
+from wave_dojo.app.light_colours import light_colour, mixed_colour
+from wave_dojo.app.number_text import short_text, wavelengths_text
+from wave_dojo.app.wavelength_runs import sources_by_wavelength
 from wave_dojo.model import BasicShape, DiffractionGrating, MaterialKind, OpticalAxis, Scene
 
 MOST_ORDERS = 10  # [-] on each side of order 0
@@ -56,7 +59,8 @@ class OrderRay:
     owner: str  # its name
     order: int  # [-] m
     angle: float  # [rad] θ, from the grating's axis
-    wavelength: float  # [m] in vacuum
+    wavelengths: tuple[float, ...]  # [m] in vacuum: one, or all in use for order 0
+    colour: str  # "#rrggbb" of this light
     is_reflected: bool  # it goes back to where the light came from
     start: Point
     end: Point
@@ -67,7 +71,7 @@ class OrderRay:
         way = "is sent back" if self.is_reflected else "goes on"
         return (
             f"Order {order_text(self.order)} of {self.owner}: light of "
-            f"{short_text(self.wavelength / MICROMETRE)} µm that arrives along its axis {way} at "
+            f"{wavelengths_text(self.wavelengths)} that arrives along its axis {way} at "
             f"{angle_text(self.angle)} to the axis."
         )
 
@@ -92,13 +96,22 @@ def order_rays(node: ListedNode, path: NodePath, scene: Scene) -> tuple[OrderRay
         return ()
     if not node.enabled:
         return ()
-    spacing, wavelength = node.geometry.spacing, scene.design_wavelength  # [m]
-    highest = min(highest_order(spacing, wavelength), MOST_ORDERS)
+    spacing = node.geometry.spacing  # [m]
+    colours = {
+        wavelength: light_colour(scene, wavelength) for wavelength in sources_by_wavelength(scene)
+    }
+    lights = [(0, tuple(colours), mixed_colour(colours.values()))]  # (order, wavelengths, colour)
+    for wavelength, colour in colours.items():
+        highest = min(highest_order(spacing, wavelength), MOST_ORDERS)
+        lights += [
+            (order, (wavelength,), colour) for order in range(-highest, highest + 1) if order
+        ]
+    lights.sort(key=lambda light: light[0])
     start = node.pose.x, node.pose.y  # [m]
     rays = []
     for is_reflected in (False, True)[: 1 + (node.material.kind is MaterialKind.REFLECTIVE)]:
-        for order in range(-highest, highest + 1):
-            angle = order_angle(order, spacing, wavelength)  # [rad]
+        for order, wavelengths, colour in lights:
+            angle = order_angle(order, spacing, wavelengths[0])  # [rad]
             direction = node.pose.angle + (math.pi - angle if is_reflected else angle)  # [rad]
             along = math.cos(direction), math.sin(direction)  # [-]
             distance = _border_distance(scene, start, along)  # [m]
@@ -110,7 +123,8 @@ def order_rays(node: ListedNode, path: NodePath, scene: Scene) -> tuple[OrderRay
                     owner=display_name(node),
                     order=order,
                     angle=angle,
-                    wavelength=wavelength,
+                    wavelengths=wavelengths,
+                    colour=colour,
                     is_reflected=is_reflected,
                     start=start,
                     end=(start[0] + distance * along[0], start[1] + distance * along[1]),

@@ -26,7 +26,9 @@ from wave_dojo.app import (
     estimate_precompute,
     has_several_wavelengths,
     light_colour,
+    line_colour,
     linear_light,
+    mixed_colour,
     new_project,
     node_at,
     replace_node,
@@ -635,3 +637,27 @@ def test_a_colour_that_doesnt_count_is_noted():
 def test_a_wave_packet_can_have_the_spectrum_too():
     project = project_with(SPECTRUM, signal=lambda wavelength: WavePacket())
     assert len(wavelength_runs(project.scene)) == 3
+
+
+@pytest.mark.parametrize("colour", ["#0000ff", "#000000", "#400000", "#ff0000", "#00ff00"])
+def test_a_line_on_a_dark_ground_is_bright_enough(colour):
+    """Only what is too dark gets white, no more than necessary, and keeps its hue."""
+
+    def luminance(shown):
+        red, green, blue = linear_light(shown)
+        return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+    line = line_colour(colour)
+    if luminance(colour) >= 0.14:
+        assert line == colour
+        return
+    assert luminance(line) == pytest.approx(0.14, abs=0.002)
+    before, after = linear_light(colour), linear_light(line)
+    assert before.index(max(before)) == after.index(max(after))
+
+
+def test_the_colours_of_all_wavelengths_together():
+    assert mixed_colour(["#ff0000", "#00ff00", "#0000ff"]) == "#ffffff"
+    assert mixed_colour(["#ff0000", "#00ff00"]) == "#ffff00"
+    assert mixed_colour(["#12ab56"]).startswith("#") and mixed_colour(["#ff0000"]) == "#ff0000"
+    assert mixed_colour(["#000000"]) == "#000000"

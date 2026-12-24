@@ -50,6 +50,8 @@ Every panel and either view can be closed. The View menu brings them back, and s
 
 Two pink marks show where a Lens or curved mirror focuses. The **crosshair** is the textbook focal point. The **dot** is where the light is expected to be brightest, if a plane wave fills the whole aperture. It usually lies a little closer, because of diffraction and because the outer rays are bent more. A shorter or tilted Line Source, or a Point Source, focuses somewhere else. A pale, broken crosshair marks a virtual focal point, from which the light only seems to come. It has no dot, because no light meets there. The exact distances are in the Properties panel.
 
+**With several wavelengths**, small crosshairs in the colours of the light show where each of them focuses, because glass bends blue light more than red. The *Chromatic shift* in the Properties panel is the distance between the outermost two. Nothing snaps to the small crosshairs. They need a glass whose n depends on the wavelength, which a Custom n without an Abbe number doesn't.
+
 **A flat mirror in the way** turns the light, and the marks go with it. They stand where the light really meets, and their name says "reflected". Every straight side of a reflective rectangle or polygon counts, but only from outside. Select the flat mirror to see the focal points that it reflects from an Optical Axis. They follow while you drag or turn it.
 
 ## Optical Axes
@@ -72,7 +74,7 @@ An Optical Axis is a line on which Lenses, mirrors and shapes stay lined up.
 
 ## Diffraction gratings
 
-A Diffraction grating is a row of bars with slits between them. It splits a beam into several, the *orders*. While it is selected, thin rays show where they go, and the Properties panel lists the angles. Both are for light that arrives along the grating's own axis, so they are off if you tilt the grating alone. Tilt the Source with it, or keep in mind that everything turns.
+A Diffraction grating is a row of bars with slits between them. It splits a beam into several, the *orders*. While it is selected, thin rays in the colours of the light show where they go, and the Properties panel lists the angles for every wavelength. The longer the wave, the larger the angle. Only the order that goes straight on is the same for all. Both are for light that arrives along the grating's own axis, so they are off if you tilt the grating alone. Tilt the Source with it, or keep in mind that everything turns.
 
 - **The spacing decides where the light goes:** the closer the slits, the larger the angles. If the spacing is smaller than the wavelength, the light only goes straight on and back.
 - **Slit width and thickness decide how bright each order is.** Mirrors send half of the light back. Glass lets nearly all of it through. Bars that delay it by half a wavelength (0.55 µm thick for n = 1.5 and green light) leave little to go straight on, so most of it goes into the orders beside.
@@ -95,6 +97,8 @@ If two of them are too close together to choose, zoom in. Alt switches all of it
 A Probe is a line along which the wave is plotted, in a small window of its own: the Scope. The curves follow while you drag the Probe, also while the waves play. Close the Scope with its ×, and click a Probe to bring it back. Its scale grows with the waves and never shrinks by itself. A double-click on a plot resets it.
 
 The numbers below the plots are for orientation only. **The width is meant for a single peak**, such as a focus. If there are several peaks on the Probe, it is that of the highest one, and along a beam with ripples that of a single ripple.
+
+**By wavelength** in the title bar of the Scope splits the curve of the selected Probe into one for every wavelength, in the colours of the light and with numbers for each. Behind a grating or a prism, this shows where each colour goes. The button is grey while there is only one wavelength.
 
 ## Grid cells and raw values
 

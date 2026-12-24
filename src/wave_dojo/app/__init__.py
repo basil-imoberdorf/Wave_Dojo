@@ -27,8 +27,8 @@ they start.
   drawn (``grid_cells``).
 - ``colormap_table``: the RGBA lookup tables of the colormaps (``colormaps``).
 - ``automatic_colour`` and ``light_colour``: in which colour light of a wavelength is shown, and
-  ``colours_of_waves``: those of all waves of a Precompute, for drawing them
-  (``light_colours``).
+  ``colours_of_waves``: those of all waves of a Precompute, for drawing them. ``line_colour`` makes
+  one bright enough for a thin line (``light_colours``).
 - ``value_range_of``, ``with_gain`` and others: the Gain, scale mode and colormap of each view, and
   the value range that follows from them (``display_scale``).
 - ``Document``: the open Project with its undo history, selection and saved state (``document``).
@@ -52,6 +52,8 @@ they start.
 - ``focal_points``, ``focal_marks`` and ``scene_focal_marks``: the Focal points and the Expected
   focus of a Lens or Curved Mirror, and where they are drawn (``focal_points``). The Expected focus
   is calculated in ``expected_focus``.
+- ``light_foci``, ``wavelength_marks`` and ``selected_wavelength_marks``: the Focal points of every
+  wavelength in use, their Chromatic shift, and where they are drawn (``chromatic_shift``).
 - ``flat_sides`` and ``light_path``: the flat mirrors that turn the light on its way to a focal
   point (``flat_mirrors``).
 - ``grip_at``, ``handles`` and ``NodeDrag``: moving, rotating and
@@ -78,6 +80,12 @@ from wave_dojo.app.checkpoints import (
     CheckpointStore,
     checkpoint_memory,
     plan_checkpoints,
+)
+from wave_dojo.app.chromatic_shift import (
+    LightFoci,
+    light_foci,
+    selected_wavelength_marks,
+    wavelength_marks,
 )
 from wave_dojo.app.colormaps import (
     COLORMAP_DESCRIPTIONS,
@@ -206,7 +214,9 @@ from wave_dojo.app.light_colours import (
     automatic_colour,
     colours_of_waves,
     light_colour,
+    line_colour,
     linear_light,
+    mixed_colour,
 )
 from wave_dojo.app.node_dragging import (
     ROTATION_HANDLE_RADIUS,
@@ -292,6 +302,12 @@ from wave_dojo.app.wavelength_runs import (
 from wave_dojo.app.worker import PrecomputeJob, SimulationWorker
 
 __all__ = [
+    "LightFoci",
+    "light_foci",
+    "line_colour",
+    "mixed_colour",
+    "selected_wavelength_marks",
+    "wavelength_marks",
     "AUTOMATIC_TIME_LIMIT",
     "BUILDER_GROUPS",
     "CHECKPOINT_BYTES_PER_CELL",

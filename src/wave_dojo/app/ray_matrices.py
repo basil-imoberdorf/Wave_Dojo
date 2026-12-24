@@ -115,15 +115,21 @@ def other_elements(axis: OpticalAxis, first: int = 0, end: int | None = None) ->
 
 
 def lens_system(
-    axis: OpticalAxis, wavelength: float, first: int = 0, end: int | None = None
+    axis: OpticalAxis,
+    wavelength: float,
+    first: int = 0,
+    end: int | None = None,
+    light: float | None = None,
 ) -> LensSystem | None:
     """All Lenses together that are on, among some neighbours on an Optical Axis.
 
     Args:
         axis: the Optical Axis.
-        wavelength: the Design Wavelength [m], for the refractive indices.
+        wavelength: the Design Wavelength [m].
         first, end: the elements that count, from ``first`` up to, but without, ``end``. Default:
             all.
+        light: the vacuum wavelength [m] of the light, if it isn't the Design Wavelength. It only
+            decides the refractive indices.
 
     Returns:
         None if no Lens is on there, or if something else than a Lens is.
@@ -146,7 +152,7 @@ def lens_system(
             a, b = a + way * c, b + way * d
         else:
             front_vertex = front_place
-        refractive_index = element.material.refractive_index_at(wavelength)  # [-]
+        refractive_index = element.material.refractive_index_at(wavelength, light)  # [-]
         for radius, step, way in (
             (element.radius_1, refractive_index - 1, element.centre_thickness / refractive_index),
             (element.radius_2, 1 - refractive_index, 0.0),

@@ -384,6 +384,17 @@ class Waves(ABC):
         raise ValueError.
         """
 
+    def sample_line_of_each(
+        self,
+        start: tuple[float, float],
+        end: tuple[float, float],
+        sample_count: int,
+        quantity: Quantity = Quantity.FIELD,
+    ) -> tuple[np.ndarray, ...]:
+        """``sample_line`` for each of the waves that act as one here, in their order. Its values
+        are the sum of these. A single solver has only one."""
+        return (self.sample_line(start, end, sample_count, quantity),)
+
     def sample_positions(
         self, start: tuple[float, float], end: tuple[float, float], sample_count: int
     ) -> tuple[np.ndarray, np.ndarray]:

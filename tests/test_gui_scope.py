@@ -38,11 +38,12 @@ from gui_mouse import (  # noqa: E402
     show_views_on_screen,
 )
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt  # noqa: E402
-from PySide6.QtGui import QMouseEvent  # noqa: E402
+from PySide6.QtGui import QMouseEvent, QPainter  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from wave_dojo.app import (  # noqa: E402
+    SCENE_PATH,
     BuilderItem,
     MarkKind,
     NodeGroup,
@@ -52,6 +53,7 @@ from wave_dojo.app import (  # noqa: E402
     add_node,
     duplicate_node,
     handles,
+    line_colour,
     move_node_down,
     node_at,
     replace_node,
@@ -71,8 +73,8 @@ from wave_dojo.gui.overlays import (  # noqa: E402
     probe_colour,
 )
 from wave_dojo.gui.scope import ALL_OFF  # noqa: E402
-from wave_dojo.gui.scope_plot import Curve, CurvePlot  # noqa: E402
-from wave_dojo.model import Pose, Probe  # noqa: E402
+from wave_dojo.gui.scope_plot import Curve, CurvePlot, ProbeRow, ProbeTable  # noqa: E402
+from wave_dojo.model import SPECTRUM, Pose, Probe  # noqa: E402
 from wave_dojo.solver import Quantity  # noqa: E402
 
 FIELD, INTENSITY = Quantity.FIELD, Quantity.INTENSITY
@@ -757,3 +759,165 @@ def test_the_vertical_axis_always_has_a_number_above_zero(
     assert any(0 < value <= 1.05 * end for value, _ in vertical)
     for value, text in vertical:
         assert float(text.replace("\N{MINUS SIGN}", "-")) == pytest.approx(value, rel=1e-9)
+
+
+# ============================================
+# BY WAVELENGTH
+# ============================================
+
+RED, GREEN, BLUE = 630e-9, 532e-9, 467e-9  # [m]
+IN_COLOUR = ["Midst, 0.63 µm", "Midst, 0.532 µm", "Midst, 0.467 µm"]
+
+
+def emit(window, wavelength):
+    """Give the Source other light: a wavelength [m], None or the Spectrum. The Precompute of it is
+    done at once."""
+    path = NodePath(NodeGroup.SOURCES, 0)
+    source = replace(node_at(window.document.project, path), wavelength=wavelength)
+    selection = window.document.selection
+    window.document.apply(replace_node(window.document.project, path, source))
+    window.document.select(selection)
+    window.precomputes.precompute_now()
+    window.worker.finish()
+    settle()
+    show_step(window, STEP)
+    wait_for_frame(window)
+
+
+def press_by_wavelength(window):
+    QTest.mouseClick(window.scope.title_bar.wavelength_button, LEFT)
+    settle()
+    wait_for_frame(window)
+
+
+def test_the_selected_probe_has_a_curve_for_every_wavelength(window):
+    """In the colours of the light and with numbers for each. The other Probe stays as it was, and
+    so does everything once the button is up again."""
+    emit(window, SPECTRUM)
+    window.document.select(SECOND)
+    before, rows_before = curves_of(window), window.scope.table.rows
+    assert set(before) == {"Upper", "Midst"}
+    press_by_wavelength(window)
+    for quantity in (FIELD, INTENSITY):
+        curves = curves_of(window, quantity)
+        assert set(curves) == {"Upper", *IN_COLOUR}
+        colours = [curves[name].colour.name() for name in IN_COLOUR]
+        assert colours == ["#ff0000", "#00ff00", line_colour("#0000ff")]
+        assert curves["Upper"].colour == probe_colour(0)
+    together = sum(curves_of(window)[name].values for name in IN_COLOUR)
+    np.testing.assert_allclose(together, before["Midst"].values, atol=1e-7)
+    texts = row_texts_by_light(window)
+    assert list(texts) == [("Upper", ""), *(("Midst", name[7:]) for name in IN_COLOUR)]
+    peak = 0.0625  # [-] of all together
+    for share, name in zip(window.worker.shares(3), IN_COLOUR, strict=True):
+        assert float(texts["Midst", name[7:]][0]) == pytest.approx(share * peak, rel=0.01)
+        middle = float(
+            texts["Midst", name[7:]][1].removesuffix(" µm").replace("\N{MINUS SIGN}", "-")
+        )
+        assert abs(middle) <= 0.03  # [µm] a sample
+    window.scope.grab()  # draws it
+    press_by_wavelength(window)
+    assert set(curves_of(window)) == {"Upper", "Midst"} and window.scope.table.rows == rows_before
+
+
+def row_texts_by_light(window):
+    table = window.scope.table
+    return {(row.name, row.light): table.texts(row) for row in table.rows}
+
+
+def test_the_split_follows_the_selection(window):
+    emit(window, SPECTRUM)
+    window.document.select(LENS_PATH)
+    press_by_wavelength(window)
+    assert set(curves_of(window)) == {"Upper", "Midst"}  # no Probe is selected
+    window.document.select(FIRST)
+    wait_for_frame(window)
+    assert "Midst" in curves_of(window) and len(curves_of(window)) == 4
+    window.document.select(SECOND)
+    wait_for_frame(window)
+    assert set(curves_of(window)) == {"Upper", *IN_COLOUR}
+    window.document.select(None)
+    settle()
+    assert set(curves_of(window)) == {"Upper", "Midst"}
+
+
+def test_the_button_is_greyed_out_with_a_single_wavelength(window):
+    button = window.scope.title_bar.wavelength_button
+    assert not button.isEnabled() and "only one wavelength" in button.toolTip()
+    window.document.select(SECOND)
+    emit(window, SPECTRUM)
+    assert button.isEnabled()
+    press_by_wavelength(window)
+    assert len(curves_of(window)) == 4
+    emit(window, None)
+    assert not button.isEnabled() and set(curves_of(window)) == {"Upper", "Midst"}
+    emit(window, SPECTRUM)
+    assert button.isChecked() and len(curves_of(window)) == 4  # as it was
+
+
+def test_the_button_never_takes_the_keyboard_and_rolls_up_with_the_scope(window):
+    scope = window.scope
+    assert scope.title_bar.wavelength_button.focusPolicy() is Qt.FocusPolicy.NoFocus
+    scope.set_rolled_up(True)
+    assert scope.title_bar.wavelength_button.isHidden()
+    scope.set_rolled_up(False)
+    assert not scope.title_bar.wavelength_button.isHidden()
+
+
+def test_a_new_colour_shows_at_once(window):
+    emit(window, SPECTRUM)
+    window.document.select(SECOND)
+    press_by_wavelength(window)
+    scene = window.document.project.scene
+    entries = (replace(scene.spectrum[0], colour="#ffaa00"), *scene.spectrum[1:])
+    window.document.apply(
+        replace_node(window.document.project, SCENE_PATH, replace(scene, spectrum=entries))
+    )
+    window.document.select(SECOND)
+    settle()
+    assert curves_of(window)[IN_COLOUR[0]].colour.name() == "#ffaa00"
+
+
+def test_a_dragged_probe_stays_split(window):
+    emit(window, SPECTRUM)
+    window.document.select(SECOND)
+    press_by_wavelength(window)
+    view = window.views.field_view
+    start = position(view, 90e-6, MIDDLE)
+    press(view, start)
+    move(view, start + QPointF(0, 8))
+    move(view, start + QPointF(0, 30))
+    settle()
+    wait_for_frame(window)
+    curve = curves_of(window)[IN_COLOUR[2]]
+    assert abs(curve.positions[np.argmax(curve.values)]) > 0.5e-6  # [m] no longer in its middle
+    release(view, start + QPointF(0, 30))
+
+
+def test_a_long_name_leaves_room_for_the_wavelength(application, monkeypatch):
+    """In the table, the name is cut and not the wavelength."""
+    drawn = []
+    row = ProbeRow(
+        "A Probe with a name that is far too long for this window",
+        "0.63 µm",
+        colour=probe_colour(0),
+        numbers=None,
+    )
+    table = ProbeTable()
+    needed = table.fontMetrics().horizontalAdvance(row.name)  # [px]
+    table.resize(400 + needed, 60)  # the numbers take more than 400 px
+    table.show_rows((row,), with_numbers=True, outdated=False)
+
+    class Painter(QPainter):
+        def drawText(self, *arguments):  # noqa: N802 (Qt override)
+            drawn.append(arguments[-1])
+            super().drawText(*arguments)
+
+    monkeypatch.setattr(scope_plot, "QPainter", Painter)
+    table.grab()
+    (name,) = (text for text in drawn if "0.63" in text)
+    assert name.startswith("A") and name.endswith("…, 0.63 µm")
+    drawn.clear()
+    table.resize(200, 60)
+    table.grab()
+    assert "0.63 µm" in drawn  # no room for the name at all

@@ -41,7 +41,9 @@ A mark says whose it is (``owner``), and whether that has to be written beside i
 because it isn't the mark of what is selected or stands alone.
 
 Distances count from the vertex where the light leaves. Both sides of a Lens are given, but only the
-front of a Curved Mirror, which is its reflecting surface (SPEC §5). All at the Design Wavelength.
+front of a Curved Mirror, which is its reflecting surface (SPEC §5). All at the Design Wavelength,
+unless a function is asked for another ``light``. The Focal points of the other wavelengths in use
+are shown apart from these (``chromatic_shift.py``).
 """
 
 import math
@@ -52,6 +54,7 @@ from wave_dojo.app.contacts import cemented_group, lens_groups
 from wave_dojo.app.edits import ListedNode, NodeGroup, NodePath, display_name
 from wave_dojo.app.expected_focus import expected_focus_of_lens, expected_focus_of_mirror
 from wave_dojo.app.flat_mirrors import FlatSide, light_path, names_of, scene_flat_sides
+from wave_dojo.app.number_text import MICROMETRE, short_text
 from wave_dojo.app.ray_matrices import WEAKEST_POWER, LensSystem, lens_system
 from wave_dojo.model import BasicShape, CurvedMirror, Lens, OpticalAxis, Scene
 
@@ -73,8 +76,9 @@ class FocalPoint:
         return self.distance <= 0
 
 
-def _lens_focal_point(lens: Lens, index: float, wavelength: float, front: bool):
-    """The FocalPoint for light from the front or from the rear, None without any power."""
+def _lens_focal_point(lens: Lens, index: float, wavelength: float | None, front: bool):
+    """The FocalPoint for light from the front or from the rear, None without any power. The
+    wavelength [m] is for the Expected focus. None: leave that out."""
     thickness = lens.centre_thickness  # [m]
     # as the light meets them, with x along its way [m]
     first, second = lens.radius_1, lens.radius_2
@@ -90,7 +94,7 @@ def _lens_focal_point(lens: Lens, index: float, wavelength: float, front: bool):
     focal_length = 1 / power  # [m]
     distance = focal_length * (1 - (index - 1) * thickness / (index * first))  # [m]
     expected = None
-    if distance > 0:
+    if distance > 0 and wavelength is not None:
         half_aperture = lens.clear_aperture / 2  # [m]
         expected = expected_focus_of_lens(
             first, second, thickness, half_aperture, index, wavelength, *conics
@@ -129,15 +133,21 @@ def _mirror_focal_point(mirror: CurvedMirror, wavelength: float) -> FocalPoint |
 
 
 def focal_points(
-    element: Lens | CurvedMirror | BasicShape, design_wavelength: float
+    element: Lens | CurvedMirror | BasicShape, design_wavelength: float, light: float | None = None
 ) -> tuple[FocalPoint, ...]:
     """The FocalPoints of an element: first that for light from the front. Empty without any power,
-    and for a Basic Shape. The Design Wavelength is in m. The element needs no Pose."""
+    and for a Basic Shape. The element needs no Pose.
+
+    Args:
+        element: a Lens, a Curved Mirror or a Basic Shape.
+        design_wavelength: of the Scene [m].
+        light: a vacuum wavelength [m] for which a Lens should have its n, instead of the Design
+            Wavelength. Then there is no Expected focus, which takes long to calculate.
+    """
     if isinstance(element, Lens):
-        index = element.material.refractive_index_at(design_wavelength)  # [-]
-        sides = (
-            _lens_focal_point(element, index, design_wavelength, front) for front in (True, False)
-        )
+        index = element.material.refractive_index_at(design_wavelength, light)  # [-]
+        wavelength = design_wavelength if light is None else None  # [m]
+        sides = (_lens_focal_point(element, index, wavelength, front) for front in (True, False))
     elif isinstance(element, CurvedMirror):
         sides = (_mirror_focal_point(element, design_wavelength),)
     else:
@@ -145,10 +155,13 @@ def focal_points(
     return tuple(point for point in sides if point is not None)
 
 
-def system_focal_points(system: LensSystem) -> tuple[FocalPoint, ...]:
+def system_focal_points(
+    system: LensSystem, although_afocal: bool = False
+) -> tuple[FocalPoint, ...]:
     """The FocalPoints of all Lenses on an Optical Axis together: first that for light from the
-    front. Empty if they are afocal. There is no Expected focus."""
-    if system.is_afocal:
+    front. Empty if they are afocal, or with ``although_afocal`` only if they have no power at all.
+    There is no Expected focus."""
+    if not system.has_power or (system.is_afocal and not although_afocal):
         return ()
     return tuple(
         FocalPoint(
@@ -194,6 +207,9 @@ class FocalMark:
     group: int | None = None  # [-] decides the colour, if it is only a part of what is on an axis
     members: tuple[int, ...] = ()  # [-] indices along the axis of the elements with that colour
     reflected_by: str = ""  # the flat mirrors that turn the light on its way: "Rectangle 1"
+    # of a single wavelength in use (``chromatic_shift.py``). None: of the Design Wavelength
+    wavelength: float | None = None  # [m] in vacuum
+    colour: str = ""  # "#rrggbb" of its light
 
     @property
     def label(self) -> str:
@@ -207,6 +223,13 @@ class FocalMark:
     def text(self) -> str:
         """What it means, for the user."""
         reflected = f", reflected by {self.reflected_by}" * bool(self.reflected_by)
+        if self.wavelength is not None:
+            light = f"for light of {short_text(self.wavelength / MICROMETRE)} µm"
+            if self.kind is MarkKind.VIRTUAL_FOCAL_POINT:
+                return (
+                    f"Virtual focal point of {self.owner} {light}, which seems to come from here."
+                )
+            return f"Focal point of {self.owner} {light}{reflected}."
         return {
             MarkKind.FOCAL_POINT: f"Focal point of {self.owner}{reflected}: rays close to the axis "
             "meet here.",
@@ -217,7 +240,7 @@ class FocalMark:
         }[self.kind]
 
 
-def _marks_of(
+def marks_of(
     points: tuple[FocalPoint, ...],
     frame: Lens | CurvedMirror | OpticalAxis,
     sides: tuple[FlatSide, ...],
@@ -264,7 +287,7 @@ def _marks_of_an_axis(
     marks = ()
     if system is not None:
         owner = groups[0].name if len(groups) == 1 else f"all {system.lens_count} Lenses"
-        marks = _marks_of(
+        marks = marks_of(
             system_focal_points(system),
             axis,
             sides,
@@ -293,7 +316,7 @@ def _marks_of_an_axis(
             parts.append((index, points, element, display_name(element), (index,)))
     parts = sorted((part for part in parts if part[1]), key=lambda part: part[0])
     for number, (_, points, frame, name, members) in enumerate(parts):
-        marks += _marks_of(
+        marks += marks_of(
             points,
             frame,
             sides,
@@ -316,7 +339,7 @@ def focal_marks(
         return _marks_of_an_axis(node, path, design_wavelength, sides)
     if isinstance(node, Lens | CurvedMirror) and node.enabled:
         points = focal_points(node, design_wavelength)
-        return _marks_of(points, node, sides, path=path, owner=display_name(node))
+        return marks_of(points, node, sides, path=path, owner=display_name(node))
     return ()
 
 
@@ -331,7 +354,7 @@ def attached_focal_marks(
         return focal_marks(element, path, design_wavelength, sides)
     system = lens_system(axis, design_wavelength, group.first, group.end)
     points = system_focal_points(system)
-    return _marks_of(points, axis, sides, path=path, owner=group.name, is_labelled=True)
+    return marks_of(points, axis, sides, path=path, owner=group.name, is_labelled=True)
 
 
 def scene_focal_marks(scene: Scene) -> tuple[FocalMark, ...]:

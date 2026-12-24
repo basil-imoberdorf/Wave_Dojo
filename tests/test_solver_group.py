@@ -267,6 +267,11 @@ def test_a_line_is_the_sum_of_the_lines_of_all_waves(three_waves):
         )
         assert min(np.abs(one).max() for one in (first, second)) > 0.1
         assert np.array_equal(three_waves.sample_line(*LINE, quantity), first + second + third)
+        each = three_waves.sample_line_of_each(*LINE, quantity)
+        assert len(each) == 3
+        assert all(map(np.array_equal, each, (first, second, third)))
+        (alone,) = three_waves.solvers[0].sample_line_of_each(*LINE, quantity)
+        assert np.array_equal(alone, first)
 
 
 def test_reading_changes_nothing(three_waves):

@@ -397,6 +397,8 @@ class Placement:
     snaps: tuple[Snap, ...] = ()  # the other nodes that it has snapped to, to show them
     contacts: tuple[Contact, ...] = ()  # the signs to show on Optical Axes
     marks: tuple[FocalMark, ...] | None = None  # the focal marks to show. None: the node's own
+    # all flat mirrors, with the node where it is now: they turn the light to its focal points
+    flat_sides: tuple[FlatSide, ...] = ()
     all_marks: bool = False  # they are those of the whole Scene, so no others are to be shown
     rotation_handle: Point | None = None  # [m] while it rotates
     shape_handle: ShapeHandle | None = None  # the one that is being dragged
@@ -611,7 +613,9 @@ class _Snapping:
         if moving:
             marks += self.around.free_marks(sides) + self.around.reflected_marks(sides, moving)
         unique = {(mark.kind, mark.x, mark.y, mark.owner): mark for mark in marks}
-        return replace(placement, marks=tuple(unique.values()), all_marks=bool(moving))
+        return replace(
+            placement, marks=tuple(unique.values()), flat_sides=sides, all_marks=bool(moving)
+        )
 
     def _met_marks(self, snaps: tuple[Snap, ...]) -> tuple[FocalMark, ...]:
         """The marks of a node that has snapped to these. A focal point on an Optical Axis has none

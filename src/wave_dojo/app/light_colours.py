@@ -16,9 +16,13 @@ them the hue hardly changes, and the eye's response, which is divided by, soon f
 **What a user picked** goes before the automatic colour. A wavelength has only one colour in a
 Scene, as all its light is computed together. ``light_colour`` says whose choice counts.
 
+**Lines and curves** in the colour of light need more than that: pure blue is hardly seen on a dark
+ground. ``line_colour`` adds as much white as makes it bright enough.
+
 Source and licence of the table: ``CIE_xyz_1931_2deg_licence.txt``.
 """
 
+from collections.abc import Iterable
 from functools import cache
 from pathlib import Path
 
@@ -31,6 +35,10 @@ from wave_dojo.solver.rendering import LightColours, srgb_encoded
 SHORTEST_COLOURED = 400e-9  # [m] shorter light has the colour of this wavelength
 LONGEST_COLOURED = 650e-9  # [m] longer light has the colour of this one
 NANOMETRE = 1e-9  # [m]
+# [-] relative luminance, white has 1. It gives a contrast of 3 to the ground of the Scope's plots,
+# which is what WCAG 2.2 asks for lines
+DARKEST_LINE = 0.14
+_LUMINANCE = np.array([0.2126, 0.7152, 0.0722])  # [-] of the primaries of sRGB (IEC 61966-2-1)
 
 _TABLE_FILE = Path(__file__).with_name("CIE_xyz_1931_2deg.csv")
 # from CIE XYZ to linear light of the primaries of sRGB with its white point D65 (IEC 61966-2-1)
@@ -58,6 +66,30 @@ def linear_light(colour: str) -> tuple[float, float, float]:
     )
 
 
+def _colour_text(light: Iterable[float]) -> str:
+    """Amounts of red, green and blue light from 0 to 1 as a colour "#rrggbb"."""
+    return "#" + "".join(_encoded(float(part)) for part in light)
+
+
+def mixed_colour(colours: Iterable[str]) -> str:
+    """The colour "#rrggbb" of light of several colours together, as bright as the screen can show
+    it: red, green and blue make white."""
+    light = np.sum([linear_light(colour) for colour in colours], axis=0)  # [-]
+    return _colour_text(light / max(light.max(), 1e-9))
+
+
+@cache
+def line_colour(colour: str) -> str:
+    """A colour "#rrggbb" for thin lines on a dark ground: the same, with so much white in it that
+    its luminance is at least ``DARKEST_LINE``."""
+    light = np.array(linear_light(colour))  # [-]
+    luminance = float(_LUMINANCE @ light)  # [-]
+    if luminance >= DARKEST_LINE:
+        return colour
+    white = (DARKEST_LINE - luminance) / (1.0 - luminance)  # [-] share of white light
+    return _colour_text(light + white * (1.0 - light))
+
+
 @cache
 def automatic_colour(wavelength: float) -> str:
     """The colour "#rrggbb" that follows from a vacuum wavelength [m]."""
@@ -65,7 +97,7 @@ def automatic_colour(wavelength: float) -> str:
     table = _colour_matching_table()
     tristimulus = [np.interp(seen, table[:, 0], table[:, column]) for column in (1, 2, 3)]  # [-]
     light = np.maximum(_XYZ_TO_SRGB @ tristimulus, 0.0)  # [-] what a screen can show of it
-    return "#" + "".join(_encoded(float(part)) for part in light / light.max())
+    return _colour_text(light / light.max())
 
 
 def light_colour(scene: Scene, wavelength: float) -> str:

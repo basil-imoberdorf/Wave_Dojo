@@ -40,7 +40,7 @@ from gui_mouse import (  # noqa: E402
 )
 from precompute_fakes import control_delays  # noqa: E402
 from PySide6.QtCore import QEvent, QPointF, Qt  # noqa: E402
-from PySide6.QtGui import QFocusEvent, QKeyEvent  # noqa: E402
+from PySide6.QtGui import QColor, QFocusEvent, QKeyEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
@@ -55,6 +55,7 @@ from wave_dojo.app import (  # noqa: E402
     focal_marks,
     handles,
     lens_system,
+    line_colour,
     node_at,
     place_node,
     replace_node,
@@ -71,8 +72,11 @@ from wave_dojo.gui.overlays import (  # noqa: E402
     MARK_COLOUR,
     REFUSED_COLOUR,
     SNAP_RING_RADIUS,
+    Viewport,
+    _place_in,
 )
 from wave_dojo.model import (  # noqa: E402
+    SPECTRUM,
     AxisEntry,
     BasicShape,
     CustomIndexMaterial,
@@ -1576,3 +1580,165 @@ def test_simulation_settings_survive_every_edit_in_the_views(window, way):
     QTest.keyClick(view.plot_widget, Key.Key_Left)
     assert window.document.project.simulation == changed
     assert not window.precompute_bar.automatic_button.isChecked()
+
+
+# ============================================
+# SEVERAL WAVELENGTHS
+# ============================================
+
+
+def in_white_light(window, abbe_number=10.0):
+    """The Source emits the Spectrum, and the Lens spreads colours more than any glass."""
+    project = window.document.project
+    source = replace(node_at(project, SOURCE_PATH), wavelength=SPECTRUM)
+    glass = CustomIndexMaterial(refractive_index=1.7, abbe_number=abbe_number)
+    lens = replace(node_at(project, LENS_PATH), material=glass)
+    project = replace_node(project, SOURCE_PATH, source).project
+    window.document.apply(replace_node(project, LENS_PATH, lens))
+    window.document.select(LENS_PATH)
+    settle()
+
+
+def test_the_crosshairs_of_the_wavelengths_follow_a_drag_and_leave_no_trace(window):
+    """Moved, bent and dropped on an Optical Axis. At rest, a tooltip names the wavelength."""
+    in_white_light(window)
+    overlays, view = window.views.overlays, window.views.intensity_view
+    at_rest = overlays.light_marks()
+    assert len(at_rest) == 6 and {mark.colour for mark in at_rest} == {
+        "#ff0000",
+        "#00ff00",
+        "#0000ff",
+    }
+    for mark in at_rest:
+        texts = overlays.texts_at(mark.x, mark.y, 1e-8)
+        assert mark.text in texts
+        spot = position(view, mark.x, mark.y)
+        if view.plot_widget.viewport().rect().contains(spot.toPoint()):
+            row, column = int(spot.y()), int(spot.x())
+            around = pixels(view)[row - 7 : row + 8, column - 7 : column + 8]
+            shown = QColor(line_colour(mark.colour)).getRgb()[:3]
+            assert (np.abs(around.astype(int) - shown).max(axis=2) < 40).any(), mark.text
+
+    pose = pose_of(window, LENS_PATH)
+    start = position(view, pose.x, pose.y)
+    press(view, start)
+    move(view, start + QPointF(15, 4))
+    move(view, start + QPointF(33, 9))
+    settle()
+    outline = window.views.dragging.outline
+    moving = outline._light_marks
+    assert overlays.light_marks() == () and len(moving) == 6
+    assert moving[0].x - at_rest[0].x > 1e-6  # [m]
+    changed, beyond, _ = painted_beyond(window, view)
+    assert changed > 100 and not beyond
+    release(view, start + QPointF(33, 9))
+    settle()
+    assert overlays.light_marks() == moving
+    painted = pixels(view)
+    view.plot_widget.viewport().repaint()  # all of it anew
+    settle()
+    np.testing.assert_array_equal(pixels(view), painted)
+
+    before = overlays.light_marks()
+    drag(view, *(shape_handles_in(window, view)["radius_1"] + QPointF(x, 0) for x in (0, 5, 9)))
+    assert len(overlays.light_marks()) == 6 and overlays.light_marks() != before
+
+
+def test_the_crosshairs_of_a_lens_that_is_dragged_along_its_axis(window):
+    in_white_light(window)
+    lens = replace(node_at(window.document.project, LENS_PATH), pose=None)
+    axis = OpticalAxis(pose=Pose(5e-6, 8e-6), entries=[AxisEntry(gap=20e-6, element=lens)])
+    added = add_node(window.document.project, axis)
+    window.document.apply(added)
+    path = replace(added.selection, attached_index=0)
+    window.document.select(path)
+    settle()
+    overlays, view = window.views.overlays, window.views.field_view
+    assert len(overlays.light_marks()) == 6
+    (placed,) = node_at(window.document.project, added.selection).placed_elements()
+    start = position(view, placed.pose.x, placed.pose.y)
+    press(view, start)
+    move(view, start + QPointF(15, 0))
+    move(view, start + QPointF(40, 0))
+    settle()
+    moving = window.views.dragging.outline._light_marks
+    release(view, start + QPointF(40, 0))
+    settle()
+    assert len(moving) == 6 and overlays.light_marks() == moving
+
+
+def test_the_rays_of_a_grating_have_the_colours_of_the_light(window):
+    in_white_light(window)
+    project = window.document.project
+    node = builder_node(BuilderItem.DIFFRACTION_GRATING, project.scene, 60e-6, 16.5e-6)
+    window.document.apply(add_node(project, node))
+    settle()
+    rays = window.views.overlays.order_rays()
+    assert len(rays) == 14
+    view = window.views.intensity_view
+    for ray in rays:
+        if ray.order == 1 and not ray.is_reflected:
+            middle = [(a + b) / 2 for a, b in zip(ray.start, ray.end, strict=True)]  # [m]
+            spot = position(view, *middle)
+            row, column = int(spot.y()), int(spot.x())
+            around = pixels(view)[row - 3 : row + 4, column - 3 : column + 4].astype(int)
+            strongest = "#ff0000 #00ff00 #0000ff".split().index(ray.colour)
+            others = np.delete(around, strongest, axis=2).max(axis=2)
+            assert (around[..., strongest] - others).max() > 60, ray.text
+
+
+def test_a_dragged_grating_is_drawn_once_for_both_views(window):
+    """Its many bars and rays take too long to be drawn for each view and each new Frame. After a
+    zoom, no old picture shows, and nothing is kept after the drag."""
+    in_white_light(window)
+    project = window.document.project
+    node = builder_node(BuilderItem.DIFFRACTION_GRATING, project.scene, 60e-6, 16.5e-6)
+    window.document.apply(add_node(project, node))
+    settle()
+    views = window.views.views
+    view = window.views.field_view
+    start = position(view, 60e-6, 16.5e-6)
+    press(view, start)
+    move(view, start + QPointF(12, 0))
+    settle()
+    outline = window.views.dragging.outline  # every drag has its own
+    count = outline.picture_count
+    move(view, start + QPointF(40, 10))
+    settle()
+    assert outline.picture_count == count + 1
+    painted = [pixels(each) for each in views]
+    for each in views:
+        each.plot_widget.viewport().repaint()  # as for a new Frame
+    settle()
+    assert outline.picture_count == count + 1
+    for each, before in zip(views, painted, strict=True):
+        np.testing.assert_array_equal(pixels(each), before)
+        changed, beyond, _ = painted_beyond(window, each)
+        assert changed > 100 and not beyond
+
+    (low, high), _ = view.view_box.viewRange()  # [µm]
+    window.views.show_area(((low + high) / 2, 16.5), (high - low) / 2 / 1.0e6)
+    settle()
+    assert outline.picture_count > count + 1
+    release(view, start + QPointF(40, 10))
+    settle()
+    assert outline._pictures == [] and outline._spare_images == []
+
+
+@pytest.mark.parametrize("ratio", [1.0, 1.25, 1.5, 2.0])
+def test_a_picture_serves_a_view_only_if_it_shows_all_of_it(ratio):
+    pixel = 0.1e-6  # [m]
+    picture = Viewport(-4 * pixel, 4 * pixel, pixel, (108, 58), ratio)
+    view = Viewport(0.0, 0.0, pixel, (100, 50), ratio)
+    assert _place_in(picture, view) == QPointF(4.0, 4.0)
+    beside = _place_in(picture, replace(view, top=0.4 * pixel, size=(100, 51)))
+    assert beside.x() == 4.0 and abs(beside.y() - 3.6) <= 0.5 / ratio
+    assert (beside.y() * ratio).is_integer()
+    for other in (
+        replace(view, left=-5 * pixel),
+        replace(view, top=6 * pixel),
+        replace(view, size=(105, 50)),
+        replace(view, pixel_size=1.01 * pixel),
+        replace(view, pixel_ratio=ratio + 0.25),
+    ):
+        assert _place_in(picture, other) is None
