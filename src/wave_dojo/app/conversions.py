@@ -6,9 +6,13 @@
   rounded.
 - **Cells per wavelength ↔ cell size.** The Scene's resolution is entered in cells per vacuum
   wavelength, counted at the shortest one in use, and stored as the cell size. Whatever changes the
-  shortest wavelength keeps the cells per wavelength, so the cell size follows.
+  shortest wavelength keeps the cells per wavelength, so the cell size follows. Only the Spectrum
+  changes them: when the first Source gets it, there are at least 12, because colours bend wrongly
+  on a coarser grid (SPEC §3.3). When the last Source loses it, exactly 12 becomes 10 again.
 - **Times of a Source.** Its ramp time or envelope width counts in Periods of the wavelength it
-  emits. Whatever changes that wavelength keeps the number of Periods, so the stored time follows.
+  emits, or of the Design Wavelength if it emits the Spectrum. Whatever changes what it emits keeps
+  the number of Periods, so the stored time follows. Another Design Wavelength changes nothing in
+  the light of a Source with the Spectrum, so its times stay.
 
 All lengths are in m, times in s and angles in rad, as everywhere in the model.
 """
@@ -22,12 +26,17 @@ from wave_dojo.model import (
     Pulse,
     Scene,
     Source,
+    SpectrumEntry,
     period,
 )
 from wave_dojo.model.common import positive
+from wave_dojo.model.scene import source_wavelengths
 from wave_dojo.model.sources import TimeSignal
 
 TIDY_STEPS_PER_WAVELENGTH = 5.0  # [-] the tidy step is the round length nearest to λ/5
+# [-] per vacuum wavelength, counted at the shortest one
+USUAL_CELLS_PER_WAVELENGTH = 10  # of a new Project (ADR 0005)
+CELLS_PER_WAVELENGTH_WITH_SPECTRUM = 12
 _SIGNIFICANT_DIGITS = 12  # [-] kept by _without_float_noise
 
 
@@ -132,14 +141,17 @@ def time_signal_at_wavelength(
     return replace(signal, **{name: time})
 
 
-def with_wavelength(source: Source, wavelength: float | None, design_wavelength: float) -> Source:
-    """The Source with another vacuum wavelength [m], or None to follow the Design Wavelength [m].
-    Its ramp time or envelope width keeps its number of Periods. The start time stays."""
-    changed = replace(source, wavelength=wavelength)
+def with_wavelength(
+    source: Source, wavelength: float | str | None, design_wavelength: float
+) -> Source:
+    """The Source with another vacuum wavelength [m], None to follow the Design Wavelength [m], or
+    SPECTRUM. Its ramp time or envelope width keeps its number of Periods. The start time stays. A
+    colour that was picked belongs to the wavelength, so it goes."""
+    changed = replace(source, wavelength=wavelength, colour=None)
     signal = time_signal_at_wavelength(
         source.time_signal,
-        source.emitted_wavelength(design_wavelength),
-        changed.emitted_wavelength(design_wavelength),
+        source.period_wavelength(design_wavelength),
+        changed.period_wavelength(design_wavelength),
     )
     return replace(changed, time_signal=signal)
 
@@ -165,20 +177,49 @@ def cell_size_from_resolution(shortest_wavelength: float, cells: float) -> float
 
 def with_resolution_of(scene: Scene, before: Scene) -> Scene:
     """A Scene whose Sources were changed, with as many cells per wavelength as before. Unless the
-    shortest wavelength in use is another one now, that is the same cell size, bit for bit."""
-    if scene.shortest_wavelength == before.shortest_wavelength:
+    shortest wavelength in use is another one now, that is the same cell size, bit for bit.
+
+    If the first Source got the Spectrum, there are at least 12 cells, and if the last one lost it,
+    exactly 12 becomes 10."""
+    cells = kept = cells_per_vacuum_wavelength(before)  # [-]
+    if scene.uses_spectrum and not before.uses_spectrum:
+        cells = max(cells, CELLS_PER_WAVELENGTH_WITH_SPECTRUM)
+    elif before.uses_spectrum and not scene.uses_spectrum:
+        if cells == CELLS_PER_WAVELENGTH_WITH_SPECTRUM:
+            cells = USUAL_CELLS_PER_WAVELENGTH
+    if cells == kept and scene.shortest_wavelength == before.shortest_wavelength:
         return scene
-    cells = cells_per_vacuum_wavelength(before)  # [-]
     return replace(scene, cell_size=cell_size_from_resolution(scene.shortest_wavelength, cells))
 
 
-def design_wavelength_changes(
-    scene: Scene, design_wavelength: float, cells: float | None = None
-) -> dict[str, object]:
-    """The attributes of a Scene that change with its Design Wavelength [m] (SPEC §6).
+def resolution_notice(before: Scene, after: Scene) -> str | None:
+    """What to tell the user if an Edit has changed the cells per wavelength because of the
+    Spectrum. None if it hasn't."""
+    old, new = (cells_per_vacuum_wavelength(scene) for scene in (before, after))  # [-]
+    if old == new or before.uses_spectrum == after.uses_spectrum:
+        return None
+    if after.uses_spectrum:
+        return (
+            f"The Scene now has {new:g} cells per wavelength instead of {old:g}, because a Source "
+            "emits the Spectrum: glass bends colours wrongly on a coarser grid."
+        )
+    return (
+        f"The Scene has {new:g} cells per wavelength again instead of {old:g}, because no Source "
+        "emits the Spectrum any more."
+    )
 
-    - The Sources that follow it get another wavelength, and so another ramp time or envelope width
-      [s], as many Periods as before. Those with a wavelength of their own stay as they are.
+
+def wavelength_changes(
+    scene: Scene,
+    design_wavelength: float,
+    cells: float | None = None,
+    spectrum: tuple[SpectrumEntry, ...] | None = None,
+) -> dict[str, object]:
+    """The attributes of a Scene that change with its Design Wavelength [m] and, if there is a new
+    one, with its Spectrum (SPEC §6).
+
+    - The Sources that follow the Design Wavelength get another wavelength, and so another ramp
+      time or envelope width [s], as many Periods as before. All others stay as they are.
     - The cell size follows the shortest wavelength in use, with the same cells per wavelength, or
       with this many [-].
 
@@ -195,10 +236,10 @@ def design_wavelength_changes(
         else source
         for source in scene.sources
     )
-    changes = {"design_wavelength": design_wavelength, "sources": sources}
-    shortest = min(
-        (design_wavelength, *(source.emitted_wavelength(design_wavelength) for source in sources))
-    )  # [m]
+    spectrum = scene.spectrum if spectrum is None else spectrum
+    changes = {"design_wavelength": design_wavelength, "sources": sources, "spectrum": spectrum}
+    in_use = source_wavelengths(sources, design_wavelength, spectrum)  # [m]
+    shortest = min((design_wavelength, *in_use))  # [m]
     if cells is not None or shortest != scene.shortest_wavelength:
         # a change and its reverse give back the same cell size: the ratio has no float noise
         cells = cells_per_vacuum_wavelength(scene) if cells is None else cells
@@ -208,8 +249,8 @@ def design_wavelength_changes(
 
 def with_design_wavelength(scene: Scene, design_wavelength: float) -> Scene:
     """The Scene at another Design Wavelength [m], with everything that follows it
-    (``design_wavelength_changes``).
+    (``wavelength_changes``).
 
     Raises ProjectError if the Scene is invalid at that wavelength, for example outside the range
     of a Material it uses."""
-    return replace(scene, **design_wavelength_changes(scene, design_wavelength))
+    return replace(scene, **wavelength_changes(scene, design_wavelength))

@@ -684,3 +684,94 @@ def test_switching_while_a_wavelength_is_being_typed(hands):
     hands.click(hands.widget("type_frequency"))
     assert hands.node.wavelength == 450e-9 and hands.edits == 1
     assert hands.widget("frequency").text() == "666.2054622"
+
+
+# ============================================
+# THE SPECTRUM (WP4.5)
+# ============================================
+
+
+def test_a_source_gets_the_spectrum_and_the_status_bar_says_what_it_does_to_the_grid(hands):
+    before = hands.project
+    hands.click_node(SOURCE_PATH)
+    choose(hands, "Spectrum", "light")
+    assert hands.node.has_spectrum and hands.edits == 1
+    assert "12 cells per wavelength instead of 10" in hands.window.statusBar().currentMessage()
+    names = [line.placed.path[-1] for line in hands.panel._lines]
+    assert not {"wavelength", "frequency", "type_frequency", "colour"} & set(names)
+    assert "3 times as long" in " ".join(hands.panel.calculated.notes)
+    hands.document.undo()
+    settle()
+    assert hands.project == before
+    assert "10 cells per wavelength again" in hands.window.statusBar().currentMessage()
+    assert hands.widget("wavelength").text() == "0.55"
+
+
+def test_the_list_of_the_spectrum(hands):
+    hands.click_node(SCENE_PATH)
+    line = next(line for line in hands.panel._lines if line.placed.path == ("spectrum",))
+    assert [field.text() for _, field in line.fields] == ["0.63", "0.532", "0.467"]
+    assert [one.shown for one in line.colours] == ["#ff0000", "#00ff00", "#0000ff"]
+    hands.type("450 nm", "spectrum", 2, "wavelength")
+    assert hands.node.spectrum[2].wavelength == 450e-9 and hands.edits == 1
+    hands.click(line.add_button)
+    line = hands.line("spectrum", 0, "wavelength")
+    assert len(line.fields) == len(hands.node.spectrum) == 4
+    hands.click(line.remove_buttons[3])
+    line = hands.line("spectrum", 0, "wavelength")
+    assert len(line.fields) == len(hands.node.spectrum) == 3
+    hands.click(line.eyes[0])
+    hands.click(line.eyes[1])
+    assert [entry.enabled for entry in hands.node.spectrum] == [False, False, True]
+    assert not line.eyes[2].isEnabled() and not line.remove_buttons[2].isEnabled()
+    assert line.eyes[0].isEnabled() and line.remove_buttons[0].isEnabled()
+    edits = hands.edits
+    hands.click(line.eyes[2])
+    assert hands.edits == edits and hands.node.spectrum[2].enabled
+    hands.click(line.eyes[0])
+    assert line.eyes[2].isEnabled() and line.remove_buttons[2].isEnabled()
+
+
+def test_a_wavelength_that_is_there_twice_is_marked_and_not_applied(hands):
+    hands.click_node(SCENE_PATH)
+    before = hands.project
+    hands.type("0.532", "spectrum", 0, "wavelength")
+    assert hands.project is before and hands.panel.has_draft
+    hands.press(Qt.Key.Key_Escape)
+    hands.type("0.6", "spectrum", 0, "wavelength")
+    assert hands.node.spectrum[0].wavelength == 600e-9 and not hands.panel.has_draft
+
+
+def test_a_button_of_the_spectrum_applies_what_is_being_typed_first(hands):
+    hands.click_node(SCENE_PATH)
+    hands.begin("450 nm", "spectrum", 2, "wavelength")
+    hands.click(hands.line("spectrum", 0, "wavelength").add_button)
+    assert hands.node.spectrum[2].wavelength == 450e-9 and len(hands.node.spectrum) == 4
+
+
+def test_a_colour_is_picked_in_the_dialog_and_automatic_goes_back(hands):
+    hands.click_node(SCENE_PATH)
+    red = hands.line("spectrum", 0, "wavelength").colours[0]
+    assert red.automatic.isChecked()
+    hands.click(red.swatch)  # cancelled
+    assert hands.dialogs.asked == ["colour instead of #ff0000"] and hands.edits == 0
+    hands.dialogs.colour_choice = "#ff8800"
+    hands.click(red.swatch)
+    assert hands.node.spectrum[0].colour == red.shown == "#ff8800"
+    assert not red.automatic.isChecked() and hands.edits == 1
+    hands.click(red.automatic)
+    assert hands.node.spectrum[0].colour is None and red.shown == "#ff0000"
+
+
+def test_the_colour_of_a_source_with_its_own_wavelength(hands):
+    hands.click_node(SOURCE_PATH)
+    choose(hands, "Own wavelength", "light")
+    line = next(line for line in hands.panel._lines if line.placed.path == ("colour",))
+    assert line.buttons.shown == "#00ff00"
+    hands.dialogs.colour_choice = "#00ffff"
+    hands.click(line.buttons.swatch)
+    assert hands.node.colour == line.buttons.shown == "#00ffff"
+    hands.click(line.buttons.automatic)
+    assert hands.node.colour is None
+    hands.click(line.buttons.automatic)  # switched off, the colour stays and no longer follows
+    assert hands.node.colour == "#00ff00"

@@ -43,19 +43,25 @@ from wave_dojo.model.project import (
 )
 from wave_dojo.model.scene import EdgeKind, Edges, Probe, Scene
 from wave_dojo.model.sources import (
+    DEFAULT_SPECTRUM,
+    SPECTRUM,
     ContinuousWave,
     GaussianBeam,
     LineSource,
     PointSource,
     Pulse,
     Source,
+    SpectrumEntry,
     WavePacket,
+    are_same_wavelength,
     period,
 )
 
 __all__ = [
+    "DEFAULT_SPECTRUM",
     "MATERIAL_LIBRARY",
     "MATERIAL_LIBRARY_NAMES",
+    "SPECTRUM",
     "SPEED_OF_LIGHT",
     "AbsorbingMaterial",
     "AxisEntry",
@@ -92,7 +98,9 @@ __all__ = [
     "SellmeierEntry",
     "SimulationSettings",
     "Source",
+    "SpectrumEntry",
     "WavePacket",
+    "are_same_wavelength",
     "are_touching",
     "period",
     "surface_sag",

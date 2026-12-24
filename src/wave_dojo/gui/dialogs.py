@@ -1,14 +1,15 @@
-"""The dialogs of the File menu: file names, "Save changes?", the recovery copy and errors.
+"""The dialogs: file names, "Save changes?", the recovery copy, errors, and the colour of light.
 
-``FileMenu`` only talks to a ``Dialogs`` object, so the tests answer the questions with a class of
-their own instead of clicking.
+``FileMenu`` and the Properties panel only talk to a ``Dialogs`` object, so the tests answer the
+questions with a class of their own instead of clicking.
 """
 
 from datetime import datetime
 from enum import Enum, auto
 from pathlib import Path
 
-from PySide6.QtWidgets import QFileDialog, QMessageBox, QWidget
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import QColorDialog, QFileDialog, QMessageBox, QWidget
 
 FILE_FILTER = "Wave Dojo Projects (*.json);;All files (*)"
 
@@ -88,6 +89,11 @@ class Dialogs:
         if clicked is open_button:
             return RecoveryChoice.OPEN
         return RecoveryChoice.DISCARD if clicked is discard_button else RecoveryChoice.LATER
+
+    def colour(self, present: str) -> str | None:
+        """Ask for a colour "#rrggbb", starting with the present one. None: cancelled."""
+        colour = QColorDialog.getColor(QColor(present), self._parent, "Colour of the light")
+        return colour.name() if colour.isValid() else None
 
     def error(self, message: str) -> None:
         """Say that something didn't work."""

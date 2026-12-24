@@ -52,7 +52,8 @@ half a cell where cell size and tidy step hardly drift against each other.
 
 **Sources and the grid.** The shortest wavelength in use sets the cell size (SPEC §3.3). So an
 operation that adds, deletes or changes a Source may change the cell size too, as part of the same
-Edit, and keeps the cells per wavelength.
+Edit, and keeps the cells per wavelength. Those change only when the first Source gets the Spectrum
+or the last one loses it (``conversions.with_resolution_of``).
 """
 
 import math

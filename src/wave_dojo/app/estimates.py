@@ -121,7 +121,9 @@ def reflection_warning(scene: Scene) -> str | None:
     """What to say if a wave is too long for the Sponge Layers, which are sized for the Design
     Wavelength, else None."""
     design_wavelength = scene.design_wavelength  # [m]
-    emitted = [source.emitted_wavelength(design_wavelength) for source in scene.enabled_sources]
+    emitted = [
+        source.emitted_wavelength(design_wavelength) for source in scene.single_wavelength_sources
+    ]  # [m]
     longest = max((design_wavelength, *emitted))  # [m]
     edges = scene.edges
     if (
@@ -175,7 +177,7 @@ def gpu_memory_estimate(scene: Scene) -> int:
     CUDA context. It is what counts against the memory limit (SPEC §4.1)."""
     layout = grid_layout(scene)
     source_cell_count = sum(
-        _source_cell_count(source, layout) for source in scene.enabled_sources
+        _source_cell_count(source, layout) for source in scene.single_wavelength_sources
     )  # [-]
     return solver_gpu_memory(
         layout.padded_shape, source_cell_count, len(sources_by_wavelength(scene))

@@ -26,6 +26,8 @@ they start.
 - ``GridCells`` and ``shaded_image``: the grid cells that the solver has loaded, and how they are
   drawn (``grid_cells``).
 - ``colormap_table``: the RGBA lookup tables of the colormaps (``colormaps``).
+- ``automatic_colour`` and ``light_colour``: in which colour light of a wavelength is shown
+  (``light_colours``).
 - ``value_range_of``, ``with_gain`` and others: the Gain, scale mode and colormap of each view, and
   the value range that follows from them (``display_scale``).
 - ``Document``: the open Project with its undo history, selection and saved state (``document``).
@@ -97,6 +99,7 @@ from wave_dojo.app.conversions import (
     absorption_length_from_damping,
     cells_per_vacuum_wavelength,
     damping_from_absorption_length,
+    resolution_notice,
     round_to_step,
     tidy_step,
     with_design_wavelength,
@@ -197,6 +200,7 @@ from wave_dojo.app.grid_cells import (
     cells_are_large_enough,
     shaded_image,
 )
+from wave_dojo.app.light_colours import automatic_colour, light_colour, linear_light
 from wave_dojo.app.node_dragging import (
     ROTATION_HANDLE_RADIUS,
     Grip,
@@ -356,6 +360,7 @@ __all__ = [
     "absorption_length_from_damping",
     "add_node",
     "attach_node",
+    "automatic_colour",
     "axis_contacts",
     "axis_entry_at",
     "axis_line",
@@ -394,8 +399,10 @@ __all__ = [
     "held_range",
     "indices_on_grid",
     "lens_groups",
+    "light_colour",
     "light_path",
     "lens_system",
+    "linear_light",
     "load_calibration",
     "maximum_refractive_index",
     "maximum_source_amplitude",
@@ -424,6 +431,7 @@ __all__ = [
     "reverse_node",
     "reversed_element",
     "rotation_handle",
+    "resolution_notice",
     "round_to_step",
     "save_calibration",
     "scale_mode_of",

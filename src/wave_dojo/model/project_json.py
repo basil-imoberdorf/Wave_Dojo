@@ -1,11 +1,12 @@
 """Save and load a Project as JSON (SPEC §5).
 
-File layout: a top-level object with ``format_version``, ``scene``, ``simulation`` and
-``display``. Every value is in SI units. Choices between kinds (element, geometry, Material,
-Source shape, time signal) are objects with a ``"type"`` key. An infinite radius or focus
-distance is stored as ``null``, so the file is strict JSON (no ``Infinity``). So is the wavelength
-of a Source that follows the Design Wavelength, and the Abbe number of a Custom n that is the same
-for all wavelengths. Elements on an Optical Axis have no ``pose`` key.
+File layout: a top-level object with ``format_version``, ``scene``, ``simulation`` and ``display``.
+Every value is in SI units. Choices between kinds (element, geometry, Material, Source shape, time
+signal) are objects with a ``"type"`` key. An infinite radius or focus distance is stored as
+``null``, so the file is strict JSON (no ``Infinity``). So is the wavelength of a Source that
+follows the Design Wavelength, and the Abbe number of a Custom n that is the same for all
+wavelengths, and a colour that follows its wavelength. The wavelength of a Source may also be the
+word ``"spectrum"``. Elements on an Optical Axis have no ``pose`` key.
 
 Reading is strict: missing required keys, unknown keys (usually typos), wrong types and invalid
 values are all rejected with a ProjectError that names the place in the file, for example
@@ -49,12 +50,15 @@ from wave_dojo.model.project import (
 )
 from wave_dojo.model.scene import EdgeKind, Edges, Probe, Scene
 from wave_dojo.model.sources import (
+    DEFAULT_SPECTRUM,
+    SPECTRUM,
     ContinuousWave,
     GaussianBeam,
     LineSource,
     PointSource,
     Pulse,
     Source,
+    SpectrumEntry,
     WavePacket,
 )
 
@@ -203,7 +207,12 @@ def _source_to_dict(source: Source) -> dict:
         "time_signal": _time_signal_to_dict(source.time_signal),
         "start_time": source.start_time,
         "wavelength": source.wavelength,
+        "colour": source.colour,
     }
+
+
+def _spectrum_entry_to_dict(entry: SpectrumEntry) -> dict:
+    return {"wavelength": entry.wavelength, "enabled": entry.enabled, "colour": entry.colour}
 
 
 def _probe_to_dict(probe: Probe) -> dict:
@@ -241,6 +250,7 @@ def project_to_dict(project: Project) -> dict:
             "height": scene.height,
             "cell_size": scene.cell_size,
             "design_wavelength": scene.design_wavelength,
+            "spectrum": [_spectrum_entry_to_dict(entry) for entry in scene.spectrum],
             "edges": _edges_to_dict(scene.edges),
             "optical_elements": [_element_to_dict(element) for element in scene.optical_elements],
             "sources": [_source_to_dict(source) for source in scene.sources],
@@ -364,6 +374,22 @@ class _ObjectReader:
         if isinstance(value, bool) or not isinstance(value, int | float):
             raise self._type_error(key, "a number or null")
         return float(value)
+
+    def wavelength(self, key: str) -> float | str | None:
+        """A Source's wavelength: a number, "spectrum", or null, which a missing key means, too."""
+        if self._has(key, None) and isinstance(self._data[key], str):
+            if self._data[key] != SPECTRUM:
+                raise self._type_error(key, f'a number, null or "{SPECTRUM}"')
+            return SPECTRUM
+        return self.number_or_null(key, None)
+
+    def string_or_null(self, key: str) -> str | None:
+        """A text, where null or a missing key means that it isn't set."""
+        if not self._has(key, None) or self._data[key] is None:
+            return None
+        if not isinstance(self._data[key], str):
+            raise self._type_error(key, "a string or null")
+        return self._data[key]
 
     def boolean(self, key: str, default: object = _MISSING) -> bool:
         if not self._has(key, default):
@@ -656,7 +682,8 @@ def _read_source(data: object, path: str) -> Source:
     shape = reader.tagged("shape", _SOURCE_SHAPE_READERS, "Source shape")
     time_signal = reader.tagged("time_signal", _TIME_SIGNAL_READERS, "time signal")
     start_time = reader.number("start_time", 0.0)
-    wavelength = reader.number_or_null("wavelength", None)
+    wavelength = reader.wavelength("wavelength")
+    colour = reader.string_or_null("colour")
     reader.finish()
     return _build(
         path,
@@ -669,7 +696,21 @@ def _read_source(data: object, path: str) -> Source:
         time_signal=time_signal,
         start_time=start_time,
         wavelength=wavelength,
+        colour=colour,
     )
+
+
+def _read_spectrum_entry(data: object, path: str) -> SpectrumEntry:
+    reader = _ObjectReader(data, path)
+    result = _build(
+        path,
+        SpectrumEntry,
+        wavelength=reader.number("wavelength"),
+        enabled=reader.boolean("enabled", True),
+        colour=reader.string_or_null("colour"),
+    )
+    reader.finish()
+    return result
 
 
 def _read_probe(data: object, path: str) -> Probe:
@@ -703,6 +744,9 @@ def _read_edges(reader: _ObjectReader) -> Edges:
 
 def _read_scene(reader: _ObjectReader) -> Scene:
     edges_arguments = {"edges": _read_edges(reader.child("edges"))} if reader.has("edges") else {}
+    spectrum = DEFAULT_SPECTRUM  # also of files from before WP4.5
+    if reader.has("spectrum"):
+        spectrum = [_read_spectrum_entry(item, path) for path, item in reader.array("spectrum")]
     elements = [
         _read_tagged(item, path, _OPTICAL_ELEMENT_READERS, "Optical Element")
         for path, item in reader.array("optical_elements", ())
@@ -714,6 +758,7 @@ def _read_scene(reader: _ObjectReader) -> Scene:
         height=reader.number("height"),
         cell_size=reader.number("cell_size"),
         design_wavelength=reader.number("design_wavelength"),
+        spectrum=spectrum,
         optical_elements=elements,
         sources=[_read_source(item, path) for path, item in reader.array("sources", ())],
         probes=[_read_probe(item, path) for path, item in reader.array("probes", ())],

@@ -90,6 +90,7 @@ from wave_dojo.app import (
     rename_node,
     render_frame,
     replace_node,
+    resolution_notice,
     reverse_node,
     shift_node,
     switch_node,
@@ -176,12 +177,14 @@ class EditorWindow(QMainWindow):
         self._calculated_from: object = None  # the run and the calibration of the values shown
         self._build_middle()
         self._build_node_actions()
-        self._build_panels()
+        dialogs = dialogs or Dialogs(self)
+        self._build_panels(dialogs)
         self._build_status_bar()
-        self._build_menus(dialogs or Dialogs(self))
+        self._build_menus(dialogs)
         self._connect_parts()
         self.resize(*DEFAULT_SIZE)
 
+        self._shown_scene = self.document.project.scene  # as it was before a change
         self.document.add_listener(self._on_document_change)
         self._show_title()
         self._show_history()
@@ -252,10 +255,12 @@ class EditorWindow(QMainWindow):
             self.remove_axis_action,
         )
 
-    def _build_panels(self) -> None:
+    def _build_panels(self, dialogs: Dialogs) -> None:
         left, right = Qt.DockWidgetArea.LeftDockWidgetArea, Qt.DockWidgetArea.RightDockWidgetArea
         self.tree = ProjectTree(self.node_actions)
-        self.properties = PropertiesPanel(self.document, self._derived_values, self._settings)
+        self.properties = PropertiesPanel(
+            self.document, self._derived_values, self._settings, dialogs.colour
+        )
         self.tree_panel = self._add_panel("Project tree", self.tree, left)
         self.properties_panel = self._add_panel("Properties", self.properties, left)
         self.builder = Builder(self.views)
@@ -574,6 +579,11 @@ class EditorWindow(QMainWindow):
         if change & (Change.OPENED | Change.SCENE | Change.SELECTION):
             self._show_nodes()
         self.properties.follow_document(opened=bool(change & Change.OPENED))
+        before, self._shown_scene = self._shown_scene, self.document.project.scene
+        if not change & Change.OPENED:
+            notice = resolution_notice(before, self._shown_scene)
+            if notice is not None:
+                self.statusBar().showMessage(notice, NOTICE_TIME)
 
     def _show_nodes(self) -> None:
         """Bring the tree and the actions up to date with the nodes and the selection."""

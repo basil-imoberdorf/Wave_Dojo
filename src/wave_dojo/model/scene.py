@@ -1,7 +1,8 @@
 """The Scene: extent, grid, Design Wavelength, Edges, and everything placed in it (SPEC §5)."""
 
 import math
-from dataclasses import dataclass, field
+from collections.abc import Iterable
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Self
 
@@ -25,7 +26,7 @@ from wave_dojo.model.elements import (
 )
 from wave_dojo.model.material_library import MATERIAL_LIBRARY
 from wave_dojo.model.materials import CustomIndexMaterial, LibraryMaterial
-from wave_dojo.model.sources import Source
+from wave_dojo.model.sources import DEFAULT_SPECTRUM, Source, SpectrumEntry, spectrum
 
 
 class EdgeKind(StrEnum):
@@ -111,6 +112,21 @@ class Probe:
         return (self.pose.to_scene(0.0, -self.length / 2), self.pose.to_scene(0.0, self.length / 2))
 
 
+def source_wavelengths(
+    sources: Iterable[Source], design_wavelength: float, entries: Iterable[SpectrumEntry]
+) -> tuple[float, ...]:
+    """The vacuum wavelengths [m] of all Sources, in tree order. Those Switched off count too, and
+    where a Source has the Spectrum, all entries of it, also those that are off."""
+    spectral = tuple(entry.wavelength for entry in entries)  # [m]
+    return tuple(
+        wavelength
+        for source in sources
+        for wavelength in (
+            spectral if source.has_spectrum else (source.emitted_wavelength(design_wavelength),)
+        )
+    )
+
+
 @dataclass(frozen=True, kw_only=True)
 class Scene:
     """The simulation domain and everything placed in it.
@@ -126,6 +142,7 @@ class Scene:
     height: float  # [m]
     cell_size: float  # [m] dx, the same for both axes
     design_wavelength: float  # [m] in vacuum
+    spectrum: tuple[SpectrumEntry, ...] = DEFAULT_SPECTRUM  # for the Sources that emit it
     edges: Edges = field(default_factory=lambda: Edges.uniform(EdgeKind.ABSORBING))
     optical_elements: tuple[OpticalElement, ...] = ()
     sources: tuple[Source, ...] = ()
@@ -139,6 +156,7 @@ class Scene:
                 "height": positive,
                 "cell_size": positive,
                 "design_wavelength": positive,
+                "spectrum": spectrum,
                 "edges": instance_of(Edges, "an Edges"),
                 "optical_elements": tuple_of(
                     OPTICAL_ELEMENT_TYPES,
@@ -168,15 +186,36 @@ class Scene:
         return tuple(source for source in self.sources if source.enabled)
 
     @property
+    def single_wavelength_sources(self) -> tuple[Source, ...]:
+        """The Sources that emit, as if each had a single wavelength: in the place of one with the
+        Spectrum, a copy for every entry that is on, with this wavelength as its own. This is what
+        gets computed."""
+        return tuple(
+            single
+            for source in self.enabled_sources
+            for single in (
+                [replace(source, wavelength=one.wavelength) for one in self.spectrum if one.enabled]
+                if source.has_spectrum
+                else [source]
+            )
+        )
+
+    @property
+    def uses_spectrum(self) -> bool:
+        """Whether a Source has the Spectrum, also one that is Switched off."""
+        return any(source.has_spectrum for source in self.sources)
+
+    @property
     def source_wavelengths(self) -> tuple[float, ...]:
-        """The vacuum wavelength [m] of each Source, in tree order, those Switched off too."""
-        return tuple(source.emitted_wavelength(self.design_wavelength) for source in self.sources)
+        """The vacuum wavelengths [m] of all Sources (the function ``source_wavelengths``)."""
+        return source_wavelengths(self.sources, self.design_wavelength, self.spectrum)
 
     @property
     def shortest_wavelength(self) -> float:
         """The shortest vacuum wavelength [m] in use, which the grid has to resolve. The Design
         Wavelength always counts as in use, also when no Source emits it, and so does a Source
-        that is Switched off: switching it must not change the grid (SPEC §3.3)."""
+        or an entry of the Spectrum that is off: switching it must not change the grid (SPEC §3.3).
+        """
         return min((self.design_wavelength, *self.source_wavelengths))
 
     def _check_design_wavelength_against_materials(self) -> None:

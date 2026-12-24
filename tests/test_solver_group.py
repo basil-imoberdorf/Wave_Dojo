@@ -24,6 +24,7 @@ from wave_dojo.app import (
 from wave_dojo.app.playback import draw_frame
 from wave_dojo.app.wavelength_runs import load_runs, rasterize_runs
 from wave_dojo.model import (
+    SPECTRUM,
     AbsorbingMaterial,
     BasicShape,
     Circle,
@@ -189,6 +190,23 @@ def test_with_glass_each_run_is_that_of_its_sources_alone(solver_class, three_wa
             alone.step(STEPS)
             assert np.abs(alone.get_state().field).max() > 0.1  # [u]
             assert solver.get_state().is_identical_to(alone.get_state())
+
+
+def test_a_source_with_the_spectrum_has_the_bits_of_three_sources(solver_class):
+    """States, lines and images, next to another Source that shares one of the wavelengths."""
+    beam = source(1e-6, 3e-6, GaussianBeam(waist=1e-6, focus_distance=4e-6), SPECTRUM)
+    three = [replace(beam, wavelength=wavelength) for wavelength in (RED, GREEN, BLUE)]
+    with (
+        load(SolverGroup(solver_class), scene_of(beam, GREEN_SOURCE)) as white,
+        load(SolverGroup(solver_class), scene_of(*three, GREEN_SOURCE)) as group,
+    ):
+        for waves in (white, group):
+            assert len(waves.solvers) == 3
+            waves.step(STEPS)
+        for one, other in zip(white.solvers, group.solvers, strict=True):
+            assert np.abs(one.get_state().field).max() > 0.1  # [u]
+            assert one.get_state().is_identical_to(other.get_state())
+        assert_same_bits(everything_read(white), everything_read(group))
 
 
 def test_without_glass_the_sum_is_the_wave_of_one_common_run(solver_class):

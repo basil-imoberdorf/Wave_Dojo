@@ -164,6 +164,7 @@ class FakeDialogs:
         self.path_to_save = None
         self.save_choice = SaveChoice.CANCEL
         self.recovery_choice = RecoveryChoice.LATER
+        self.colour_choice = None
 
     def open_path(self, folder):
         self.asked.append("open")
@@ -180,6 +181,10 @@ class FakeDialogs:
     def recovery(self, name, written_at):
         self.asked.append(f"recovery of {name}")
         return self.recovery_choice
+
+    def colour(self, present):
+        self.asked.append(f"colour instead of {present}")
+        return self.colour_choice
 
     def error(self, message):
         self.errors.append(message)

@@ -6,20 +6,28 @@ means. New Sources from the Builder switch it on (``app/defaults.py``). Time sig
 parameters are stored in seconds like every other quantity. The interface shows them in Periods,
 and ``period`` converts between the two.
 
-A Source may have a vacuum wavelength of its own (WP2.5b). Without one it follows the Design
-Wavelength. Its ramp time and envelope width are shown in Periods of the wavelength it emits
-(``Source.emitted_wavelength``), its start time in Periods of the Design Wavelength.
+A Source emits the Design Wavelength, a vacuum wavelength of its own (WP2.5b), or the Spectrum of
+the Scene (WP4.5): several wavelengths at once, each with the full amplitude. Its ramp time and
+envelope width [s] are then the same for all of them, so the colours of a Pulse arrive together in
+vacuum. They are shown in Periods of ``Source.period_wavelength``: the Source's own wavelength, or
+else the Design Wavelength. The start time is always shown in Periods of the Design Wavelength.
+
+The Spectrum is a tuple of ``SpectrumEntry`` and belongs to the Scene. What computes waves never
+meets a Source with the Spectrum: ``Scene.single_wavelength_sources`` has one with a wavelength of
+its own for each entry instead.
 """
 
 import math
 from dataclasses import dataclass
-from typing import Self
+from typing import Literal, Self
 
 from wave_dojo.model.common import (
     SPEED_OF_LIGHT,
     Pose,
+    ProjectError,
     boolean,
     check_fields,
+    colour,
     instance_of,
     non_negative,
     nonzero,
@@ -27,6 +35,7 @@ from wave_dojo.model.common import (
     positive,
     positive_or_infinite,
     text,
+    tuple_of,
 )
 
 DEFAULT_RAMP_PERIODS = 3.0  # [Periods] Continuous Wave ramp time T_r
@@ -37,6 +46,52 @@ GAUSSIAN_BEAM_LENGTH_IN_WAISTS = 4.0  # [-] Gaussian Beam line length = 4 w₀
 def period(wavelength: float) -> float:
     """One Period [s] at a vacuum wavelength [m]."""
     return wavelength / SPEED_OF_LIGHT
+
+
+# ============================================
+# The Spectrum
+# ============================================
+
+SPECTRUM = "spectrum"  # the wavelength of a Source that emits the Spectrum of the Scene
+
+# [-] relative. Wavelengths this close count as the same, because 467 * 1e-9 and 467e-9 differ in
+# the last bit, and such Sources have to interfere. Over a million Periods, the longest runs,
+# their waves shift by only 0.006 rad
+SAME_WAVELENGTH_TOLERANCE = 1e-9
+
+
+def are_same_wavelength(first: float, second: float) -> bool:
+    """Whether two wavelengths [m] count as one, so that their light interferes."""
+    return math.isclose(first, second, rel_tol=SAME_WAVELENGTH_TOLERANCE)
+
+
+@dataclass(frozen=True, kw_only=True)
+class SpectrumEntry:
+    """One wavelength of the Spectrum."""
+
+    wavelength: float  # [m] in vacuum
+    enabled: bool = True  # False: no Source emits it
+    colour: str | None = None  # "#rrggbb" in sRGB. None: it follows the wavelength
+
+    def __post_init__(self) -> None:
+        check_fields(self, {"wavelength": positive, "enabled": boolean, "colour": optional(colour)})
+
+
+# red, green and blue, the primaries of the screen standard Rec. 2020
+DEFAULT_SPECTRUM = tuple(SpectrumEntry(wavelength=each) for each in (630e-9, 532e-9, 467e-9))
+_spectrum_entries = tuple_of(SpectrumEntry, "a SpectrumEntry")
+
+
+def spectrum(label: str, value: object) -> tuple[SpectrumEntry, ...]:
+    """Rule for a Spectrum: at least one entry is on, and no wavelength is in it twice. Two equal
+    ones would interfere, and give twice the amplitude."""
+    entries = _spectrum_entries(label, value)
+    if not any(entry.enabled for entry in entries):
+        raise ProjectError("At least one wavelength of the Spectrum must be there and be on")
+    for index, entry in enumerate(entries):
+        if any(are_same_wavelength(entry.wavelength, one.wavelength) for one in entries[:index]):
+            raise ProjectError(f"The Spectrum has the wavelength {entry.wavelength!r} m twice")
+    return entries
 
 
 # ============================================
@@ -148,6 +203,11 @@ TIME_SIGNAL_TYPES = (ContinuousWave, Pulse, WavePacket)
 # ============================================
 
 
+def _wavelength(label: str, value: object) -> float | str:
+    """A wavelength [m], or the word for the Spectrum."""
+    return SPECTRUM if value == SPECTRUM else positive(label, value)
+
+
 @dataclass(frozen=True, kw_only=True)
 class Source:
     """A soft Source: its term is added to the field (SPEC §3.5).
@@ -162,7 +222,10 @@ class Source:
     shape: SourceShape
     time_signal: TimeSignal
     start_time: float = 0.0  # [s] when the Source starts emitting
-    wavelength: float | None = None  # [m] in vacuum. None: it follows the Design Wavelength
+    # [m] in vacuum. None: it follows the Design Wavelength. SPECTRUM: all those of the Spectrum
+    wavelength: float | Literal["spectrum"] | None = None
+    # "#rrggbb" in sRGB, only for a wavelength of its own. None: it follows the wavelength
+    colour: str | None = None
 
     def __post_init__(self) -> None:
         check_fields(
@@ -179,11 +242,34 @@ class Source:
                     TIME_SIGNAL_TYPES, "a ContinuousWave, Pulse or WavePacket"
                 ),
                 "start_time": non_negative,
-                "wavelength": optional(positive),
+                "wavelength": optional(_wavelength),
+                "colour": optional(colour),
             },
         )
+        if self.colour is not None and not self.has_own_wavelength:
+            raise ProjectError(
+                "Source.colour must be None unless the Source has a wavelength of its own"
+            )
+
+    @property
+    def has_spectrum(self) -> bool:
+        """Whether it emits the Spectrum of the Scene."""
+        return self.wavelength == SPECTRUM
+
+    @property
+    def has_own_wavelength(self) -> bool:
+        """Whether it emits neither the Design Wavelength nor the Spectrum."""
+        return self.wavelength is not None and not self.has_spectrum
 
     def emitted_wavelength(self, design_wavelength: float) -> float:
         """The vacuum wavelength [m] of this Source's wave: its own, or else the Scene's Design
-        Wavelength [m]."""
-        return design_wavelength if self.wavelength is None else self.wavelength
+        Wavelength [m]. Raises ValueError for a Source with the Spectrum, which has several
+        (``Scene.single_wavelength_sources``)."""
+        if self.has_spectrum:
+            raise ValueError("a Source with the Spectrum emits more than one wavelength")
+        return self.period_wavelength(design_wavelength)
+
+    def period_wavelength(self, design_wavelength: float) -> float:
+        """The wavelength [m] in whose Periods its ramp time and envelope width count: its own, or
+        else the Scene's Design Wavelength [m]."""
+        return self.wavelength if self.has_own_wavelength else design_wavelength

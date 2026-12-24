@@ -54,21 +54,27 @@ from wave_dojo.app import (
 from wave_dojo.app.edits import node_at
 from wave_dojo.app.properties import (
     ChoiceField,
+    ColourField,
     NumberField,
     Path,
     PlacedField,
     PreferenceField,
+    SpectrumField,
     TextField,
     ToggleField,
     VerticesField,
+    spectrum_fields,
     vertex_fields,
 )
+from wave_dojo.gui.project_tree import CROSSED_EYE, OPEN_EYE, draw_eye
 from wave_dojo.gui.text_fields import TypedField
 from wave_dojo.gui.view_header import ToggleButton
 
 MARGIN = 8  # [px]
 SPACING = 6  # [px]
 ICON_SIZE = 16  # [px]
+SWATCH_SIZE = QSize(26, 14)  # [px] a colour of light
+EYE_BUTTON_WIDTH = 26  # [px]
 SECTION_GAP = 10  # [px] above the heading of a section
 WIDEST_LABEL = "Cells per wavelength"  # longer ones are wrapped
 MINIMUM_FIELD_WIDTH = 60  # [px]
@@ -154,6 +160,68 @@ class Dropdown(QComboBox):
 
     def wheelEvent(self, event: QWheelEvent) -> None:  # noqa: N802 (Qt override)
         event.ignore()
+
+
+class EyeButton(QToolButton):
+    """The eye of an entry of the Spectrum, like those in the Project tree."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setCheckable(True)
+        self.setFixedWidth(EYE_BUTTON_WIDTH)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+    def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802 (Qt override)
+        on = self.isChecked()
+        painter = QPainter(self)
+        painter.setOpacity(1.0 if self.isEnabled() else 0.4)
+        draw_eye(painter, QRectF(self.rect()).center(), OPEN_EYE if on else CROSSED_EYE, not on)
+
+
+class ColourButtons(QWidget):
+    """The colour of the light of a wavelength: a button that shows it and asks for another one, and
+    *Auto*, which lets it follow the wavelength again."""
+
+    def __init__(self, panel: "PropertiesPanel", placed: PlacedField) -> None:
+        super().__init__()
+        self._panel, self._placed = panel, placed
+        self.swatch = QToolButton()
+        self.swatch.setIconSize(SWATCH_SIZE)
+        self.swatch.setToolTip(placed.field.tooltip)
+        self.swatch.clicked.connect(self._pick)
+        self.automatic = ToggleButton()
+        self.automatic.setText("Auto")
+        self.automatic.setToolTip("Automatic: the colour follows the wavelength")
+        self.automatic.clicked.connect(self._on_automatic)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(SPACING)
+        for button in (self.swatch, self.automatic):
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            layout.addWidget(button)
+        self.shown = ""  # the colour of the swatch
+
+    def _pick(self) -> None:
+        self._panel.finish_typing()
+        colour = self._panel.ask_for_colour(self._panel.editor.shown_colour(self._placed))
+        if colour is not None:
+            self._panel.editor.set_colour(self._placed, colour)
+
+    def _on_automatic(self, on: bool) -> None:
+        self._panel.finish_typing()
+        # switched off, the colour stays as it is, and no longer follows
+        colour = None if on else self._panel.editor.shown_colour(self._placed)
+        self._panel.editor.set_colour(self._placed, colour)
+
+    def refresh(self) -> None:
+        editor = self._panel.editor
+        self.automatic.setChecked(editor.value(self._placed.path) is None)
+        colour = editor.shown_colour(self._placed)
+        if colour != self.shown:
+            self.shown = colour
+            pixmap = QPixmap(SWATCH_SIZE)
+            pixmap.fill(QColor(colour))
+            self.swatch.setIcon(QIcon(pixmap))
 
 
 # ============================================
@@ -431,6 +499,103 @@ class _VerticesLine(_Line):
             button.setEnabled(len(self.remove_buttons) > 3)
 
 
+class _ColourLine(_Line):
+    """The colour of the light of a Source with a wavelength of its own."""
+
+    def __init__(self, panel, grid, row, placed) -> None:
+        super().__init__(panel, grid, row, placed)
+        self.buttons = ColourButtons(panel, placed)
+        grid.addWidget(self.buttons, row, 1, 1, 2, Qt.AlignmentFlag.AlignLeft)
+
+    def refresh(self) -> None:
+        self.buttons.refresh()
+
+
+class _SpectrumLine(_Line):
+    """The Spectrum: a line for each wavelength with its number, its colour, its eye and a button to
+    delete it, and below them one to add another."""
+
+    def __init__(self, panel, grid, row, placed) -> None:
+        super().__init__(panel, grid, row, placed)
+        self.label.hide()  # the heading above says it, and the table needs the room
+        table = QGridLayout()
+        table.setSpacing(SPACING)
+        table.setColumnStretch(0, 1)
+        self.fields: list[tuple[PlacedField, TypedField]] = []
+        self.colours: list[ColourButtons] = []
+        self.eyes: list[EyeButton] = []
+        self.remove_buttons: list[QToolButton] = []
+        for index in range(len(self.editor.spectrum(placed))):
+            entry = spectrum_fields(placed, index)
+            field = self._make_typed_field(entry["wavelength"])
+            self.fields.append((entry["wavelength"], field))
+            self.colours.append(ColourButtons(panel, entry["colour"]))
+            eye = EyeButton()
+            eye.clicked.connect(lambda on, index=index: self._switch(index, on))
+            self.eyes.append(eye)
+            remove = QToolButton()
+            remove.setText("\N{MINUS SIGN}")
+            remove.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            remove.clicked.connect(lambda _=False, index=index: self._remove(index))
+            self.remove_buttons.append(remove)
+            for column, widget in enumerate(
+                (
+                    field,
+                    QLabel(entry["wavelength"].field.unit.symbol),
+                    self.colours[-1],
+                    eye,
+                    remove,
+                )
+            ):
+                table.addWidget(widget, index, column)
+        self.add_button = QPushButton("Add wavelength")
+        self.add_button.setToolTip(
+            "Every wavelength that is on takes as much time and memory as the first,\n"
+            "while a Source emits the Spectrum."
+        )
+        self.add_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.add_button.clicked.connect(self._add)
+        table.addWidget(self.add_button, table.rowCount(), 0, 1, 5)
+        grid.addLayout(table, row, 0, 1, 3)
+
+    def _add(self) -> None:
+        self.panel.finish_typing()
+        self.editor.add_wavelength(self.placed)
+
+    def _remove(self, index: int) -> None:
+        self.panel.finish_typing()
+        self.editor.remove_wavelength(self.placed, index)
+
+    def _switch(self, index: int, on: bool) -> None:
+        self.panel.finish_typing()
+        self.editor.switch_wavelength(self.placed, index, on)
+
+    def typed_fields(self) -> list[TypedField]:
+        return [field for _, field in self.fields]
+
+    def widget_for(self, path: Path) -> QWidget | None:
+        return next((field for placed, field in self.fields if placed.path == path), None)
+
+    def refresh(self) -> None:
+        whole_table = self.editor.is_unapplied(self.placed)
+        entries = self.editor.spectrum(self.placed)
+        for index, (placed, field) in enumerate(self.fields):
+            field.show_text(self.editor.text(placed))
+            self._mark(field, whole_table or self.editor.is_unapplied(placed), "Base", "Text")
+            self.colours[index].refresh()
+            is_on = entries[index].enabled
+            has_to_stay = self.editor.is_last_one_on(self.placed, index)
+            eye, remove = self.eyes[index], self.remove_buttons[index]
+            eye.setChecked(is_on)
+            eye.setEnabled(not (is_on and has_to_stay))
+            remove.setEnabled(not has_to_stay)
+            reason = "The last wavelength that is on has to stay"
+            eye.setToolTip(
+                reason if not eye.isEnabled() else f"Switch it {'off' if is_on else 'on'}"
+            )
+            remove.setToolTip(reason if has_to_stay else "Delete this wavelength")
+
+
 _LINES = {
     TextField: _TextLine,
     NumberField: _NumberLine,
@@ -438,6 +603,8 @@ _LINES = {
     PreferenceField: _ToggleLine,
     ChoiceField: _ChoiceLine,
     VerticesField: _VerticesLine,
+    ColourField: _ColourLine,
+    SpectrumField: _SpectrumLine,
 }
 
 
@@ -453,6 +620,8 @@ class PropertiesPanel(QWidget):
         document: the open Project.
         calculate: returns the derived values of the selected node.
         settings: where the panel's preferences are remembered.
+        ask_for_colour: asks the user for a colour "#rrggbb", starting with the one given. It
+            returns None if they cancel.
     """
 
     draft_changed = Signal()  # there is a Draft now, or no longer
@@ -463,9 +632,11 @@ class PropertiesPanel(QWidget):
         document: Document,
         calculate: Callable[[], DerivedValues],
         settings: UserSettings | None = None,
+        ask_for_colour: Callable[[str], str | None] = lambda present: None,
     ) -> None:
         super().__init__()
         self._document = document
+        self.ask_for_colour = ask_for_colour
         self._calculate = calculate
         self._lines: list[_Line] = []
         self._shape: object = None  # which lines there are
@@ -549,12 +720,12 @@ class PropertiesPanel(QWidget):
         """Bring everything but the calculated values up to date with the editor."""
         editor = self.editor
         fields = editor.fields()
-        vertex_count = sum(
+        list_lengths = [
             len(editor.value(placed.path))
             for placed in fields
-            if isinstance(placed.field, VerticesField)
-        )
-        shape = (editor.path, vertex_count, [(placed.path, placed.field) for placed in fields])
+            if isinstance(placed.field, VerticesField | SpectrumField)
+        ]
+        shape = (editor.path, list_lengths, [(placed.path, placed.field) for placed in fields])
         if shape != self._shape:
             self._rebuild(fields, same_node=self._shape is not None and self._shape[0] == shape[0])
             self._shape = shape

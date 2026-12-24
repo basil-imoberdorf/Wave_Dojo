@@ -62,7 +62,7 @@ from wave_dojo.app.estimates import PrecomputeEstimate, estimate_precompute, sol
 from wave_dojo.app.gpu_memory import gpu_memory_limit
 from wave_dojo.app.previews import Previews
 from wave_dojo.app.wavelength_runs import load_runs, rasterize_runs
-from wave_dojo.model import Project, Scene
+from wave_dojo.model import DEFAULT_SPECTRUM, Project, Scene
 from wave_dojo.raster import Overlap
 from wave_dojo.solver import Medium, Solver, SolverGroup, stable_time_step
 from wave_dojo.solver.cuda_kernels import STEPS_PER_LAUNCH
@@ -79,7 +79,7 @@ type MemoryLimit = Callable[[int], int]  # what is held now [byte] → what may 
 class SimulationInputs:
     """Everything a Precompute depends on. Equal inputs give the same Checkpoints (SPEC §4.1)."""
 
-    scene: Scene  # without Probes, names and what is Switched off, every Optical Axis taken apart
+    scene: Scene  # of what emits, refracts or reflects only (``simulation_inputs``)
     duration: float  # [s]
 
 
@@ -88,7 +88,10 @@ def simulation_inputs(project: Project) -> SimulationInputs:
 
     An Optical Axis counts only through the elements it places, as in the rasterizer, so an empty
     one makes no difference. Neither does a node that is Switched off, except by the cell size: it
-    counts for the shortest wavelength (``Scene.shortest_wavelength``)."""
+    counts for the shortest wavelength (``Scene.shortest_wavelength``).
+
+    A Source with the Spectrum counts as one for each wavelength that is on. So the Spectrum itself
+    makes no difference, and neither does any colour."""
     scene = project.scene
     return SimulationInputs(
         scene=replace(
@@ -98,7 +101,10 @@ def simulation_inputs(project: Project) -> SimulationInputs:
                 for element in scene.placed_optical_elements()
                 if element.enabled
             ),
-            sources=tuple(replace(source, name="") for source in scene.enabled_sources),
+            sources=tuple(
+                replace(source, name="", colour=None) for source in scene.single_wavelength_sources
+            ),
+            spectrum=DEFAULT_SPECTRUM,
             probes=(),
         ),
         duration=project.simulation.duration,

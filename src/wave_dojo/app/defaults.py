@@ -12,6 +12,7 @@ from dataclasses import replace
 from enum import StrEnum
 
 from wave_dojo.app.conversions import (
+    USUAL_CELLS_PER_WAVELENGTH,
     damping_from_absorption_length,
     round_to_step,
     tidy_step,
@@ -53,7 +54,9 @@ from wave_dojo.model.elements import MAXIMUM_SLIT_COUNT
 # ============================================
 
 NEW_DESIGN_WAVELENGTH = 550e-9  # [m]
-NEW_CELLS_PER_WAVELENGTH = 10  # [-] per vacuum wavelength (ADR 0005), one cell per screen pixel
+NEW_CELLS_PER_WAVELENGTH = (
+    USUAL_CELLS_PER_WAVELENGTH  # [-] per vacuum wavelength (ADR 0005), one cell per screen pixel
+)
 NEW_WIDTH_PER_HEIGHT = 3  # [-]
 MINIMUM_NEW_HEIGHT = 34  # [Design Wavelengths]
 MAXIMUM_NEW_HEIGHT = 133  # [Design Wavelengths]

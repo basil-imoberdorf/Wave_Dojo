@@ -10,6 +10,7 @@ or a list as a tuple). ``check_fields`` applies rules to the fields of a frozen 
 """
 
 import math
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import Enum
@@ -149,6 +150,14 @@ def text(label: str, value: object) -> str:
     if not isinstance(value, str):
         raise ProjectError(f"{label} must be text, got {value!r}")
     return value
+
+
+def colour(label: str, value: object) -> str:
+    """A colour of the screen as "#rrggbb": red, green and blue from 00 to ff, in sRGB. Stored in
+    lower case."""
+    if not isinstance(value, str) or not re.fullmatch("#[0-9a-fA-F]{6}", value):
+        raise ProjectError(f'{label} must be a colour like "#ff8000", got {value!r}')
+    return value.lower()
 
 
 def instance_of(types: type | object, description: str) -> Rule:

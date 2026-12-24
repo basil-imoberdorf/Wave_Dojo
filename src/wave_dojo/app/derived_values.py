@@ -13,7 +13,9 @@
   distances count along the light then.
 - **An Optical Axis:** the same of all its Lenses together, or that they are afocal, with the
   magnification, or why there is no such value.
-- **A focused Gaussian Beam:** how far from the Source it should be brightest.
+- **A focused Gaussian Beam:** how far from the Source it should be brightest, for each wavelength.
+- **A Source with the Spectrum:** a note with its wavelengths, and what they cost.
+- **A Source whose colour doesn't count**, because the same wavelength has another one: a note.
 - **A Diffraction grating:** its height, and the angle of every order, for light along its own axis
   and in vacuum. Warnings if there is none, or if the cells can't show its slits or bars.
 - **Where wavelengths differ:** for the Scene which one sets the cell size, and that each is
@@ -30,7 +32,10 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 
 from wave_dojo.app.contacts import LensGroup, cemented_group
-from wave_dojo.app.conversions import cells_per_vacuum_wavelength
+from wave_dojo.app.conversions import (
+    CELLS_PER_WAVELENGTH_WITH_SPECTRUM,
+    cells_per_vacuum_wavelength,
+)
 from wave_dojo.app.diffraction_orders import MOST_ORDERS, angle_text, highest_order, order_angle
 from wave_dojo.app.edits import NodeGroup, NodePath, node_at
 from wave_dojo.app.estimates import (
@@ -49,6 +54,7 @@ from wave_dojo.app.focal_points import (
     system_focal_points,
 )
 from wave_dojo.app.gpu_memory import CUDA_CONTEXT_MEMORY
+from wave_dojo.app.light_colours import light_colour
 from wave_dojo.app.number_text import (
     MICROMETRE,
     format_duration,
@@ -126,22 +132,65 @@ def derived_values(
 
 
 def _of_a_source(scene: Scene, source: Source) -> DerivedValues:
-    design_wavelength = scene.design_wavelength  # [m]
-    wavelength = source.emitted_wavelength(design_wavelength)  # [m]
+    if source.has_spectrum:
+        wavelengths = [entry.wavelength for entry in scene.spectrum if entry.enabled]  # [m]
+    else:
+        wavelengths = [source.emitted_wavelength(scene.design_wavelength)]  # [m]
     values = ()
     if isinstance(source.shape, GaussianBeam) and math.isfinite(source.shape.focus_distance):
-        peak = source.shape.expected_peak_distance(wavelength)  # [m]
-        values = (
+        values = tuple(
             DerivedValue(
-                label="Expected peak",
-                text=f"{_length_text(peak)} from the Source",
+                label="Expected peak"
+                if len(wavelengths) == 1
+                else f"Expected peak, {_length_text(wavelength)}",
+                text=f"{_length_text(source.shape.expected_peak_distance(wavelength))} "
+                "from the Source",
                 tooltip="Where the beam should be brightest, if nothing is in its way.\n"
                 "It lies short of the focus distance, because every beam spreads,\n"
                 "a narrow one or one of a long wavelength more than others.",
-            ),
+            )
+            for wavelength in wavelengths
         )
-    return DerivedValues(
-        values=values, notes=_missing_data_notes(scene, _materials_in_use(scene), [wavelength])
+    notes = (
+        *_spectrum_notes(source, wavelengths),
+        *_colour_notes(scene, source),
+        *_missing_data_notes(scene, _materials_in_use(scene), wavelengths),
+    )
+    return DerivedValues(values=values, notes=notes)
+
+
+def _spectrum_notes(source: Source, wavelengths: Sequence[float]) -> tuple[str, ...]:
+    """What a Source with the Spectrum emits [m], and what that costs."""
+    if not source.has_spectrum:
+        return ()
+    if len(wavelengths) == 1:
+        return (f"Only {_length_text(wavelengths[0])} of the Spectrum is switched on.",)
+    *others, last = (short_text(wavelength / MICROMETRE) for wavelength in wavelengths)
+    return (
+        f"It emits {', '.join(others)} and {last} µm at once, each with the full amplitude. The "
+        "list is in the properties of the Scene. Each wavelength is computed on its own, so they "
+        f"take about {len(wavelengths)} times as long as one.",
+    )
+
+
+def _colour_notes(scene: Scene, source: Source) -> tuple[str, ...]:
+    """That the colour picked for a Source doesn't count, if it doesn't."""
+    if source.colour is None or light_colour(scene, source.wavelength) == source.colour:
+        return ()
+    return (
+        "Light of this wavelength has another colour, picked in the Spectrum or for a Source "
+        "higher in the Project tree. That one counts.",
+    )
+
+
+def _resolution_notes(scene: Scene) -> tuple[str, ...]:
+    """That the grid is coarser than the Spectrum should have, if it is."""
+    fewest = CELLS_PER_WAVELENGTH_WITH_SPECTRUM  # [-]
+    if not scene.uses_spectrum or cells_per_vacuum_wavelength(scene) >= fewest:
+        return ()
+    return (
+        f"A Source emits the Spectrum. With fewer than {fewest} cells per wavelength, glass bends "
+        "the colours too differently.",
     )
 
 
@@ -151,8 +200,11 @@ def _materials_in_use(scene: Scene) -> list[Material]:
 
 
 def _emitted_wavelengths(scene: Scene) -> list[float]:
-    """The vacuum wavelengths [m] of all Sources that aren't Switched off."""
-    return [source.emitted_wavelength(scene.design_wavelength) for source in scene.enabled_sources]
+    """The vacuum wavelengths [m] of everything that isn't Switched off."""
+    return [
+        source.emitted_wavelength(scene.design_wavelength)
+        for source in scene.single_wavelength_sources
+    ]
 
 
 def _missing_data_notes(
@@ -188,11 +240,14 @@ def _wavelength_values(project: Project) -> list[DerivedValue]:
     values = []
     shortest = scene.shortest_wavelength  # [m]
     if shortest != scene.design_wavelength:
-        path = NodePath(NodeGroup.SOURCES, scene.source_wavelengths.index(shortest))
+        own = [source.wavelength for source in scene.sources]  # [m], or None, or the Spectrum
+        origin = "the Spectrum"
+        if shortest in own:
+            origin = tree_names(project)[NodePath(NodeGroup.SOURCES, own.index(shortest))]
         values.append(
             DerivedValue(
                 label="Shortest wavelength",
-                text=f"{short_text(shortest / MICROMETRE)} µm ({tree_names(project)[path]})",
+                text=f"{short_text(shortest / MICROMETRE)} µm ({origin})",
                 tooltip="It sets the cell size, for the chosen cells per wavelength",
             )
         )
@@ -222,7 +277,10 @@ def _of_the_simulation(
     layout = grid_layout(scene)
     padded_x, padded_y = layout.padded_shape
     densest = maximum_refractive_index(scene)  # [-]
-    missing_data = _missing_data_notes(scene, _materials_in_use(scene), _emitted_wavelengths(scene))
+    notes = (
+        *_resolution_notes(scene),
+        *_missing_data_notes(scene, _materials_in_use(scene), _emitted_wavelengths(scene)),
+    )
     values = [
         DerivedValue(
             label="Cell size",
@@ -255,9 +313,7 @@ def _of_the_simulation(
         )
         resolution = resolution_warning(scene)
         warnings = (estimate,) if resolution is None else (estimate, resolution)
-        return DerivedValues(
-            values=tuple(values), notes=missing_data, warnings=(*warnings, *overlaps)
-        )
+        return DerivedValues(values=tuple(values), notes=notes, warnings=(*warnings, *overlaps))
     plan = estimate.checkpoint_plan
     unknown = "not measured yet"
     grids, separately = "the grid", ""
@@ -298,7 +354,7 @@ def _of_the_simulation(
     ]
     return DerivedValues(
         values=tuple(values),
-        notes=missing_data,
+        notes=notes,
         warnings=(*estimate.warnings, *overlaps),
     )
 

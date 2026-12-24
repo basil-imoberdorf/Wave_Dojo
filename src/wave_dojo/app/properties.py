@@ -21,13 +21,17 @@ GiB                byte        × 2³⁰, rounded to a whole byte
 × width, × height  m           × the Scene's extent along that axis [m] (relative positions)
 =================  ==========  ================================================================
 
-λ is the Design Wavelength, except for the times of a Source that count in Periods of its own
-wavelength (``Unit.of_the_source``), and for the cells per λ (``conversions``). The user may also
-type a value in one of the unit's ``others``, such as "550 nm".
+λ is the Design Wavelength, except for the times of a Source that has a wavelength of its own
+(``Unit.of_the_source``), and for the cells per λ (``conversions``). The user may also type a value
+in one of the unit's ``others``, such as "550 nm".
 
-**Wavelength and frequency** are two fields for one attribute (``NumberField.stored_as``): the model
-stores λ, and f = c₀/λ. One of them is typed and the other only shown, as a preference of the panel
-says.
+**Wavelength and frequency** are two fields for one attribute (``stored_as``): the model stores λ,
+and f = c₀/λ. One of them is typed and the other only shown, as a preference of the panel says. What
+a Source emits (the Design Wavelength, its own, or the Spectrum) is a third field for the same
+attribute.
+
+**The Spectrum** (``SpectrumField``) is a list, and the fields of each entry are those of
+``SpectrumEntry`` (``spectrum_fields``).
 
 **Fields without an attribute of their own:** the Scene's cells per wavelength (its cell size), and
 whether the views are linked. A ``ToggleField`` may change several attributes at once. A
@@ -57,6 +61,7 @@ from wave_dojo.app.defaults import (
 from wave_dojo.app.number_text import FEMTOSECOND, short_text
 from wave_dojo.model import (
     MATERIAL_LIBRARY_NAMES,
+    SPECTRUM,
     SPEED_OF_LIGHT,
     AbsorbingMaterial,
     AxisEntry,
@@ -90,6 +95,7 @@ from wave_dojo.model import (
     Scene,
     SimulationSettings,
     Source,
+    SpectrumEntry,
     WavePacket,
     period,
 )
@@ -109,7 +115,7 @@ type Read = Callable[[str], object]  # the present value of a neighbouring attri
 @dataclass(frozen=True, kw_only=True)
 class Unit:
     """How a stored number is shown and typed. The functions take the number and a wavelength [m]:
-    the Design Wavelength, or the one that the Source emits if ``of_the_source``."""
+    the Design Wavelength, or ``Source.period_wavelength`` if ``of_the_source``."""
 
     symbol: str
     to_shown: Callable[[float, float], float | Decimal]
@@ -271,13 +277,12 @@ WHOLE_NUMBER = Unit(symbol="", to_shown=_plain, to_model=_whole)
 
 @dataclass(frozen=True, kw_only=True)
 class Special:
-    """The one value of a number field that isn't a number: a flat surface, a collimated
-    beam, or a wavelength that follows the Design Wavelength. The panel has a button for it beside
-    the number."""
+    """The one value of a number field that isn't a number: a flat surface, or a collimated beam.
+    The panel has a button for it beside the number."""
 
     value: object  # the stored value
     label: str  # of the button
-    shown: str | None  # in the field, in place of a number. None: the number it stands for
+    shown: str  # in the field, in place of a number
     tooltip: str
     # the number to start from when it is switched off, from the neighbours and the Project
     start: Callable[[Read, Project], object]
@@ -292,6 +297,8 @@ class Field:
     tooltip: str = ""
     heading: str = ""  # a new section begins above this field
     is_shown: Callable[[Read], bool] = lambda read: True
+    # the attribute it shows and changes, if not ``name``: a frequency is stored as a wavelength
+    stored_as: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -306,8 +313,6 @@ class NumberField(Field):
     # for a position: the Scene's attribute with its extent along the same axis. The panel then has
     # a button that centres it, and may show it relative to the extent (``position_unit``).
     extent: str | None = None
-    # the attribute it shows and changes, if not ``name``: a frequency is stored as a wavelength
-    stored_as: str | None = None
     # for a wavelength or frequency, where None stands for the Design Wavelength
     follows_design_wavelength: bool = False
     # what stands beside the number instead of a unit, from the neighbours: the name of a curve
@@ -368,6 +373,17 @@ class Part:
 
     name: str
     heading: str = ""
+
+
+@dataclass(frozen=True, kw_only=True)
+class ColourField(Field):
+    """The colour of the light of a wavelength, which is the attribute ``wavelength`` beside it.
+    None: it follows the wavelength."""
+
+
+@dataclass(frozen=True, kw_only=True)
+class SpectrumField(Field):
+    """The Spectrum, a list with the fields of a ``SpectrumEntry`` in each line."""
 
 
 type Entry = Field | Part
@@ -513,6 +529,19 @@ TIME_SIGNAL_OPTIONS = (
     ),
     _kind("Wave Packet", WavePacket, lambda project: WavePacket()),
 )
+EMITTED_OPTIONS = (
+    Option(
+        label="Design Wavelength",
+        make=lambda project: None,
+        matches=lambda value: value is None,
+    ),
+    _kind("Own wavelength", float, lambda project: project.scene.design_wavelength),
+    Option(
+        label="Spectrum",
+        make=lambda project: SPECTRUM,
+        matches=lambda value: value == SPECTRUM,
+    ),
+)
 EDGE_OPTIONS = _members({EdgeKind.ABSORBING: "Absorbing", EdgeKind.REFLECTIVE: "Reflective"})
 SCALE_MODE_OPTIONS = _members({ScaleMode.FIXED: "Fixed", ScaleMode.AUTO: "Auto"})
 
@@ -620,8 +649,18 @@ def _one_sided(remains: str) -> ToggleField:
     )
 
 
+def _emits_one_wavelength(read: Read) -> bool:
+    return read("wavelength") != SPECTRUM
+
+
 def _wavelength_and_frequency(
-    name: str, frequency_name: str, label: str, unit: Unit, tooltip: str, **options
+    name: str,
+    frequency_name: str,
+    label: str,
+    unit: Unit,
+    tooltip: str,
+    of_a_source: bool = False,
+    heading: str = "",
 ) -> tuple[NumberField, NumberField, PreferenceField]:
     """A wavelength, its frequency, and the switch that says which of the two is typed.
 
@@ -629,9 +668,10 @@ def _wavelength_and_frequency(
         name: the attribute with the wavelength.
         frequency_name: what the field of the frequency is called.
         label, unit, tooltip: of the wavelength.
-        options: more attributes of the wavelength's field.
+        of_a_source: it may follow the Design Wavelength, or not be there because of the Spectrum.
+        heading: of the section that begins with it.
     """
-    follows = "special" in options
+    is_shown = _emits_one_wavelength if of_a_source else lambda read: True
     return (
         NumberField(
             name=name,
@@ -639,8 +679,9 @@ def _wavelength_and_frequency(
             unit=unit,
             tooltip=tooltip,
             typed_as_frequency=False,
-            follows_design_wavelength=follows,
-            **options,
+            follows_design_wavelength=of_a_source,
+            is_shown=is_shown,
+            heading=heading,
         ),
         NumberField(
             name=frequency_name,
@@ -652,10 +693,12 @@ def _wavelength_and_frequency(
                 "It stays the same inside glass, where the wave is shorter and slower."
             ),
             typed_as_frequency=True,
-            follows_design_wavelength=follows,
+            follows_design_wavelength=of_a_source,
+            is_shown=is_shown,
         ),
         PreferenceField(
             name="type_frequency",
+            is_shown=is_shown,
             label="Type in",
             states=("Wavelength", "Frequency"),
             tooltip=(
@@ -663,6 +706,18 @@ def _wavelength_and_frequency(
                 "Switching changes neither of them."
             ),
         ),
+    )
+
+
+def _colour(is_shown: Callable[[Read], bool] = lambda read: True) -> ColourField:
+    return ColourField(
+        name="colour",
+        label="Colour",
+        tooltip=(
+            "In which colour this light is shown. It changes nothing in the waves.\n"
+            "Click to pick another one."
+        ),
+        is_shown=is_shown,
     )
 
 
@@ -732,7 +787,34 @@ FIELDS: dict[type, tuple[Entry, ...]] = {
                 "about 8 times as long."
             ),
         ),
+        SpectrumField(
+            name="spectrum",
+            label="Spectrum",
+            heading="Spectrum",
+            tooltip=(
+                "The wavelengths that a Source emits at once if “Spectrum” is chosen for it.\n"
+                "All Sources share this list."
+            ),
+        ),
         Part(name="edges", heading="Edges"),
+    ),
+    SpectrumEntry: (
+        NumberField(
+            name="wavelength",
+            label="Wavelength",
+            unit=POSITIVE_MICROMETRES,
+            tooltip=(
+                "In vacuum. 532 nm can be typed as 0.532 or as 532 nm. While a Source emits the\n"
+                "Spectrum, the shortest wavelength of all sets the grid, also if it is off."
+            ),
+        ),
+        ToggleField(
+            name="enabled",
+            label="On",
+            tooltip="On: Sources with the Spectrum emit it. Each one that is on takes as much\n"
+            "time and memory as the first.",
+        ),
+        _colour(),
     ),
     Edges: (
         _periodic("periodic_x", "Periodic along x", ("left", "right")),
@@ -1014,25 +1096,32 @@ FIELDS: dict[type, tuple[Entry, ...]] = {
             ),
             heading="Wave",
         ),
+        ChoiceField(
+            name="light",
+            stored_as="wavelength",
+            label="Light",
+            options=EMITTED_OPTIONS,
+            tooltip=(
+                "Design Wavelength: that of the Scene. The Source follows its changes.\n"
+                "Own wavelength: a number that you type below.\n"
+                "Spectrum: all wavelengths in the list of the Scene at once, by default red,\n"
+                "green and blue, each with the full amplitude. Each is computed on its own, and\n"
+                "the grid gets at least 12 cells per wavelength. So a Precompute with three\n"
+                "wavelengths may take 5 times as long as with one."
+            ),
+        ),
         *_wavelength_and_frequency(
             "wavelength",
             "frequency",
             "Wavelength",
             POSITIVE_MICROMETRES,
-            "In vacuum. 550 nm can be typed as 0.55 or as 550 nm.\n"
+            "In vacuum. 550 nm can be typed as 0.55 or as 550 nm. Typing a number gives the\n"
+            "Source a wavelength of its own.\n"
             "A shorter one than all others makes the grid finer: half of it takes 4 times the\n"
             "memory and about 8 times as long.",
-            special=Special(
-                value=None,
-                label="Design",
-                shown=None,
-                tooltip=(
-                    "On: this Source has the Scene's Design Wavelength and follows its changes.\n"
-                    "Type a number to give the Source a wavelength of its own."
-                ),
-                start=lambda read, project: project.scene.design_wavelength,
-            ),
+            of_a_source=True,
         ),
+        _colour(is_shown=lambda read: isinstance(read("wavelength"), float)),
         ChoiceField(name="time_signal", label="Time signal", options=TIME_SIGNAL_OPTIONS),
         NumberField(
             name="start_time",
@@ -1076,7 +1165,8 @@ FIELDS: dict[type, tuple[Entry, ...]] = {
             label="Ramp time",
             unit=PERIODS_OF_THE_SOURCE,
             tooltip="How long the wave takes to grow to its full amplitude, in oscillations of\n"
-            "this Source. Another wavelength keeps their number.\n"
+            "this Source. Another wavelength keeps their number. With the Spectrum, they are\n"
+            "oscillations of the Design Wavelength.\n"
             "A sudden start would emit other wavelengths too.",
         ),
     ),
@@ -1087,7 +1177,8 @@ FIELDS: dict[type, tuple[Entry, ...]] = {
             unit=PERIODS_OF_THE_SOURCE,
             tooltip="Duration of the Pulse: the amplitude falls to 61% at τ before and after\n"
             "its middle, which is emitted 4 τ after the start time. It counts oscillations of\n"
-            "this Source, and another wavelength keeps their number.",
+            "this Source, and another wavelength keeps their number. With the Spectrum, they\n"
+            "are oscillations of the Design Wavelength, and all colours take equally long.",
         ),
     ),
     WavePacket: (),
@@ -1121,7 +1212,7 @@ class PlacedField:
     def value_path(self) -> Path:
         """The way from the node to the stored value: ``path``, unless the field shows a value that
         belongs to another one."""
-        stored_as = getattr(self.field, "stored_as", None)
+        stored_as = self.field.stored_as
         return self.path if stored_as is None else (*self.parent, stored_as)
 
 
@@ -1157,10 +1248,21 @@ def placed_fields(
                 heading = ""
                 yield placed
         elif entry.is_shown(lambda name: value_at((*path, name))):
-            yield PlacedField(field=entry, path=entry_path, heading=heading)
+            placed = PlacedField(field=entry, path=entry_path, heading=heading)
+            yield placed
             heading = ""
-            if isinstance(entry, ChoiceField) and type(value_at(entry_path)) in FIELDS:
-                yield from placed_fields(type(value_at(entry_path)), value_at, entry_path)
+            if isinstance(entry, ChoiceField):
+                chosen = type(value_at(placed.value_path))
+                if chosen in FIELDS:
+                    yield from placed_fields(chosen, value_at, entry_path)
+
+
+def spectrum_fields(placed: PlacedField, index: int) -> dict[str, PlacedField]:
+    """The fields of one entry in a ``SpectrumField``, by the names of its attributes."""
+    return {
+        entry.name: PlacedField(field=entry, path=(*placed.path, index, entry.name), heading="")
+        for entry in FIELDS[SpectrumEntry]
+    }
 
 
 def vertex_fields(placed: PlacedField, index: int) -> tuple[PlacedField, PlacedField]:

@@ -35,7 +35,7 @@ The vacuum wavelength of a Scene that every Source emits that has no wavelength 
 _Avoid_: Reference wavelength, lambda (in the UI)
 
 **Spectrum**:
-The list of wavelengths, each with a colour, that belongs to a Scene. A Source can emit all of them at once instead of a single one. By default they are red, green and blue, which together look white.
+The list of wavelengths, each with a colour, that belongs to a Scene. A Source can emit all of them at once instead of a single one, except those that are Switched off. By default they are red, green and blue, which together look white.
 _Avoid_: White light (it need not be white), palette, colour channels, colour mode
 
 **Abbe number**:
@@ -43,7 +43,7 @@ The number V that says how little a transparent Material spreads the colours: th
 _Avoid_: Dispersion (as a number), V-number
 
 **Period**:
-One oscillation period at the Design Wavelength. The interface uses it as the unit for simulated time and playback speed. Only a Source's ramp time and envelope width count in Periods of the Source's own wavelength.
+One oscillation period at the Design Wavelength. The interface uses it as the unit for simulated time and playback speed. Only a Source's ramp time and envelope width count in Periods of the Source's own wavelength, if it has one.
 _Avoid_: Cycle
 
 **Lens**:
@@ -103,7 +103,7 @@ The distance along an Optical Axis between an Optical Element and the one before
 _Avoid_: Spacing, offset
 
 **Source**:
-Anything placed in the Scene that emits waves. Its shape is a Point Source, Line Source or Gaussian Beam, and its time signal is a Continuous Wave, a Pulse or a Wave Packet. It has a wavelength of its own or follows the Design Wavelength.
+Anything placed in the Scene that emits waves. Its shape is a Point Source, Line Source or Gaussian Beam, and its time signal is a Continuous Wave, a Pulse or a Wave Packet. It has a wavelength of its own, follows the Design Wavelength, or emits the Spectrum.
 _Avoid_: Light source, emitter
 
 **Point Source**:

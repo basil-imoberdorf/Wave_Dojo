@@ -36,6 +36,8 @@ Every panel and either view can be closed. The View menu brings them back, and s
 
 **Every Source can have its own wavelength.** Without one it uses the Design Wavelength of the Scene. Glass bends each wavelength as it does in reality, so a prism splits them. Every further wavelength takes as much time and memory as the first.
 
+**A Source can also emit several wavelengths at once.** Choose *Spectrum* as its *Light*. The list of wavelengths is in the properties of the Scene, by default red, green and blue. The grid then gets at least 12 cells per wavelength, so a Precompute with three wavelengths may take 5 times as long as with one.
+
 **Line Sources and Gaussian Beams are one-sided at first:** they send their wave only in the direction of the arrow. Switch *One-sided* off in the Properties panel, and they send it both ways.
 
 **An amber triangle** marks a place where two items overlap. Point at it to see which ones.

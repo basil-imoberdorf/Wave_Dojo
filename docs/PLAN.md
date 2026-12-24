@@ -185,7 +185,7 @@ Goal: **a white beam, made of red, green and blue, hits a grating and a prism si
 | WP4.3 Glass for several wavelengths | done | Abbe number, ends of the valid range, n corrected for the grid |
 | WP4.4a Several waves on one grid | done | Solvers that act as one, the sum of their waves on the GPU, ADR 0008, V8 |
 | WP4.4b One run per wavelength | done | Every wavelength has its own n on screen. K wavelengths take K times the time and the memory, 62 Frames/s with three at 2048² |
-| WP4.5 The Spectrum | not started | The wavelengths of the Scene, their colours, the choice on the Source |
+| WP4.5 The Spectrum | done | The wavelengths of the Scene, their colours, the choice on the Source. The views don't show the colours yet |
 | WP4.6 Colours of light | not started | The coloured picture in both views |
 | WP4.7 Marks and Scope per wavelength | not started | Coloured crosshairs, chromatic shift, curves per wavelength |
 | WP4.8 Examples and acceptance | not started | Example, help, README, trial by the user |
@@ -471,7 +471,7 @@ Goal: **a white beam, made of red, green and blue, hits a grating and a prism si
   - **Tests:** all 3,691 tests without `performance` in eight parallel groups (2:05 minutes), then all 78 with `performance` on an idle GPU (7:14 minutes), so every target of SPEC §8 that they test still holds. Two cases of `test_a_drag_shows_whether_it_docks_and_leaves_no_trace` failed in the parallel run and passed alone, three times out of three. It is the race described in WP4.3, still not fixed.
 
 ### WP4.5: The Spectrum
-- [ ] **Status**: not started
+- [x] **Status**: done 2026-12-24
 - **Depends on:** WP4.4b
 - **Deliverables:**
   1. **Project file** (SPEC §5): the Scene has a `spectrum`, a list of wavelengths, each on or off and with a colour or `null` (automatic). A Source's `wavelength` can also be `"spectrum"`. Without the key, the Spectrum is the default one, so `format_version` stays 1.
@@ -493,6 +493,23 @@ Goal: **a white beam, made of red, green and blue, hits a grating and a prism si
   - 630, 532 and 467 nm are exactly red, green and blue, and add up to white.
   - A Source with a Spectrum gives the same bits as three Sources with these wavelengths of their own.
   - Undo takes back wavelength and resolution together. All older files open unchanged, the user's `projects/` among them (read only).
+- **Notes:**
+  - **Built:** `Scene.spectrum` is a tuple of `SpectrumEntry`, and a Source's `wavelength` can be `SPECTRUM`. **What computes waves never meets such a Source:** `Scene.single_wavelength_sources` has a copy of it for each entry that is on, and the runs, estimates, notes and `simulation_inputs` use that. So the solver, the kernels and the Precompute are unchanged. `emitted_wavelength` raises an error for a Source with the Spectrum, so that a forgotten place is noticed. The colours are in `app/light_colours.py`, the resolution rule in `conversions.with_resolution_of`.
+  - **The choice on the Source is called *Light*** (*Design Wavelength*, *Own wavelength*, *Spectrum*) and replaces the *Design* button. Its tooltip says that three wavelengths may take 5 times as long, and a note on the Source how many it emits.
+  - **Both suggestions were taken:** a Source with its own wavelength has a colour field, and with the Spectrum the times count in Periods of the Design Wavelength. A new Design Wavelength leaves the times [s] of such a Source alone, because its light doesn't change.
+  - **Decided here, beyond the text above:**
+    - Only the *first* Source that gets the Spectrum raises the cells to 12, as only the last one lowers them. A number typed in between counts, also when a second Source gets the Spectrum. Below 12, the Scene shows a note.
+    - The last entry that is *on* can neither be deleted nor switched off, not just the last entry. Otherwise a Source that is on could emit nothing.
+    - No wavelength can be in the Spectrum twice: the two would interfere and give twice the amplitude.
+    - A colour is stored as `"#rrggbb"` in sRGB. A Source loses its colour when it no longer has its own wavelength, and keeps it when the number changes. A Source whose colour doesn't count shows a note.
+  - **Limit of the 12 → 10 rule:** a user who had 12 cells before choosing the Spectrum gets 10 after leaving it. Undo gives 12 back.
+  - **The colour table** is the original file of the CIE (DOI 10.25039/CIE.DS.xvudnb9b), unchanged, under **CC BY-SA 4.0**. This licence differs from those of the colormaps: whoever changes the table and passes it on has to use the same licence. The source, the licence and the SHA-256 are in `app/CIE_xyz_1931_2deg_licence.txt`, and a test checks the hash.
+  - **For WP4.6:** `light_colour(scene, wavelength)` gives the colour of a run (`WavelengthRun.wavelength`), and `linear_light` its red, green and blue as amounts of light. A colour isn't in `simulation_inputs`, so a new one must redraw the views without a Precompute. **The automatic colours change little from about 520 to 550 nm and above 610 nm:** all of these are pure green or pure red. Wavelengths that lie closer can't be told apart until the user picks a colour.
+  - **For WP4.7:** the wavelengths in use are those of `wavelength_runs`. `Scene.source_wavelengths` has the entries that are off, too.
+  - **Dimensional check:** times: [–] Periods · λ / c₀ = [m] / ([m/s]) = [s], with λ of `period_wavelength`. Cell size: λ_shortest / cells = [m] / [–] = [m]. Colour: λ / (1 nm) = [m] / [m] = [–], the number in the table's column in nm. The colour-matching functions, XYZ and red, green, blue are [–], and dividing by the largest cancels their scale. Middle of a gap: ([m] + [m]) / [–] = [m].
+  - **Tests:** all 3,757 tests without `performance` pass in eight parallel groups (2:35 minutes). With `performance` on an idle GPU (7:16 minutes), 77 of 78 pass.
+    - **One fails now and then:** `test_dragging_a_grating_with_its_rays_keeps_60_frames_per_second` with 100 slits. 95% of the intervals between Frames should be under 25 ms, and it had 26.0 ms, then 27.5 and 25.9 ms in two of three repetitions.
+    - **It isn't from this package.** The code of WP4.4b and this one, eight runs each in turn: median 22.3 and 22.5 ms, and both are over the limit in 2 of 8 runs (old 33.5 and 62.1 ms, new 54.7 and 61.1 ms). The mean stays at 58 to 62 Frames/s. The cause of the uneven Frames is not known, and the limit was not changed. **For WP4.7,** which draws more rays while a grating is dragged: look into it first.
 
 ### WP4.6: Colours of light
 - [ ] **Status**: not started

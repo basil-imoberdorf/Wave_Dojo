@@ -16,7 +16,12 @@ labels and metres by µm). A change back to the document's value leaves the Draf
 
 **Another wavelength of a Source** also changes its ramp time or envelope width [s], which keeps its
 number of Periods (``conversions.time_at_wavelength``). Both go into the Draft together, so they are
-always shown for the same wavelength and become one Edit.
+always shown for the same wavelength and become one Edit. With the Spectrum, the times count in
+Periods of the Design Wavelength. A colour that was picked belongs to the Source's own wavelength
+as a kind: choosing another kind forgets it, and another number doesn't.
+
+**The Spectrum** changes as a list: each button makes one Edit. The last entry that is on can
+neither be deleted nor switched off (``is_last_one_on``).
 
 **Cementing.** Where two Lenses on an Optical Axis touch, ``cement`` gives one the surface of the
 other: radius and conic constant, as one change. They are independent afterwards. If the Lens is
@@ -39,10 +44,10 @@ from decimal import Decimal
 
 from wave_dojo.app.conversions import (
     TIME_IN_PERIODS,
-    design_wavelength_changes,
     periods_of,
     time_at_wavelength,
     time_signal_at_wavelength,
+    wavelength_changes,
 )
 from wave_dojo.app.document import Document
 from wave_dojo.app.edits import (
@@ -54,6 +59,12 @@ from wave_dojo.app.edits import (
     rename_node,
     replace_node,
     with_scaled_positions,
+)
+from wave_dojo.app.light_colours import (
+    LONGEST_COLOURED,
+    NANOMETRE,
+    SHORTEST_COLOURED,
+    automatic_colour,
 )
 from wave_dojo.app.number_text import field_text, read_number, short_text
 from wave_dojo.app.project_tree import placed_element_paths, tree_names
@@ -74,13 +85,25 @@ from wave_dojo.app.properties import (
     attribute,
     placed_fields,
     position_unit,
+    spectrum_fields,
 )
 from wave_dojo.app.shape_handles import CONIC_OF
 from wave_dojo.app.user_settings import UserSettings
-from wave_dojo.model import AxisEntry, Lens, Project, ProjectError, Scene, Source, are_touching
+from wave_dojo.model import (
+    SPECTRUM,
+    AxisEntry,
+    Lens,
+    Project,
+    ProjectError,
+    Scene,
+    Source,
+    SpectrumEntry,
+    are_touching,
+)
 from wave_dojo.model.sources import TIME_SIGNAL_TYPES
 
 WAVELENGTH_PATH: Path = ("wavelength",)  # of a Source
+COLOUR_PATH: Path = ("colour",)  # of a Source
 INFINITY_WORDS = ("∞", "inf", "infinity", "infinite")
 _PREFERENCES_KEY = "properties_panel"  # in the user settings
 
@@ -193,7 +216,7 @@ class PropertyEditor:
     def _is_a_word(self, field: NumberField, value: object) -> bool:
         """Whether a value is shown as a word and not as a number: ∞, 25% of RAM."""
         special = field.special
-        return special is not None and special.shown is not None and value == special.value
+        return special is not None and value == special.value
 
     def _shown_number(self, field: NumberField, value: object) -> float | Decimal:
         """A stored value in the field's unit."""
@@ -201,8 +224,8 @@ class PropertyEditor:
         return unit.to_shown(self._number(field, value), self._wavelength_for(unit))
 
     def _number(self, field: NumberField, value: object) -> object:
-        """The stored value, with the Design Wavelength for a Source that follows it."""
-        if value is None and field.follows_design_wavelength:
+        """The stored value, with the Design Wavelength for a Source without its own."""
+        if field.follows_design_wavelength and not isinstance(value, float):
             return self._design_wavelength
         return value
 
@@ -225,8 +248,7 @@ class PropertyEditor:
         return f"{unit.symbol} {unit.note(value, self._wavelength_for(unit))}"
 
     def is_special(self, placed: PlacedField) -> bool:
-        """Whether a number field has its special value: flat, collimated, the default, the Design
-        Wavelength."""
+        """Whether a number field has its special value: flat, collimated, constant."""
         special = placed.field.special
         return (
             special is not None
@@ -254,7 +276,7 @@ class PropertyEditor:
 
     def option_index(self, placed: PlacedField) -> int:
         """Which option of a ChoiceField is chosen."""
-        value = self.value(placed.path)
+        value = self.value(placed.value_path)
         matches = [option.matches(value) for option in placed.field.options]
         return matches.index(True)
 
@@ -272,11 +294,15 @@ class PropertyEditor:
 
     @property
     def _source_wavelength(self) -> float:
-        """What the selected Source emits [m], with the Draft's wavelength if there is one. For
-        other nodes, the Design Wavelength."""
+        """The ``period_wavelength`` [m] of the selected Source, with what the Draft says that it
+        emits. For other nodes, the Design Wavelength."""
         if not isinstance(self._base, Source):
             return self._design_wavelength
-        return self.value(WAVELENGTH_PATH) or self._design_wavelength
+        return self._period_wavelength(self.value(WAVELENGTH_PATH))
+
+    def _period_wavelength(self, emitted: float | str | None) -> float:
+        """In Periods of which wavelength [m] the times of a Source count that emits this."""
+        return emitted if isinstance(emitted, float) else self._design_wavelength
 
     def _wavelength_for(self, unit: Unit) -> float:
         """The wavelength [m] that a unit counts in."""
@@ -318,7 +344,7 @@ class PropertyEditor:
         special = field.special
         words = text.strip().lower()
         if special is not None and words in (
-            (special.shown or special.label).lower(),
+            special.shown.lower(),
             special.label.lower(),
             *(INFINITY_WORDS if special.shown == "∞" else ()),
         ):
@@ -352,7 +378,7 @@ class PropertyEditor:
         values = [self.value(path)]
         if not self._is_replaced(path[:-1]):
             values.append(self._base_value(path))
-        return values
+        return [value for value in values if value != SPECTRUM]  # that is no number
 
     def _is_shown_as(self, field: NumberField, value: object, number: Decimal) -> bool:
         if self._is_a_word(field, value):
@@ -360,8 +386,7 @@ class PropertyEditor:
         return Decimal(field_text(self._shown_number(field, value))) == number
 
     def set_special(self, placed: PlacedField, on: bool) -> None:
-        """The user pressed the button beside a number: flat, collimated, the default, the Design
-        Wavelength."""
+        """The user pressed the button beside a number: flat, collimated, constant."""
         special = placed.field.special
         value = special.value if on else special.start(self._reader(placed), self._project)
         self._change(placed, {placed.path: value})
@@ -429,7 +454,54 @@ class PropertyEditor:
                 value = time_signal_at_wavelength(
                     value, self._design_wavelength, self._source_wavelength
                 )
-            self._change(placed, {placed.path: value})
+            self._change(placed, {placed.value_path: value})
+
+    def shown_colour(self, placed: PlacedField) -> str:
+        """The colour "#rrggbb" that a ColourField shows: the one picked, or the automatic one."""
+        wavelength = self.value((*placed.parent, "wavelength"))  # [m]
+        return self.value(placed.path) or automatic_colour(wavelength)
+
+    def set_colour(self, placed: PlacedField, colour: str | None) -> None:
+        """The user picked a colour "#rrggbb". None: it follows the wavelength again."""
+        self._change(placed, {placed.path: colour})
+
+    def spectrum(self, placed: PlacedField) -> tuple[SpectrumEntry, ...]:
+        """The entries of a SpectrumField as they are typed."""
+        return tuple(
+            SpectrumEntry(
+                **{
+                    name: self.value(entry.path)
+                    for name, entry in spectrum_fields(placed, index).items()
+                }
+            )
+            for index in range(len(self.value(placed.path)))
+        )
+
+    def is_last_one_on(self, placed: PlacedField, index: int) -> bool:
+        """Whether an entry of the Spectrum has to stay and stay on, as no other one is on."""
+        entries = self.spectrum(placed)
+        return not any(entry.enabled for entry in entries[:index] + entries[index + 1 :])
+
+    def add_wavelength(self, placed: PlacedField) -> None:
+        """Add an entry to the Spectrum, in the middle of the widest gap between those that are
+        there, within the range that has colours, in whole nanometres."""
+        entries = self.spectrum(placed)
+        ends = (SHORTEST_COLOURED, LONGEST_COLOURED)  # [m]
+        inside = [one.wavelength for one in entries if ends[0] < one.wavelength < ends[1]]  # [m]
+        marks = sorted((*ends, *inside))  # [m]
+        below, above = max(zip(marks, marks[1:], strict=False), key=lambda gap: gap[1] - gap[0])
+        middle = float(f"{round((below + above) / 2 / NANOMETRE)}e-9")  # [m]
+        self._change(placed, {placed.path: (*entries, SpectrumEntry(wavelength=middle))})
+
+    def remove_wavelength(self, placed: PlacedField, index: int) -> None:
+        if not self.is_last_one_on(placed, index):
+            entries = self.spectrum(placed)
+            self._change(placed, {placed.path: entries[:index] + entries[index + 1 :]})
+
+    def switch_wavelength(self, placed: PlacedField, index: int, on: bool) -> None:
+        """Switch an entry of the Spectrum on or off."""
+        if on or not self.is_last_one_on(placed, index):
+            self._change(placed, {spectrum_fields(placed, index)["enabled"].path: on})
 
     def vertices(self, placed: PlacedField) -> tuple[tuple[float, float], ...]:
         """The vertices [m] of a VerticesField as they are typed."""
@@ -517,6 +589,9 @@ class PropertyEditor:
     def _change(self, placed: PlacedField, changes: dict[Path, object]) -> None:
         """Put new values into the Draft, and apply it if it is valid."""
         following = self._following_times(changes)
+        if isinstance(self._base, Source) and WAVELENGTH_PATH in changes:
+            if not isinstance(changes[WAVELENGTH_PATH], float):
+                changes = {**changes, COLOUR_PATH: None}  # it has no wavelength of its own now
         for path, value in changes.items():
             self._forget_texts_of(path)
             for entries in (self._changes, self._texts, self._touched):
@@ -544,11 +619,11 @@ class PropertyEditor:
             return {}
         path = ("time_signal", name)
         old = self._source_wavelength  # [m]
-        new = changes[WAVELENGTH_PATH] or self._design_wavelength  # [m]
+        new = self._period_wavelength(changes[WAVELENGTH_PATH])  # [m]
         time = self.value(path)  # [s]
         if not self._is_replaced(path[:-1]):
             # back to where it came from: the document's time, bit for bit
-            base_wavelength = self._base.emitted_wavelength(self._design_wavelength)  # [m]
+            base_wavelength = self._base.period_wavelength(self._design_wavelength)  # [m]
             base_time = self._base_value(path)  # [s]
             if new == base_wavelength and periods_of(time, old) == periods_of(base_time, new):
                 return {path: base_time}
@@ -600,10 +675,11 @@ def _rebuilt(owner: object, changes: dict[Path, object]) -> object:
     values = {name: _rebuilt(attribute(owner, name), part) for name, part in inside.items()}
     if isinstance(owner, tuple):
         return tuple(values.get(index, item) for index, item in enumerate(owner))
-    if isinstance(owner, Scene) and values.keys() & {CELLS_PER_WAVELENGTH, "design_wavelength"}:
+    setting_the_grid = {CELLS_PER_WAVELENGTH, "design_wavelength", "spectrum"}
+    if isinstance(owner, Scene) and values.keys() & setting_the_grid:
         cells = values.pop(CELLS_PER_WAVELENGTH, None)  # [-]
         wavelength = values.get("design_wavelength", owner.design_wavelength)  # [m]
-        values |= design_wavelength_changes(owner, wavelength, cells)
+        values |= wavelength_changes(owner, wavelength, cells, values.get("spectrum"))
     return replace(owner, **values)
 
 

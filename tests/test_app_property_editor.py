@@ -83,6 +83,7 @@ from wave_dojo.model import (
     Scene,
     SimulationSettings,
     Source,
+    SpectrumEntry,
     WavePacket,
     period,
 )
@@ -194,6 +195,7 @@ WITHOUT_AN_ATTRIBUTE = {
     (Scene, CELLS_PER_WAVELENGTH),
     (Scene, "design_frequency"),
     (Source, "frequency"),
+    (Source, "light"),
     (DisplaySettings, "linked"),
 }
 # fields that change how the panel works, and nothing in the Project
@@ -440,6 +442,13 @@ CASES = {
         ("wavelength",),
         "450 nm",
         replace(source(PointSource()), wavelength=450e-9),
+    ),
+    (Source, "light"): (
+        source(PointSource()),
+        SOURCE,
+        ("light",),
+        "[Own wavelength]",
+        replace(source(PointSource()), wavelength=WAVELENGTH),
     ),
     (Source, "frequency"): (
         source(PointSource()),
@@ -691,6 +700,9 @@ def test_an_element_on_an_optical_axis_has_a_gap_and_no_position():
 def test_the_test_above_covers_every_field_of_the_table():
     covered = set(CASES) | set(SETTINGS_CASES) | {(AxisEntry, "gap")}
     covered |= {(DisplaySettings, "intensity_gain"), (DisplaySettings, "intensity_scale_mode")}
+    # in test_app_spectrum.py
+    covered |= {(Scene, "spectrum"), (Source, "colour")}
+    covered |= {(SpectrumEntry, name) for name in ("wavelength", "enabled", "colour")}
     fields = {
         (model_class, entry.name)
         for model_class, entries in FIELDS.items()
@@ -1285,7 +1297,7 @@ def test_every_kind_starts_with_valid_values(wavelength, height):
     for node_path, node in nodes.items():
         desk = Desk(project_with(node, **scene), node_path)
         choices = [p for p in desk.editor.fields() if isinstance(p.field, ChoiceField)]
-        assert len(choices) == 2
+        assert len(choices) == (3 if node_path is SOURCE else 2)
         for placed in choices:
             for index, option in enumerate(placed.field.options):
                 desk.editor.choose(placed, index)
@@ -1514,18 +1526,17 @@ def test_an_impossible_wavelength_or_frequency_is_a_draft_with_the_reason(text):
 def test_a_source_leaves_the_design_wavelength_and_returns_to_it():
     desk = Desk(waves(None), SOURCE)
     before = desk.document.project
-    button = desk.field("wavelength")
-    assert desk.editor.is_special(button) and desk.editor.text(button) == "0.55"
-    desk.editor.set_special(button, False)
+    light, field = desk.field("light"), desk.field("wavelength")
+    assert desk.editor.option_index(light) == 0 and desk.editor.text(field) == "0.55"
+    desk.choose(("light",), "Own wavelength")
     assert desk.node == replace(before.scene.sources[0], wavelength=WAVELENGTH)
     assert desk.document.project.scene.cell_size == before.scene.cell_size
     desk.type(("wavelength",), "0.45")
-    assert not desk.editor.is_special(button)
-    desk.editor.set_special(button, True)
+    assert desk.editor.option_index(light) == 1
+    desk.choose(("light",), "Design Wavelength")
     assert desk.document.project == before
-    desk.type(("wavelength",), "0.45")
-    desk.type(("wavelength",), "design")
-    assert desk.document.project == before
+    desk.type(("wavelength",), "0.45")  # a number alone gives it its own
+    assert desk.editor.option_index(light) == 1 and desk.node.wavelength == BLUE
 
 
 def test_another_wavelength_keeps_the_oscillations_and_the_resolution_in_one_edit():
@@ -1581,7 +1592,7 @@ def test_a_wavelength_within_a_draft_takes_its_times_along():
     assert shown(desk, "time_signal", "ramp_time").split()[0] == ramp
     desk.type(("wavelength",), "0.65")
     desk.type(("wavelength",), "0.55")
-    desk.editor.set_special(desk.field("wavelength"), True)
+    desk.choose(("light",), "Design Wavelength")
     desk.type(("amplitude",), "1")
     assert desk.document.project is project and not desk.editor.has_draft  # every bit
     # a ramp typed before the wavelength counts as many Periods as typed
