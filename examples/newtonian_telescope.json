@@ -213,7 +213,7 @@
     "field_colormap_several": "colours_of_light",
     "intensity_colormap_several": "colours_of_light",
     "gain": 0.7,
-    "scale_mode": "auto",
+    "scale_mode": "fixed",
     "intensity_gain": null,
     "intensity_scale_mode": null,
     "playback_speed": 20.0,

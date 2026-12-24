@@ -573,13 +573,13 @@ Goal: **a white beam, made of red, green and blue, hits a grating and a prism si
     - A single wavelength in use that isn't the Design Wavelength has crosshairs, too. Without dispersion there are none, as all would lie in one place.
     - The Chromatic shift is that between the longest and the shortest wavelength (GLOSSARY), without a sign. If it differs for light from the front and the rear, the panel has a row for each.
     - Blue lines are made lighter on the dark ground (#0000ff becomes about #4c4cff). The button of the Scope isn't remembered.
-  - **Seen in pictures from an offscreen window:** the rays can be told apart on beams of the same colour, thanks to their dark halos, and red, green and blue crosshairs from the pink one by their size. In the Scope, blue is readable. **The user hasn't looked at it yet.**
+  - **Seen in pictures from an offscreen window:** the rays can be told apart on beams of the same colour, thanks to their dark halos, and red, green and blue crosshairs from the pink one by their size. In the Scope, blue is readable. The user tried the application: "its good".
   - **For WP4.8:**
     - Behind the prism of the example, the peaks in the Scope belong to focused beams, so the trap of WP4.1 (up to 1.4° by coma) holds for *By wavelength*, too.
     - Scripts that open an `EditorWindow` must not wait with `QTest.qWait`: the worker then hardly gets on (1,400 of 6,560 steps in 12 s instead of all in 1.2 s). A `QEventLoop` works.
   - **Dimensional check:** Chromatic shift: |[m] − [m]| = [m]. Focal length: 1 / ([–] · (1/[m] + [–] · [m] / ([–] · [m] · [m]))) = [m]. Order: asin([–] · [m] / [m]) = [rad]. Crosshair: [m] in the Scene, its size [px]. Samples of one wave: [u] and [u²], and their sum is that of all waves.
   - **Tests:** 3,903 of the 3,904 tests without `performance` pass in eight parallel groups (2:15 minutes), and all 80 with `performance` on an idle GPU (7:32 minutes).
-    - **One fails, and did before this package:** `test_example_file_matches_its_generator[newtonian_telescope]`. The file was saved from the application and went into the commit of WP4.6 with the scale mode *auto*, where `make_examples.py` says *fixed*. The user decides which one is meant.
+    - **The one that failed is corrected:** `newtonian_telescope.json` had been saved from the application by accident, with the scale mode *auto*, in the commit of WP4.6. It is what `make_examples.py` writes again.
     - **Agreed with the user for the next packages:** only the `performance` tests that a change can affect. All of them only if the solver or its kernels change, and at the end of the milestone (WP4.8).
 
 ### WP4.8: Examples and acceptance
