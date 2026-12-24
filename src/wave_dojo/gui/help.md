@@ -38,6 +38,8 @@ Every panel and either view can be closed. The View menu brings them back, and s
 
 **A Source can also emit several wavelengths at once.** Choose *Spectrum* as its *Light*. The list of wavelengths is in the properties of the Scene, by default red, green and blue. The grid then gets at least 12 cells per wavelength, so a Precompute with three wavelengths may take 5 times as long as with one.
 
+**The views show several wavelengths in their colours.** Red, green and blue light together look white. That is the colormap *Colours of light*, which is chosen by itself as soon as there is more than one wavelength. The Intensity view shows how bright each colour is, and the Field view its crests. Troughs are black there. All other colormaps show the sum of the waves. Each view remembers what you choose for one wavelength and for several. A click on a colour in the properties of the Scene changes it, without computing the waves again.
+
 **Line Sources and Gaussian Beams are one-sided at first:** they send their wave only in the direction of the arrow. Switch *One-sided* off in the Properties panel, and they send it both ways.
 
 **An amber triangle** marks a place where two items overlap. Point at it to see which ones.
@@ -113,7 +115,7 @@ The picture shows the right physics, but numbers read off it are only roughly ri
 - **Glass has no anti-reflection coating.** Every surface reflects 4 to 6% of the light. In setups of several Lenses that gives ghost images and fringes.
 - **Absorbing Edges reflect light that grazes them:** 5% of the amplitude at 70° from the perpendicular, and 33% at 80°. At a high Gain it is visible.
 - **A Wave Packet changes its shape** on its way, also in empty space. It is so short that it holds many wavelengths, and on the grid they travel at slightly different speeds.
-- **A focus can be brighter than the colours can show.** At Gain 1 the colours end at the amplitude of the brightest Source, but a Lens can make the wave several times as high. Everything above looks the same, and so does the surrounding of a Point Source. Lower the Gain, or use *Auto*.
+- **A focus can be brighter than the colours can show.** At Gain 1 the colours end at the amplitude of the brightest Source, but a Lens can make the wave several times as high. Everything above looks the same, and so does the surrounding of a Point Source. Lower the Gain, or use *Auto*. In *Colours of light*, light that is too bright turns white or yellow, whatever its true colour.
 - **A focused Gaussian Beam is brightest before its focus distance.** The narrower the beam is at the Source, the larger the difference. The Properties panel shows the *Expected peak*.
 
 ## Examples

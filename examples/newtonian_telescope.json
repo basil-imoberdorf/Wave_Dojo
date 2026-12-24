@@ -5,6 +5,23 @@
     "height": 0.000186,
     "cell_size": 5.5e-08,
     "design_wavelength": 5.5e-07,
+    "spectrum": [
+      {
+        "wavelength": 6.3e-07,
+        "enabled": true,
+        "colour": null
+      },
+      {
+        "wavelength": 5.32e-07,
+        "enabled": true,
+        "colour": null
+      },
+      {
+        "wavelength": 4.67e-07,
+        "enabled": true,
+        "colour": null
+      }
+    ],
     "edges": {
       "periodic_x": false,
       "periodic_y": false,
@@ -111,7 +128,8 @@
           "ramp_time": 5.5038075707695096e-15
         },
         "start_time": 0.0,
-        "wavelength": null
+        "wavelength": null,
+        "colour": null
       },
       {
         "name": "Star on the axis, lower beam",
@@ -133,7 +151,8 @@
           "ramp_time": 5.5038075707695096e-15
         },
         "start_time": 0.0,
-        "wavelength": null
+        "wavelength": null,
+        "colour": null
       },
       {
         "name": "Star at 2\u00b0, upper beam",
@@ -155,7 +174,8 @@
           "ramp_time": 5.5038075707695096e-15
         },
         "start_time": 0.0,
-        "wavelength": null
+        "wavelength": null,
+        "colour": null
       },
       {
         "name": "Star at 2\u00b0, lower beam",
@@ -177,7 +197,8 @@
           "ramp_time": 5.5038075707695096e-15
         },
         "start_time": 0.0,
-        "wavelength": null
+        "wavelength": null,
+        "colour": null
       }
     ],
     "probes": []
@@ -189,8 +210,10 @@
   "display": {
     "field_colormap": "red_black_blue",
     "intensity_colormap": "magma",
+    "field_colormap_several": "colours_of_light",
+    "intensity_colormap_several": "colours_of_light",
     "gain": 0.7,
-    "scale_mode": "fixed",
+    "scale_mode": "auto",
     "intensity_gain": null,
     "intensity_scale_mode": null,
     "playback_speed": 20.0,

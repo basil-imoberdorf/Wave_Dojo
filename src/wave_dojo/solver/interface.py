@@ -30,6 +30,7 @@ import numpy as np
 from wave_dojo.model import Source
 from wave_dojo.raster import RasterizedScene
 from wave_dojo.solver.rendering import (
+    Colouring,
     RenderedImage,
     RenderGeometry,
     ValueRange,
@@ -418,7 +419,7 @@ class Waves(ABC):
         view: ViewRectangle,
         output_size: tuple[int, int],
         quantity: Quantity,
-        colormap: np.ndarray,
+        colormap: Colouring,
         value_range: ValueRange,
         interpolated: bool = True,
     ) -> RenderedImage:
@@ -429,7 +430,8 @@ class Waves(ABC):
             view: (x_min, y_min, x_max, y_max) [m] in Scene coordinates.
             output_size: (width, height) [px].
             quantity: u [u] or I [u²].
-            colormap: (N, 4) uint8 RGBA table, entry 0 for low and entry N − 1 for high.
+            colormap: (N, 4) uint8 RGBA table, entry 0 for low and entry N − 1 for high. Or
+                ``LightColours``, with a colour for each wave. Then the range must begin at 0.
             value_range: (low, high) in the quantity's unit; values beyond are clamped. An
                 ``AutomaticRange`` takes it from the largest value in the image instead.
             interpolated: False gives every pixel the value of the one cell in which its centre
@@ -512,7 +514,7 @@ class Solver(Waves):
         view: ViewRectangle,
         output_size: tuple[int, int],
         quantity: Quantity,
-        colormap: np.ndarray,
+        colormap: Colouring,
         value_range: ValueRange,
         interpolated: bool = True,
         others: Sequence["Solver"] = (),

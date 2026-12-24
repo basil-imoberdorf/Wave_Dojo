@@ -30,6 +30,14 @@ out, most cells are left out, so fringes can alias to patterns that aren't in th
 or as raw values. They are added in the order given, and the sum is scaled and coloured. An
 ``AutomaticRange`` is therefore that of the sum.
 
+**Light of several colours** (``LightColours`` instead of a colormap, WP4.6): every wave has a
+colour, and a pixel gets three values, its amounts of red, green and blue light. Each is the sum
+over the waves of the colour's share × the wave's pixel value. What is negative, the troughs of u,
+counts as 0, so a Field shows its crests alone. The range begins at 0. Each of the three is scaled
+by it, clamped to [0, 1], and only then encoded for the screen (``srgb_encoded``), because amounts
+of light can be added up and bytes of an image can't. An ``AutomaticRange`` ends at the largest of
+the three in the whole image.
+
 Image layout: ``(height, width, 4)`` uint8 RGBA, **row 0 at the bottom of the view** (the
 smallest y), like the Scene's y axis and pyqtgraph's view boxes. Flip it (``np.flipud``) for a
 conventional top-down image file.
@@ -46,6 +54,9 @@ MAXIMUM_OUTPUT_SIZE = 16_384  # [px] per axis
 SMALLEST_AUTOMATIC_RANGE = float(np.finfo(np.float32).tiny)  # [u] or [u²] 1.2e-38
 _CELLS_PER_PIXEL_TOLERANCE = 1e-6  # [-] 2.0000001 cells per pixel still counts as 2
 _CELL_TOLERANCE = 1e-6  # [cells] of a cell, less than this is a rounding error
+
+# [-] below this amount of light, sRGB is proportional to it (IEC 61966-2-1)
+_LARGEST_PROPORTIONAL_LIGHT = 0.0031308
 
 type ViewRectangle = tuple[float, float, float, float]  # [m] (x_min, y_min, x_max, y_max)
 
@@ -204,6 +215,53 @@ class RenderedImage:
     value_range: tuple[float, float]  # [u] or [u²] the values at the two ends of the colormap
 
 
+@dataclass(frozen=True)
+class LightColours:
+    """Colours for light of several wavelengths, in the place of a colormap (module docstring).
+
+    Args:
+        of_waves: for every wave its red, green and blue light [-], each from 0 to 1. First the
+            solver's own, then those of the ``others``.
+    """
+
+    of_waves: tuple[tuple[float, float, float], ...]
+
+    def __post_init__(self) -> None:
+        if not self.of_waves or not all(
+            len(light) == 3 and all(0.0 <= part <= 1.0 for part in light) for light in self.of_waves
+        ):
+            raise ValueError(
+                f"each wave needs red, green and blue light from 0 to 1, got {self.of_waves}"
+            )
+
+    def shares(self, wave_count: int) -> np.ndarray:
+        """What each of so many waves [-] adds to red, green and blue per value: a float32 array
+        [wave, channel] [-]. If the colours add up to more than 1 in a channel, all are divided by
+        the largest such sum. So waves that are all at the end of the range give no more than the
+        screen can show, and keep their common colour."""
+        if wave_count != len(self.of_waves):
+            raise ValueError(f"{wave_count} waves, but colours for {len(self.of_waves)}")
+        light = np.array(self.of_waves, dtype=np.float64)  # [-]
+        return (light / max(1.0, light.sum(axis=0).max())).astype(np.float32)
+
+
+type Colouring = np.ndarray | LightColours  # a colormap table, or a colour for every wave
+
+
+def srgb_encoded(light: np.ndarray | float) -> np.ndarray:
+    """Amounts of light [-], 0 to 1, as the numbers from 0 to 1 that make an sRGB screen emit them
+    (IEC 61966-2-1). Keeps float32."""
+    light = np.asarray(light)
+    curved = 1.055 * np.maximum(light, _LARGEST_PROPORTIONAL_LIGHT) ** (1 / 2.4) - 0.055
+    return np.where(light <= _LARGEST_PROPORTIONAL_LIGHT, 12.92 * light, curved)
+
+
+def check_starts_at_zero(low: float) -> None:
+    """Raise ValueError unless a range fits ``LightColours``: it begins at 0, which is black."""
+    if low != 0.0:
+        raise ValueError(f"with LightColours the range must begin at 0, got {low!r}")
+
+
 def check_colormap(colormap: np.ndarray) -> np.ndarray:
     """The colormap as a (N, 4) uint8 RGBA table with N ≥ 2."""
     table = np.asarray(colormap)
@@ -257,7 +315,7 @@ def _interpolated_pixels(values: np.ndarray, geometry: RenderGeometry) -> np.nda
 def render_reference(
     values: np.ndarray,
     geometry: RenderGeometry,
-    colormap: np.ndarray,
+    colormap: Colouring,
     value_range: ValueRange,
     interpolated: bool = True,
     others: Sequence[np.ndarray] = (),
@@ -267,13 +325,12 @@ def render_reference(
     Args:
         values: the grid field [u] or [u²], indexed [ix, iy].
         geometry: from ``render_geometry`` for this grid.
-        colormap: (N, 4) uint8 RGBA table.
+        colormap: (N, 4) uint8 RGBA table, or LightColours for the field and its ``others``.
         value_range: (low, high), mapped to the first and last table entry, or an
-            AutomaticRange.
+            AutomaticRange. With LightColours, low must be 0.
         interpolated: False: every pixel takes the value of the cell in which its centre lies.
         others: grid fields of the same shape and unit that are added to it.
     """
-    table = check_colormap(colormap)
     g = geometry
     f32 = np.float32
     columns = np.arange(g.width, dtype=f32)
@@ -294,17 +351,32 @@ def render_reference(
         values = np.asarray(values, dtype=np.float32)
         return _interpolated_pixels(values, g) if interpolated else values[ix[None, :], iy[:, None]]
 
-    pixels = pixels_of(values)
-    for other in others:
-        pixels = pixels + pixels_of(other)
+    if isinstance(colormap, LightColours):
+        shares = colormap.shares(1 + len(others))  # [wave, channel]
+        pixels = np.zeros((g.height, g.width, 3), dtype=f32)  # [u] or [u²] red, green, blue
+        for wave, share in zip((values, *others), shares, strict=True):
+            pixels += np.maximum(pixels_of(wave), f32(0.0))[..., None] * share
+        counts = inside[..., None]
+    else:
+        pixels = pixels_of(values)
+        for other in others:
+            pixels = pixels + pixels_of(other)
+        counts = inside
     if isinstance(value_range, AutomaticRange):
-        largest = np.max(np.abs(pixels), where=inside, initial=f32(0.0))
+        largest = np.max(np.abs(pixels), where=counts, initial=f32(0.0))
         automatic_high = largest / f32(value_range.divisor)
         if automatic_high < SMALLEST_AUTOMATIC_RANGE:
             automatic_high = f32(0.0)
         value_range = value_range.range_up_to(float(automatic_high))
     low, high = check_value_range(value_range)
     scaled = np.clip((pixels - f32(low)) * f32(1.0 / (high - low)), f32(0.0), f32(1.0))
+    if isinstance(colormap, LightColours):
+        check_starts_at_zero(low)
+        image = np.full((g.height, g.width, 4), 255, dtype=np.uint8)
+        image[..., :3] = (f32(255.0) * srgb_encoded(scaled) + f32(0.5)).astype(np.uint8)
+        image[~inside] = 0
+        return RenderedImage(image, (low, high))
+    table = check_colormap(colormap)
     index = np.clip(
         (scaled * f32(table.shape[0] - 1) + f32(0.5)).astype(np.int64), 0, table.shape[0] - 1
     )

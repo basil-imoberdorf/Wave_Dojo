@@ -21,7 +21,7 @@ import numpy as np
 
 from wave_dojo.model import Source
 from wave_dojo.solver.interface import Medium, Quantity, SavedState, Solver, Waves
-from wave_dojo.solver.rendering import RenderedImage, ValueRange, ViewRectangle
+from wave_dojo.solver.rendering import Colouring, RenderedImage, ValueRange, ViewRectangle
 from wave_dojo.solver.sources import GridSource
 
 
@@ -175,7 +175,7 @@ class SolverGroup(Waves):
         view: ViewRectangle,
         output_size: tuple[int, int],
         quantity: Quantity,
-        colormap: np.ndarray,
+        colormap: Colouring,
         value_range: ValueRange,
         interpolated: bool = True,
     ) -> RenderedImage:

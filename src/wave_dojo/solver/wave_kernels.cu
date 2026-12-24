@@ -422,12 +422,18 @@ extern "C" __global__ void sample_line(SampleArguments a) {
 // There are two kernels for the first launch, and Python picks one. A question "interpolated or not?"
 // inside a single one would cost time in every pixel of every Frame, also with the answer that is
 // nearly always given.
+//
+// LIGHT OF SEVERAL COLOURS has kernels of its own, because a pixel then has three values, the amounts
+// of red, green and blue light, and no colormap. They work in the same way, with `light` in the place
+// of `image` between the two launches.
 
 struct RenderArguments {
     const float *values;                    // [u] or [u²] u^n or I of every cell
     const float *const *other_values;       // [other_count] the same of the solvers to add
     uint32 *image;                          // [width x height] values first, then colours (RGBA)
     const uint32 *colormap;                 // RGBA, from low to high
+    const float *wave_light;                // [3 x (1 + other_count)] [-] red, green and blue of every wave
+    float *light;                           // [3 x width x height] [u] or [u²] red, green and blue
     uint32 *largest;                        // the bits of the largest |value| in the image. Starts at 0
     int cells_x, cells_y;                   // [cells] grid shape
     int width, height;                      // [px]
@@ -548,6 +554,81 @@ extern "C" __global__ void render_colours(RenderArguments a) {
         const float scaled = clamped((__uint_as_float(bits) - low) * scale, 0.0f, 1.0f);  // [-]
         const int index = (int)(scaled * (float)(a.colormap_size - 1) + 0.5f);
         colour = a.colormap[min(max(index, 0), a.colormap_size - 1)];
+    }
+    a.image[pixel] = colour;
+}
+
+
+// ============================================
+// DRAWING LIGHT OF SEVERAL COLOURS
+// ============================================
+
+// One wave's value in a pixel [u] or [u²]: that of the cell in which the pixel's centre lies (raw), or
+// the mean of its samples.
+template <bool raw>
+__device__ __forceinline__ float value_in_pixel(const RenderArguments &a, const float *values, int column,
+                                                int row, size_t cell) {
+    return raw ? values[cell] : mean_in_pixel(a, values, column, row);
+}
+
+// The light in a pixel: the sum over the waves of colour x value. Troughs give no light.
+template <bool raw>
+__device__ __forceinline__ void add_up_light(const RenderArguments &a) {
+    const int column = blockIdx.x * blockDim.x + threadIdx.x;
+    const int row = blockIdx.y * blockDim.y + threadIdx.y;
+    if (column >= a.width || row >= a.height) return;
+    const float x = a.grid_left + ((float)column + 0.5f) * a.cells_per_pixel_x;  // [cells]
+    const float y = a.grid_bottom + ((float)row + 0.5f) * a.cells_per_pixel_y;  // [cells]
+    float *light = a.light + 3 * ((size_t)row * a.width + column);
+    if (!in_the_visible_scene(a, x, y)) {
+        light[0] = __uint_as_float(OUTSIDE_THE_SCENE);
+        return;
+    }
+    const int ix = min(max((int)floorf(x), a.first_visible_x), a.last_visible_x);
+    const int iy = min(max((int)floorf(y), a.first_visible_y), a.last_visible_y);
+    const size_t cell = (size_t)ix * a.cells_y + iy;
+    float red = 0.0f, green = 0.0f, blue = 0.0f;           // [u] or [u²]
+    for (int wave = 0; wave <= a.other_count; ++wave) {
+        const float *values = wave == 0 ? a.values : a.other_values[wave - 1];
+        const float value = fmaxf(value_in_pixel<raw>(a, values, column, row, cell), 0.0f);
+        red += a.wave_light[3 * wave] * value;
+        green += a.wave_light[3 * wave + 1] * value;
+        blue += a.wave_light[3 * wave + 2] * value;
+    }
+    counted(a, fmaxf(red, fmaxf(green, blue)));
+    light[0] = red;
+    light[1] = green;
+    light[2] = blue;
+}
+
+// One pixel per thread
+extern "C" __global__ void render_light(RenderArguments a) { add_up_light<false>(a); }
+extern "C" __global__ void render_raw_light(RenderArguments a) { add_up_light<true>(a); }
+
+
+// An amount of light, 0 to 1, as the byte that makes an sRGB screen emit it (IEC 61966-2-1).
+__device__ __forceinline__ uint32 srgb_byte(float light) {
+    const float encoded = light <= 0.0031308f ? 12.92f * light
+                                              : 1.055f * powf(light, 1.0f / 2.4f) - 0.055f;  // [-]
+    return (uint32)(255.0f * encoded + 0.5f);
+}
+
+// One pixel per thread: its light becomes a colour. The range starts at 0.
+extern "C" __global__ void render_light_colours(RenderArguments a) {
+    const int pixel = blockIdx.x * blockDim.x + threadIdx.x;
+    if (pixel >= a.width * a.height) return;
+    float scale = a.scale;                                 // [1/u] or [1/u²]
+    if (a.automatic_divisor > 0.0f) {
+        const float high = __uint_as_float(*a.largest) / a.automatic_divisor;  // [u] or [u²]
+        if (high >= SMALLEST_AUTOMATIC_RANGE) scale = 1.0f / high;
+    }
+    const float *light = a.light + 3 * (size_t)pixel;
+    uint32 colour = 0;                                     // transparent
+    if (__float_as_uint(light[0]) != OUTSIDE_THE_SCENE) {
+        colour = 0xFF000000u;                              // opaque
+        for (int channel = 0; channel < 3; ++channel) {
+            colour |= srgb_byte(clamped(light[channel] * scale, 0.0f, 1.0f)) << (8 * channel);
+        }
     }
     a.image[pixel] = colour;
 }

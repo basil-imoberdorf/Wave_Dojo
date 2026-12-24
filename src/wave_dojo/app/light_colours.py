@@ -24,7 +24,9 @@ from pathlib import Path
 
 import numpy as np
 
+from wave_dojo.app.wavelength_runs import sources_by_wavelength
 from wave_dojo.model import Scene, are_same_wavelength
+from wave_dojo.solver.rendering import LightColours, srgb_encoded
 
 SHORTEST_COLOURED = 400e-9  # [m] shorter light has the colour of this wavelength
 LONGEST_COLOURED = 650e-9  # [m] longer light has the colour of this one
@@ -45,8 +47,7 @@ def _colour_matching_table() -> np.ndarray:
 
 def _encoded(light: float) -> str:
     """An amount of light from 0 to 1 as two hexadecimal digits in sRGB."""
-    value = 12.92 * light if light <= 0.0031308 else 1.055 * light ** (1 / 2.4) - 0.055  # [-]
-    return f"{round(255 * value):02x}"
+    return f"{round(255 * float(srgb_encoded(light))):02x}"
 
 
 def linear_light(colour: str) -> tuple[float, float, float]:
@@ -78,3 +79,20 @@ def light_colour(scene: Scene, wavelength: float) -> str:
         if one.colour is not None and are_same_wavelength(one.wavelength, wavelength):
             return one.colour
     return automatic_colour(wavelength)
+
+
+def colours_of_waves(computed_scene: Scene, scene: Scene) -> LightColours:
+    """The colour of every wave that a Precompute made, for ``Waves.render``.
+
+    Args:
+        computed_scene: what the waves were computed from. It says which there are, and in which
+            order (``sources_by_wavelength``).
+        scene: the present Scene, which says what colours they have. A new colour needs no
+            Precompute, so it isn't in the computed Scene.
+    """
+    return LightColours(
+        tuple(
+            linear_light(light_colour(scene, wavelength))
+            for wavelength in sources_by_wavelength(computed_scene)
+        )
+    )

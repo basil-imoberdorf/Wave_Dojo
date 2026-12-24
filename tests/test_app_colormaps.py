@@ -9,9 +9,17 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from wave_dojo.app import COLORMAP_DESCRIPTIONS, COLORMAP_NAMES, TABLE_SIZE, colormap_table
+from wave_dojo.app import (
+    COLORMAP_DESCRIPTIONS,
+    COLORMAP_NAMES,
+    TABLE_SIZE,
+    colormap_table,
+    is_coloured_light,
+)
 from wave_dojo.model import DisplaySettings, FieldColormap, IntensityColormap
 
+# those that show crests and troughs, unlike Colours of light
+DIVERGING = [one for one in FieldColormap if not is_coloured_light(one)]
 CENTRE = TABLE_SIZE // 2  # [-] the table entry of u = 0
 BLACK, WHITE = [0, 0, 0, 255], [255, 255, 255, 255]
 
@@ -33,7 +41,7 @@ def test_every_colormap_has_a_name_and_an_opaque_read_only_table(colormap):
     assert not table.flags.writeable
 
 
-@pytest.mark.parametrize("colormap", list(FieldColormap))
+@pytest.mark.parametrize("colormap", DIVERGING)
 def test_the_field_colormaps_show_zero_in_their_exact_centre_colour(colormap):
     centre = WHITE if colormap is FieldColormap.RED_WHITE_BLUE else BLACK
     table = colormap_table(colormap)
@@ -41,7 +49,7 @@ def test_the_field_colormaps_show_zero_in_their_exact_centre_colour(colormap):
     assert np.count_nonzero(np.all(table == centre, axis=1)) == 1  # and nothing else in it
 
 
-@pytest.mark.parametrize("colormap", list(FieldColormap))
+@pytest.mark.parametrize("colormap", DIVERGING)
 def test_the_field_colormaps_are_equally_strong_on_both_sides(colormap):
     """The higher a crest or trough, the lighter it is (on white: the darker), and one is as light
     as the other. So nothing looks stronger than it is, also in a greyscale print."""
@@ -99,6 +107,16 @@ def test_jet_is_piecewise_linear():
     for channel, peak in enumerate((0.75, 0.5, 0.25)):
         expected = np.clip(1.5 - 4 * np.abs(position - peak), 0, 1)
         assert np.abs(table[:, channel] - 255 * expected).max() <= 1.0
+
+
+def test_the_colour_bar_of_coloured_light_is_grey_and_even_in_light():
+    for colormap in (FieldColormap.COLOURS_OF_LIGHT, IntensityColormap.COLOURS_OF_LIGHT):
+        assert is_coloured_light(colormap)
+        table = colormap_table(colormap)
+        assert np.array_equal(table[0], BLACK) and np.array_equal(table[-1], WHITE)
+        assert np.all(table[:, :3] == table[:, :1])
+        assert table[CENTRE, 0] == 188  # half of the light, in sRGB
+    assert sum(map(is_coloured_light, [*FieldColormap, *IntensityColormap])) == 2
 
 
 def test_the_default_is_the_first_one_in_the_list():

@@ -139,6 +139,8 @@ class RenderArguments(ctypes.Structure):
         ("other_values", _pointer),
         ("image", _pointer),
         ("colormap", _pointer),
+        ("wave_light", _pointer),
+        ("light", _pointer),
         ("largest", _pointer),
         ("cells_x", ctypes.c_int),
         ("cells_y", ctypes.c_int),
@@ -228,7 +230,7 @@ def compiled_hash() -> str:
 
 
 class WaveKernels:
-    """The five kernels, ready to launch in the current CUDA context."""
+    """The eight kernels, ready to launch in the current CUDA context."""
 
     def __init__(self) -> None:
         module = load_module(COMPILED_FILE.read_text(encoding="utf-8"))
@@ -238,6 +240,9 @@ class WaveKernels:
         self.render_values = Kernel(module, "render_values", (16, 16))
         self.render_raw_values = Kernel(module, "render_raw_values", (16, 16))
         self.render_colours = Kernel(module, "render_colours", (256, 1))
+        self.render_light = Kernel(module, "render_light", (16, 16))
+        self.render_raw_light = Kernel(module, "render_raw_light", (16, 16))
+        self.render_light_colours = Kernel(module, "render_light_colours", (256, 1))
         self.sample_line = Kernel(module, "sample_line", (256, 1))
 
 

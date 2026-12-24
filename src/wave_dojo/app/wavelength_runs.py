@@ -53,6 +53,11 @@ def sources_by_wavelength(scene: Scene) -> dict[float, tuple[Source, ...]]:
     return {wavelength: tuple(sources) for wavelength, sources in sources_of.items()}
 
 
+def has_several_wavelengths(scene: Scene) -> bool:
+    """Whether more than one wavelength is in use, so that there is more than one run."""
+    return len(sources_by_wavelength(scene)) > 1
+
+
 def wavelength_runs(scene: Scene) -> tuple[WavelengthRun, ...]:
     """What the solvers of a ``SolverGroup`` compute: a run for each of ``sources_by_wavelength``,
     with every n at its wavelength."""

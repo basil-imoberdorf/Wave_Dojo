@@ -18,6 +18,7 @@ from wave_dojo.app import (
     FrameRequest,
     ViewRequest,
     colormap_table,
+    colours_of_waves,
     indices_on_grid,
     probe_lines,
 )
@@ -47,7 +48,7 @@ from wave_dojo.model import (
 from wave_dojo.model.project_json import load_project
 from wave_dojo.raster import grid_layout, rasterize
 from wave_dojo.solver import Medium, Quantity, SolverGroup, SolverState
-from wave_dojo.solver.rendering import AutomaticRange
+from wave_dojo.solver.rendering import AutomaticRange, LightColours
 
 DESIGN_WAVELENGTH = 550e-9  # [m]
 RED, GREEN, BLUE = 630e-9, 532e-9, 467e-9  # [m]
@@ -283,6 +284,21 @@ def test_the_values_of_one_wave_can_be_read_alone_afterwards(three_waves):
     assert_same_bits(everything_read(three_waves), together)
 
 
+@pytest.mark.parametrize("interpolated", [True, False])
+@pytest.mark.parametrize("quantity", list(Quantity))
+def test_every_wavelength_is_drawn_in_its_own_colour(three_waves, quantity, interpolated):
+    """In red, green and blue, each channel is the picture of one solver alone."""
+    primaries = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))  # [-]
+    arguments = (WHOLE_SCENE, IMAGE_SIZE, quantity)
+    scale = (0.0, 0.8)  # [u] or [u²]
+    together = three_waves.render(*arguments, LightColours(primaries), scale, interpolated).pixels
+    for channel, solver in enumerate(three_waves.solvers):
+        white = LightColours(((1.0, 1.0, 1.0),))
+        alone = solver.render(*arguments, white, scale, interpolated).pixels
+        assert np.array_equal(together[..., channel], alone[..., channel])
+        assert np.ptp(alone[..., channel]) > 50  # there is something to see
+
+
 def test_waves_that_dont_belong_together_are_refused(solver_class, three_waves):
     red, green, _ = three_waves.solvers
     finer = replace(scene_of(GREEN_SOURCE), cell_size=0.9 * CELL_SIZE)
@@ -410,7 +426,8 @@ def test_three_waves_are_stepped_and_drawn_within_a_frame_at_2048(solver_class):
     five Probes, at the default playback speed. 95% of the Frames must take less than 1/60 s.
 
     Measured (WP4.4a): 10.0 ms, 95% under 11.5 ms, and 7.3 ms with one wave. Most of it is copying
-    the two images to the host. What the interface adds is not in it."""
+    the two images to the host. What the interface adds is not in it. The last case has both views
+    in *Colours of light*."""
     project = load_project(EXAMPLES_FOLDER / "plano_convex_lens_2048.json")
     lamp = project.scene.sources[0]
     waves = tuple(replace(lamp, wavelength=colour) for colour in (RED, GREEN, BLUE))
@@ -435,8 +452,17 @@ def test_three_waves_are_stepped_and_drawn_within_a_frame_at_2048(solver_class):
     )
     lines = probe_lines(dict(enumerate(scene.probes)), scene)
     assert len(lines) == 5
-    request = FrameRequest(step_number=0, views=views, probes=lines)
-    for sources in (waves[:1], waves):
+    colours = colours_of_waves(scene, scene)
+    in_colour = tuple(
+        replace(
+            view,
+            light_colours=colours,
+            value_range=AutomaticRange(fallback=(0.0, 1.0)),
+        )
+        for view in views
+    )
+    for sources, shown in ((waves[:1], views), (waves, views), (waves, in_colour)):
+        request = FrameRequest(step_number=0, views=shown, probes=lines)
         with load(SolverGroup(solver_class), replace(scene, sources=sources)) as group:
             steps_per_frame = math.ceil(
                 project.display.playback_speed
@@ -457,7 +483,8 @@ def test_three_waves_are_stepped_and_drawn_within_a_frame_at_2048(solver_class):
                 drawing.append(time.perf_counter() - stepped)
         whole_frame = sorted(a + b for a, b in zip(stepping, drawing, strict=True))  # [s]
         print(
-            f"{len(sources)} waves at {grid_layout(scene).padded_shape}, "
+            f"{len(sources)} waves{' in colour' if shown is in_colour else ''} at "
+            f"{grid_layout(scene).padded_shape}, "
             f"{steps_per_frame} steps per Frame: "
             f"stepping {1e3 * statistics.median(stepping):.2f} ms, "
             f"drawing {1e3 * statistics.median(drawing):.2f} ms, "

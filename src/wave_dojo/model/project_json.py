@@ -263,6 +263,8 @@ def project_to_dict(project: Project) -> dict:
         "display": {
             "field_colormap": display.field_colormap.value,
             "intensity_colormap": display.intensity_colormap.value,
+            "field_colormap_several": display.field_colormap_several.value,
+            "intensity_colormap_several": display.intensity_colormap_several.value,
             "gain": display.gain,
             "scale_mode": display.scale_mode.value,
             "intensity_gain": display.intensity_gain,
@@ -790,6 +792,12 @@ def _read_display(reader: _ObjectReader) -> DisplaySettings:
         field_colormap=reader.enum("field_colormap", FieldColormap, defaults.field_colormap),
         intensity_colormap=reader.enum(
             "intensity_colormap", IntensityColormap, defaults.intensity_colormap
+        ),
+        field_colormap_several=reader.enum(
+            "field_colormap_several", FieldColormap, defaults.field_colormap_several
+        ),
+        intensity_colormap_several=reader.enum(
+            "intensity_colormap_several", IntensityColormap, defaults.intensity_colormap_several
         ),
         gain=reader.number("gain", defaults.gain),
         scale_mode=reader.enum("scale_mode", ScaleMode, defaults.scale_mode),

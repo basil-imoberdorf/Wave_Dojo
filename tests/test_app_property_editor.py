@@ -583,6 +583,18 @@ SETTINGS_CASES = {
         "[Jet]",
         {"intensity_colormap": IntensityColormap.JET},
     ),
+    (DisplaySettings, "field_colormap_several"): (
+        DISPLAY_PATH,
+        ("field_colormap_several",),
+        "[Icefire]",
+        {"field_colormap_several": FieldColormap.ICEFIRE},
+    ),
+    (DisplaySettings, "intensity_colormap_several"): (
+        DISPLAY_PATH,
+        ("intensity_colormap_several",),
+        "[Magma]",
+        {"intensity_colormap_several": IntensityColormap.MAGMA},
+    ),
     (DisplaySettings, "linked"): (
         DISPLAY_PATH,
         ("linked",),

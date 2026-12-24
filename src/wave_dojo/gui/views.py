@@ -28,6 +28,10 @@ plot says why none are to be seen.
 
 **Raw values** (``interpolated`` is False) are drawn by the solver, so only the request changes.
 
+**Colours of light** needs a colour for every wave in the solver. Which waves there are follows from
+the Scene that they were computed from, and what colours they have from the present one, so a new
+colour shows with the next Frame.
+
 ``LinkedViews`` stacks the two views and keeps them at the same zoom. It shows a Project: its
 Scene's size and overlays, its Display settings, and Frames of it. The overlays are always the
 present Scene's, also over an Outdated Frame.
@@ -66,8 +70,11 @@ from wave_dojo.app import (
     cell_width_on_screen,
     cells_are_large_enough,
     colormap_of,
+    colours_of_waves,
     enabled_probes,
+    has_several_wavelengths,
     held_range,
+    is_coloured_light,
     probe_lines,
     scale_unit,
     shifted_pose,
@@ -81,7 +88,7 @@ from wave_dojo.gui.scene_plot import ScenePlot
 from wave_dojo.gui.view_header import ViewHeader
 from wave_dojo.model import DisplaySettings, Probe, Project, Scene
 from wave_dojo.solver import Quantity
-from wave_dojo.solver.rendering import AutomaticRange, RenderedImage
+from wave_dojo.solver.rendering import AutomaticRange, LightColours, RenderedImage
 
 SCENE_OUTLINE = QColor(110, 110, 110)  # below the overlays, so it shows when they are hidden
 MINIMUM_VIEW_CELLS = 8  # [cells] the deepest zoom shows this many cells across
@@ -275,6 +282,7 @@ class WaveView(QWidget):
         # [s] when the image became Outdated. None: it isn't. −∞: it has been greyed out
         self.outdated_since: float | None = None
         self._largest: float | None = None  # [-] |value| in the last image with the auto scale
+        self.several_wavelengths = False  # in the present Scene, for the choice of the colormap
         self.view_box.addItem(self.frame_item)
         self.plot_widget.frame_item = self.frame_item
         self.cells_item: CellsItem | None = None  # only while the grid cells are switched on
@@ -334,6 +342,7 @@ class WaveView(QWidget):
         project: Project,
         on_the_way: bool = False,
         shift: tuple[float, float] = (0.0, 0.0),
+        colours: LightColours | None = None,
     ) -> ViewRequest | None:
         """What to render for the view as it is on screen now, in device pixels, with the
         Project's Display settings. None while it has no area (hidden or collapsed).
@@ -343,7 +352,8 @@ class WaveView(QWidget):
             on_the_way: whether it is for waves on their way to the moment shown. Then the auto
                 scale keeps the range of the last Frame (``held_range``).
             shift: how much larger [m] x and y are in the present Scene than in that of the
-                Project."""
+                Project.
+            colours: of the waves, for *Colours of light*. None: those of the Project itself."""
         if not self.isVisible():
             return None
         size = self.view_box.size()  # [px] logical
@@ -354,7 +364,9 @@ class WaveView(QWidget):
             return None
         (x_min, x_max), (y_min, y_max) = self.view_box.viewRange()  # [µm]
         unit = scale_unit(project, self.quantity)  # [u] or [u²]
-        value_range = value_range_of(project, self.quantity)
+        colormap = colormap_of(project.display, self.quantity, self.several_wavelengths)
+        coloured_light = is_coloured_light(colormap)
+        value_range = value_range_of(project, self.quantity, coloured_light)
         if on_the_way:
             value_range = held_range(value_range, unit, self._largest)
         return ViewRequest(
@@ -366,12 +378,15 @@ class WaveView(QWidget):
                 y_max * MICROMETRE - shift[1],
             ),
             output_size=(width, height),
-            colormap=colormap_of(project.display, self.quantity),
+            colormap=colormap,
             value_range=value_range,
             scale_unit=unit,
             with_cells=self.cells_item is not None
             and cells_are_large_enough(project.scene.cell_size, self.scale() * MICROMETRE),
             interpolated=self.interpolated,
+            light_colours=(colours or colours_of_waves(project.scene, project.scene))
+            if coloured_light
+            else None,
         )
 
     def show_grid_cells(self, visible: bool) -> None:
@@ -397,12 +412,15 @@ class WaveView(QWidget):
             return "Grid cells: they come with the new waves"
         return ""
 
-    def show_display(self, display: DisplaySettings) -> None:
+    def show_display(self, display: DisplaySettings, several: bool = False) -> None:
         """Show the Display settings in the controls. The image and its colour bar follow with
-        the next Frame. Without a Frame, the colour bar shows the colormap alone."""
-        self.header.show_display(display)
+        the next Frame. Without a Frame, the colour bar shows the colormap alone. ``several``:
+        whether more than one wavelength is in use."""
+        self.several_wavelengths = several
+        self.header.show_display(display, several)
         if self.frame_item.is_empty:
-            self.header.colour_bar.show_range(colormap_of(display, self.quantity), None)
+            colormap = colormap_of(display, self.quantity, several)
+            self.header.colour_bar.show_range(colormap, None)
 
     def show_frame(
         self,
@@ -478,6 +496,8 @@ class LinkedViews(QSplitter):
         self._coordinate_shift = (0.0, 0.0)  # [m] that of the document
         self._valid_inputs: SimulationInputs | None = None
         self._waves_expected = False
+        # the Scene of the waves, the present one, and the colours that follow from them
+        self._light_colours: tuple[Scene, Scene, LightColours] | None = None
         self._grey_timer = QTimer(self)  # for images whose time in colour runs out
         self._grey_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._grey_timer.setSingleShot(True)
@@ -604,8 +624,9 @@ class LinkedViews(QSplitter):
     def _show_display(self) -> None:
         """Bring the headers and the visible views up to date with the Display settings."""
         display = self._project.display
+        several = has_several_wavelengths(self._project.scene)
         for view in self.views:
-            view.show_display(display)
+            view.show_display(display, several)
         show_intensity = display.intensity_view_visible
         # a file may hide both, but one always stays
         self.field_view.setHidden(not display.field_view_visible and show_intensity)
@@ -677,8 +698,18 @@ class LinkedViews(QSplitter):
         project = self._project
         if computed_project is not None and computed_project is not project:
             project = replace(computed_project, display=project.display)
-        requests = (view.view_request(project, on_the_way, shift) for view in self.views)
+        colours = self._colours_of(project.scene)
+        requests = (view.view_request(project, on_the_way, shift, colours) for view in self.views)
         return tuple(request for request in requests if request is not None)
+
+    def _colours_of(self, computed_scene: Scene) -> LightColours:
+        """The colours of the waves of a Scene (``colours_of_waves``). They are asked for at every
+        Frame, so they are kept until one of the two Scenes is another one."""
+        present, kept = self._project.scene, self._light_colours
+        if kept is None or kept[0] is not computed_scene or kept[1] is not present:
+            colours = colours_of_waves(computed_scene, present)
+            kept = self._light_colours = (computed_scene, present, colours)
+        return kept[2]
 
     def show_frame(self, frame: Frame, origin: WaveOrigin | None = None) -> None:
         """Show a Frame, and remember what it was computed from: a run, or the Precompute under
@@ -737,7 +768,7 @@ class LinkedViews(QSplitter):
         """Remove the Frames, leaving the empty Scene."""
         for view in self.views:
             view.clear()
-            view.show_display(self._project.display)
+            view.show_display(self._project.display, view.several_wavelengths)
         self._grey_out()
         self.cleared.emit()
 

@@ -175,12 +175,36 @@ def test_each_colormap_goes_to_its_own_view():
     assert colormap_of(display, INTENSITY) is IntensityColormap.JET
 
 
+def test_each_view_remembers_a_colormap_for_one_wavelength_and_one_for_several():
+    display = DisplaySettings()
+    assert colormap_of(display, FIELD) is FieldColormap.RED_BLACK_BLUE
+    assert colormap_of(display, INTENSITY) is IntensityColormap.MAGMA
+    assert colormap_of(display, FIELD, True) is FieldColormap.COLOURS_OF_LIGHT
+    assert colormap_of(display, INTENSITY, True) is IntensityColormap.COLOURS_OF_LIGHT
+    display = with_colormap(display, FieldColormap.ICEFIRE, several=True)
+    display = with_colormap(display, IntensityColormap.COLOURS_OF_LIGHT)
+    assert colormap_of(display, FIELD) is FieldColormap.RED_BLACK_BLUE
+    assert colormap_of(display, FIELD, True) is FieldColormap.ICEFIRE
+    assert colormap_of(display, INTENSITY) is IntensityColormap.COLOURS_OF_LIGHT
+
+
+def test_the_range_of_coloured_light_begins_at_zero():
+    fixed, auto = DisplaySettings(gain=2.0), DisplaySettings(gain=2.0, scale_mode=AUTO)
+    for quantity in (FIELD, INTENSITY):
+        low, high = value_range_of(project_with(fixed), quantity)
+        assert value_range_of(project_with(fixed), quantity, True) == (0.0, high)
+        automatic = value_range_of(project_with(auto), quantity, True)
+        assert automatic.fallback == (0.0, high) and not automatic.symmetric
+        assert automatic.divisor == value_range_of(project_with(auto), quantity).divisor
+
+
 @pytest.mark.parametrize("linked", [True, False])
 def test_display_settings_survive_saving_and_loading(tmp_path, linked):
     display = with_linked_views(DisplaySettings(gain=0.35), linked)
     display = with_gain(with_scale_mode(display, INTENSITY, AUTO), INTENSITY, 12.5)
     display = with_colormap(display, FieldColormap.RED_BLACK_BLUE)
     display = with_colormap(display, IntensityColormap.PLASMA)
+    display = with_colormap(display, FieldColormap.VANIMO, several=True)
     save_project(project_with(display), tmp_path / "display.json")
     loaded = load_project(tmp_path / "display.json").display
     assert loaded == display and views_are_linked(loaded) is linked

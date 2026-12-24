@@ -544,6 +544,15 @@ EMITTED_OPTIONS = (
 )
 EDGE_OPTIONS = _members({EdgeKind.ABSORBING: "Absorbing", EdgeKind.REFLECTIVE: "Reflective"})
 SCALE_MODE_OPTIONS = _members({ScaleMode.FIXED: "Fixed", ScaleMode.AUTO: "Auto"})
+FIELD_COLORMAP_OPTIONS, INTENSITY_COLORMAP_OPTIONS = (
+    _members({colormap: COLORMAP_NAMES[colormap] for colormap in colormaps})
+    for colormaps in (FieldColormap, IntensityColormap)
+)
+_COLORMAP_TOOLTIP = "Used while all Sources that are on have the same wavelength."
+_COLORMAP_SEVERAL_TOOLTIP = (
+    "Used while more than one wavelength is emitted. Colours of light shows each\n"
+    "wavelength in its own colour, all others show the sum of the waves."
+)
 
 
 # ============================================
@@ -847,7 +856,14 @@ FIELDS: dict[type, tuple[Entry, ...]] = {
         ChoiceField(
             name="field_colormap",
             label="Colormap",
-            options=_members({colormap: COLORMAP_NAMES[colormap] for colormap in FieldColormap}),
+            tooltip=_COLORMAP_TOOLTIP,
+            options=FIELD_COLORMAP_OPTIONS,
+        ),
+        ChoiceField(
+            name="field_colormap_several",
+            label="With several wavelengths",
+            tooltip=_COLORMAP_SEVERAL_TOOLTIP,
+            options=FIELD_COLORMAP_OPTIONS,
         ),
         _visible_view(
             "intensity_view_visible", "field_view_visible", False, heading="Intensity view"
@@ -855,9 +871,14 @@ FIELDS: dict[type, tuple[Entry, ...]] = {
         ChoiceField(
             name="intensity_colormap",
             label="Colormap",
-            options=_members(
-                {colormap: COLORMAP_NAMES[colormap] for colormap in IntensityColormap}
-            ),
+            tooltip=_COLORMAP_TOOLTIP,
+            options=INTENSITY_COLORMAP_OPTIONS,
+        ),
+        ChoiceField(
+            name="intensity_colormap_several",
+            label="With several wavelengths",
+            tooltip=_COLORMAP_SEVERAL_TOOLTIP,
+            options=INTENSITY_COLORMAP_OPTIONS,
         ),
         ToggleField(
             name="linked",

@@ -23,6 +23,10 @@ Sources and licences:
 
 ``colormap_licences.txt`` holds the texts of the MIT and BSD licences, which have to go along.
 
+**Colours of light** is no colormap in this sense: the solver gives every wave its own colour
+(``LightColours``) and adds them up. Its table, black over grey to white, is only for the colour
+bar. It shows what waves look like whose colours add up to white.
+
 **Moved to black.** The centres of Icefire, Vanimo and Managua are not quite black: (31, 30, 30),
 (26, 21, 19) and even a dark purple (87, 41, 72) of 255. A Scene at rest would be grey or purple. So
 the colour of the centre is subtracted there, and less and less of it towards the ends, which stay
@@ -35,6 +39,7 @@ from functools import cache
 import numpy as np
 
 from wave_dojo.model import FieldColormap, IntensityColormap
+from wave_dojo.solver.rendering import srgb_encoded
 
 TABLE_SIZE = 257  # [-] entries per lookup table; odd, so the centre entry is the exact middle
 
@@ -278,6 +283,8 @@ COLORMAP_NAMES: dict[Colormap, str] = {
     FieldColormap.ICEFIRE: "Icefire",
     FieldColormap.MANAGUA: "Managua",
     FieldColormap.VANIMO: "Vanimo",
+    # for both views: as texts, the members of the two enumerations are equal, and so are keys
+    FieldColormap.COLOURS_OF_LIGHT: "Colours of light",
     IntensityColormap.MAGMA: "Magma",
     IntensityColormap.JET: "Jet",
     IntensityColormap.VIRIDIS: "Viridis",
@@ -294,12 +301,20 @@ COLORMAP_DESCRIPTIONS: dict[Colormap, str] = {
     FieldColormap.MANAGUA: "Crests orange, troughs light blue: bright, and as clear with "
     "red-green colour blindness.",
     FieldColormap.VANIMO: "Crests pink, troughs green, both very light at the ends.",
+    FieldColormap.COLOURS_OF_LIGHT: "Every wavelength in its own colour, added up as light: red, "
+    "green and blue together are white. The Field view shows the crests only, and its troughs are "
+    "black.",
     IntensityColormap.MAGMA: "Black over purple to pale yellow. Its lightness rises evenly.",
     IntensityColormap.JET: "The rainbow. Its bright bands can look like steps that aren't there.",
     IntensityColormap.VIRIDIS: "Dark purple over green to yellow. Its lightness rises evenly.",
     IntensityColormap.INFERNO: "Black over red to pale yellow. Its lightness rises evenly.",
     IntensityColormap.PLASMA: "Dark blue over pink to yellow: colourful also where it is dark.",
 }
+
+
+def is_coloured_light(colormap: Colormap) -> bool:
+    """Whether it is *Colours of light*, which needs a colour for every wave."""
+    return colormap == FieldColormap.COLOURS_OF_LIGHT  # also equal to that of the Intensity view
 
 
 def expand_anchors(anchors: np.ndarray, size: int = TABLE_SIZE) -> np.ndarray:
@@ -318,6 +333,11 @@ def expand_anchors(anchors: np.ndarray, size: int = TABLE_SIZE) -> np.ndarray:
 def colormap_table(colormap: Colormap) -> np.ndarray:
     """The read-only (TABLE_SIZE, 4) RGBA uint8 lookup table of a colormap. Entry 0 is the low
     end of the display range, the last entry the high end."""
-    table = expand_anchors(_ANCHORS[colormap])
+    if is_coloured_light(colormap):
+        light = np.linspace(0.0, 1.0, TABLE_SIZE)  # [-]
+        table = np.full((TABLE_SIZE, 4), 255, dtype=np.uint8)
+        table[:, :3] = np.round(255.0 * srgb_encoded(light))[:, np.newaxis]
+    else:
+        table = expand_anchors(_ANCHORS[colormap])
     table.setflags(write=False)
     return table

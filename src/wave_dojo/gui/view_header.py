@@ -437,10 +437,11 @@ class ViewHeader(QWidget):
         self.close_button.setVisible(not alone)
         self.reopen_button.setVisible(alone)
 
-    def show_display(self, display: DisplaySettings) -> None:
+    def show_display(self, display: DisplaySettings, several: bool = False) -> None:
         """Show the Display settings, without reporting them as changes. The slider rounds, the
-        settings don't."""
-        colormap = colormap_of(display, self.quantity)
+        settings don't. ``several``: whether more than one wavelength is in use, for which there
+        is a colormap of its own."""
+        colormap = colormap_of(display, self.quantity, several)
         self.colormap_box.setCurrentIndex(COLORMAPS[self.quantity].index(colormap))
         self.colormap_box.setToolTip(_wrapped(f"Colormap. {COLORMAP_DESCRIPTIONS[colormap]}"))
         gain = gain_of(display, self.quantity)  # [-]

@@ -19,10 +19,12 @@ from wave_dojo.app import (
     add_node,
     automatic_colour,
     builder_node,
+    colours_of_waves,
     delete_node,
     derived_values,
     duplicate_node,
     estimate_precompute,
+    has_several_wavelengths,
     light_colour,
     linear_light,
     new_project,
@@ -340,6 +342,22 @@ def test_who_says_which_colour_a_wavelength_has():
 # ============================================
 # THE RESOLUTION
 # ============================================
+
+
+def test_the_colours_of_all_waves_are_in_the_order_of_the_runs():
+    """Which waves there are comes from the Scene that was computed, their colours from the
+    present one."""
+    computed = project_with(SPECTRUM, 500e-9).scene
+    assert has_several_wavelengths(computed)
+    runs = [run.wavelength for run in wavelength_runs(computed)]  # [m]
+    assert runs == pytest.approx([RED, GREEN, 500e-9, BLUE], abs=0)
+    expected = [linear_light(automatic_colour(one)) for one in runs]
+    assert colours_of_waves(computed, computed).of_waves == tuple(expected)
+    first, *rest = computed.spectrum
+    present = replace(computed, spectrum=(replace(first, colour="#ffffff"), *rest), sources=())
+    assert colours_of_waves(computed, present).of_waves == ((1.0, 1.0, 1.0), *expected[1:])
+    alone = project_with(None).scene
+    assert not has_several_wavelengths(alone) and len(colours_of_waves(alone, alone).of_waves) == 1
 
 
 def with_light(project, path, wavelength):

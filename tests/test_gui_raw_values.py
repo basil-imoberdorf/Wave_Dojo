@@ -98,6 +98,9 @@ def show_frames(window):
         settle()
 
 
+TICK_LENGTH = 7  # [px] of the axes' ticks into the plot, with a pixel to spare on either side
+
+
 def zoom(window, pixels_per_cell, centre):
     cell_size = window.document.project.scene.cell_size / MICROMETRE  # [µm]
     window.views.show_area(centre, cell_size / pixels_per_cell)
@@ -120,6 +123,7 @@ def test_the_squares_fill_the_grid_cells_exactly(window, pixels_per_cell, centre
     picture = pixels(view).astype(int)
     table = colormap_table(FieldColormap.RED_BLACK_BLUE).astype(int)
     (x_min, x_max), (y_min, y_max) = view.view_box.viewRange()  # [µm]
+    area = view.view_box.sceneBoundingRect()  # [px]
     looked_at = beyond = 0
     for iy in range(int(np.ceil(y_min / dx)), int(y_max / dx)):
         for ix in range(int(np.ceil(x_min / dx)), int(x_max / dx)):
@@ -132,6 +136,8 @@ def test_the_squares_fill_the_grid_cells_exactly(window, pixels_per_cell, centre
             rows = slice(int(corners[1].y()) + 2, int(corners[0].y()) - 1)
             seen = picture[rows, columns]
             assert seen.size > 0
+            if columns.start < area.left() + TICK_LENGTH or rows.stop > area.bottom() - TICK_LENGTH:
+                continue  # the ticks of the axes reach into it
             if 0 <= ix < CELLS[0] and 0 <= iy < CELLS[1]:
                 value = worker.field[sponge + ix, sponge + iy]
                 expected = table[int((value + 1) / 2 * 256 + 0.5), :3]

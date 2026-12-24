@@ -45,6 +45,7 @@ class FieldColormap(StrEnum):
     ICEFIRE = "icefire"
     MANAGUA = "managua"
     VANIMO = "vanimo"
+    COLOURS_OF_LIGHT = "colours_of_light"  # every wavelength in its own colour
 
 
 class IntensityColormap(StrEnum):
@@ -53,6 +54,7 @@ class IntensityColormap(StrEnum):
     VIRIDIS = "viridis"
     INFERNO = "inferno"
     PLASMA = "plasma"
+    COLOURS_OF_LIGHT = "colours_of_light"  # every wavelength in its own colour
 
 
 class ScaleMode(StrEnum):
@@ -67,10 +69,15 @@ class DisplaySettings:
     While ``intensity_gain`` and ``intensity_scale_mode`` are None, the views are linked: both use
     ``gain`` and ``scale_mode``. Once both are set, ``gain`` and ``scale_mode`` belong to the Field
     view alone.
+
+    Each view has two colormaps: one for a single wavelength in use, and one, ``…_several``, for
+    more than one.
     """
 
     field_colormap: FieldColormap = FieldColormap.RED_BLACK_BLUE
     intensity_colormap: IntensityColormap = IntensityColormap.MAGMA
+    field_colormap_several: FieldColormap = FieldColormap.COLOURS_OF_LIGHT
+    intensity_colormap_several: IntensityColormap = IntensityColormap.COLOURS_OF_LIGHT
     gain: float = 1.0  # [-]
     scale_mode: ScaleMode = ScaleMode.FIXED
     intensity_gain: float | None = None  # [-] None = linked
@@ -85,6 +92,8 @@ class DisplaySettings:
             {
                 "field_colormap": enum_member(FieldColormap),
                 "intensity_colormap": enum_member(IntensityColormap),
+                "field_colormap_several": enum_member(FieldColormap),
+                "intensity_colormap_several": enum_member(IntensityColormap),
                 "gain": positive,
                 "scale_mode": enum_member(ScaleMode),
                 "intensity_gain": optional(positive),

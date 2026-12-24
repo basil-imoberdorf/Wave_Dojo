@@ -28,7 +28,7 @@ from wave_dojo.app.probes import ProbeLine, ProbeSamples, sample_probes
 from wave_dojo.model import Project
 from wave_dojo.model.sources import period
 from wave_dojo.solver import Quantity, Waves
-from wave_dojo.solver.rendering import RenderedImage, ValueRange, ViewRectangle
+from wave_dojo.solver.rendering import LightColours, RenderedImage, ValueRange, ViewRectangle
 from wave_dojo.solver.scheme import stable_time_step
 
 TARGET_FRAME_RATE = 60.0  # [Frames/s] (SPEC §4.1)
@@ -191,6 +191,7 @@ class ViewRequest:
     scale_unit: float = 1.0
     with_cells: bool = False  # whether to bring the grid cells in the view along
     interpolated: bool = True  # False: the raw value of the cell that a pixel lies in
+    light_colours: LightColours | None = None  # of every wave, with *Colours of light* only
 
 
 @dataclass(frozen=True)
@@ -240,7 +241,7 @@ def draw_frame(waves: Waves, request: FrameRequest, start: float | None = None) 
             view.view,
             view.output_size,
             view.quantity,
-            colormap_table(view.colormap),
+            view.light_colours or colormap_table(view.colormap),
             view.value_range,
             view.interpolated,
         )

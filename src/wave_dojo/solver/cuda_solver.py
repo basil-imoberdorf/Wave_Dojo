@@ -58,9 +58,12 @@ from wave_dojo.solver.material_codes import encode_materials
 from wave_dojo.solver.rendering import (
     SMALLEST_AUTOMATIC_RANGE,
     AutomaticRange,
+    Colouring,
+    LightColours,
     RenderedImage,
     ValueRange,
     ViewRectangle,
+    check_starts_at_zero,
     check_value_range,
     pack_colormap,
 )
@@ -474,18 +477,24 @@ class CudaSolver(Solver):
         view: ViewRectangle,
         output_size: tuple[int, int],
         quantity: Quantity,
-        colormap: np.ndarray,
+        colormap: Colouring,
         value_range: ValueRange,
         interpolated: bool = True,
         others: Sequence["CudaSolver"] = (),
     ) -> RenderedImage:
         """See ``Solver.render``. Two launches: the pixels' values with the largest of them, then
-        their colours (``wave_kernels.cu``)."""
+        their colours (``wave_kernels.cu``). Light of several colours has its own kernels, and
+        12 bytes more per pixel in GPU memory."""
         self._check_open()
         geometry = self.render_geometry(view, output_size)
         automatic = isinstance(value_range, AutomaticRange)
         low, high = check_value_range(value_range.fallback if automatic else value_range)
-        table = pack_colormap(colormap)
+        of_light = isinstance(colormap, LightColours)
+        if of_light:
+            check_starts_at_zero(low)
+            shares = colormap.shares(1 + len(others))
+        else:
+            table = pack_colormap(colormap)
         other_values = self._values_of(others, quantity)
         pixel_count = geometry.width * geometry.height
         image = self._frame_array("image", 4 * pixel_count)
@@ -495,14 +504,16 @@ class CudaSolver(Solver):
             values=self._values(quantity).address,
             other_values=self._frame_input("other_values", other_values).address if others else 0,
             image=image.address,
-            colormap=self._frame_input("colormap", table).address,
+            colormap=0 if of_light else self._frame_input("colormap", table).address,
+            wave_light=self._frame_input("wave_light", shares).address if of_light else 0,
+            light=self._frame_array("light", 12 * pixel_count).address if of_light else 0,
             largest=largest.address,
             cells_x=geometry.cells_x,
             cells_y=geometry.cells_y,
             width=geometry.width,
             height=geometry.height,
             samples_per_pixel=geometry.samples_per_pixel,
-            colormap_size=table.size,
+            colormap_size=0 if of_light else table.size,
             other_count=len(others),
             first_visible_x=geometry.visible_cells_x[0],
             first_visible_y=geometry.visible_cells_y[0],
@@ -521,9 +532,14 @@ class CudaSolver(Solver):
             automatic_divisor=value_range.divisor if automatic else 0.0,
         )
         kernels = self._kernels
-        values_kernel = kernels.render_values if interpolated else kernels.render_raw_values
+        if of_light:
+            values_kernel = kernels.render_light if interpolated else kernels.render_raw_light
+            colours_kernel = kernels.render_light_colours
+        else:
+            values_kernel = kernels.render_values if interpolated else kernels.render_raw_values
+            colours_kernel = kernels.render_colours
         values_kernel.launch_over((geometry.width, geometry.height), arguments)
-        kernels.render_colours.launch_over((pixel_count, 1), arguments)
+        colours_kernel.launch_over((pixel_count, 1), arguments)
         pixels = image.download((geometry.height, geometry.width, 4), np.uint8)
         if automatic:  # the same division as in the kernel
             high = float(largest.download((1,))[0] / np.float32(value_range.divisor))

@@ -186,7 +186,7 @@ Goal: **a white beam, made of red, green and blue, hits a grating and a prism si
 | WP4.4a Several waves on one grid | done | Solvers that act as one, the sum of their waves on the GPU, ADR 0008, V8 |
 | WP4.4b One run per wavelength | done | Every wavelength has its own n on screen. K wavelengths take K times the time and the memory, 62 Frames/s with three at 2048² |
 | WP4.5 The Spectrum | done | The wavelengths of the Scene, their colours, the choice on the Source. The views don't show the colours yet |
-| WP4.6 Colours of light | not started | The coloured picture in both views |
+| WP4.6 Colours of light | done | Both views show each wavelength in its colour, preselected with several. 62 Frames/s with three at 2048² |
 | WP4.7 Marks and Scope per wavelength | not started | Coloured crosshairs, chromatic shift, curves per wavelength |
 | WP4.8 Examples and acceptance | not started | Example, help, README, trial by the user |
 
@@ -512,7 +512,7 @@ Goal: **a white beam, made of red, green and blue, hits a grating and a prism si
     - **It isn't from this package.** The code of WP4.4b and this one, eight runs each in turn: median 22.3 and 22.5 ms, and both are over the limit in 2 of 8 runs (old 33.5 and 62.1 ms, new 54.7 and 61.1 ms). The mean stays at 58 to 62 Frames/s. The cause of the uneven Frames is not known, and the limit was not changed. **For WP4.7,** which draws more rays while a grating is dragged: look into it first.
 
 ### WP4.6: Colours of light
-- [ ] **Status**: not started
+- [x] **Status**: done 2026-12-24
 - **Depends on:** WP4.5
 - **Deliverables:**
   1. ***Colours of light* in both dropdowns.** Red, green and blue on the screen are the sum over the wavelengths of colour × value, with the value I in the Intensity view and max(u, 0) in the Field view. It is added up as light and only then converted for the screen (sRGB). If the colours of all wavelengths in use add up to more than 1 in a channel, everything is divided by that sum.
@@ -526,6 +526,22 @@ Goal: **a white beam, made of red, green and blue, hits a grating and a prism si
   - Three equal waves give grey to white with equal channels, and a single one only its own colour. Images equal a NumPy reference within one step of 256.
   - 60 Frames per second with three wavelengths in a Scene of 2048² cells, both views in colour.
   - The user has looked at the views and likes them.
+- **Notes:**
+  - **Built:** `Waves.render` takes `LightColours`, one colour per wave, in the place of a colormap table. The algorithm is in `solver/rendering.py`, with its NumPy reference, and has three new kernels (values, raw values, colours). `colours_of_waves` in `app/light_colours.py` gives the colours in the order of the runs, and `ViewRequest.light_colours` carries them. Behaviour is in SPEC §6, the two new keys of the Project file in §5.
+  - **Which waves there are comes from the Scene that was computed, their colours from the present one.** So a new colour shows with the next Frame, without a Precompute.
+  - **Decided here:**
+    - "In use" is what is emitted: with all but one entry of the Spectrum off, the colormap for one wavelength applies.
+    - Crests are cut out *after* a pixel's samples are averaged, so a pixel has the same value as with the other colormaps. Zoomed far out, unresolved crests become black, not an even grey.
+    - Older files with several wavelengths open in *Colours of light*. The Properties panel has both choices of each view.
+  - **Acceptance:** three equal waves are grey to white with equal channels, a single one has only its own colour, and the images are within one step of 256 of the reference. The compiled code of `tile_step` and `sample_line` is unchanged. The user tried the application: it "works fine". The header still needs 589 px.
+  - **Measured on an idle GPU at 2048² with three wavelengths:** in the whole editor, offscreen, both views in colour, while the Lens is dragged: 62.7 Frames/s, 95% of the intervals under 19.9 ms, the longest 27 ms (17.7 and 20 ms in WP4.4b, without colours, one run each). Without the interface, stepping and drawing take 10.2 ms with the colormaps and 10.2 ms in colour (95% under 12.0 and 12.9 ms), and 7.2 ms with one wave.
+  - **For WP4.7:**
+    - Outlines, pink marks and rays stay readable on the coloured picture, also on white, thanks to their dark halos. The thin cyan rays of a grating are the faintest. Rays in the colours of the light will lie on beams of the same colour: look at that.
+    - The uneven Frames of WP4.5 while a grating is dragged didn't show this time: 95% under 17.0 ms with 100 slits. One run, so the cause is still open.
+  - **For WP4.8:** pictures from an offscreen window have boxes instead of letters and a light theme. For README pictures use `gui_scenarios.py --readme` on the real screen.
+  - **Traps:** `FieldColormap.COLOURS_OF_LIGHT` and its twin for the Intensity are equal as texts, so in a dictionary they are one key. The offscreen fonts make the longer dropdown 24 px wider. Two GUI tests depended on that by chance (ticks of the axes in a cell, a tie between two axes) and are corrected.
+  - **Dimensional check:** light of a channel: Σ [–] · [u] = [u], or [u²]. Scaled: [u] · [1/u] = [–], and only then sRGB. High end: A_max / Gain = [u], squared [u²]. Auto scale: [u] / [–] = [u].
+  - **Tests:** the 3,860 tests without `performance` ran in eight parallel groups (2:10 minutes), and five failed: a limit in a new test and the tie, both corrected, and two that depend on time, which failed only under full load (the race of WP4.3, and `test_the_cells_go_with_the_waves_they_belong_to`). All pass when repeated. Of the 78 with `performance` (7:20 minutes), 77 passed. `test_edits_in_quick_succession…` saw 25 MB *less* GPU memory in use afterwards, which counts all programs. Alone it passed three times out of three, with at most 0.7 MB.
 
 ### WP4.7: Marks and Scope per wavelength
 - [ ] **Status**: not started

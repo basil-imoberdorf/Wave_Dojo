@@ -80,6 +80,7 @@ from wave_dojo.app import (
     detach_node,
     duplicate_node,
     estimate_precompute,
+    has_several_wavelengths,
     move_node,
     move_node_down,
     move_node_up,
@@ -412,7 +413,12 @@ class EditorWindow(QMainWindow):
                 )
             )
 
-        connect(header.colormap_chosen, with_colormap)
+        connect(
+            header.colormap_chosen,
+            lambda display, colormap: with_colormap(
+                display, colormap, has_several_wavelengths(self.document.project.scene)
+            ),
+        )
         connect(header.gain_changed, lambda display, gain: with_gain(display, quantity, gain))
         connect(
             header.scale_mode_chosen,

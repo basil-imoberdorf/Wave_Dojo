@@ -247,7 +247,7 @@ The outlines of the Scene and everything in it, drawn over the waves in both vie
 _Avoid_: Annotations, decorations, markers
 
 **Colours of light**:
-The way to draw Frames in which every wavelength has its own colour and all are added up as light. The Intensity view shows the intensities, the Field view the crests. The other colormaps show the sum of all waves instead.
+The way to draw Frames in which every wavelength has its own colour and all are added up as light. The Intensity view shows the intensities, the Field view the crests. It is chosen like a colormap. The other colormaps show the sum of all waves instead.
 _Avoid_: True colours, RGB mode, false colours
 
 **Gain**:

@@ -26,7 +26,8 @@ they start.
 - ``GridCells`` and ``shaded_image``: the grid cells that the solver has loaded, and how they are
   drawn (``grid_cells``).
 - ``colormap_table``: the RGBA lookup tables of the colormaps (``colormaps``).
-- ``automatic_colour`` and ``light_colour``: in which colour light of a wavelength is shown
+- ``automatic_colour`` and ``light_colour``: in which colour light of a wavelength is shown, and
+  ``colours_of_waves``: those of all waves of a Precompute, for drawing them
   (``light_colours``).
 - ``value_range_of``, ``with_gain`` and others: the Gain, scale mode and colormap of each view, and
   the value range that follows from them (``display_scale``).
@@ -84,6 +85,7 @@ from wave_dojo.app.colormaps import (
     TABLE_SIZE,
     Colormap,
     colormap_table,
+    is_coloured_light,
 )
 from wave_dojo.app.contacts import (
     Contact,
@@ -200,7 +202,12 @@ from wave_dojo.app.grid_cells import (
     cells_are_large_enough,
     shaded_image,
 )
-from wave_dojo.app.light_colours import automatic_colour, light_colour, linear_light
+from wave_dojo.app.light_colours import (
+    automatic_colour,
+    colours_of_waves,
+    light_colour,
+    linear_light,
+)
 from wave_dojo.app.node_dragging import (
     ROTATION_HANDLE_RADIUS,
     Grip,
@@ -277,7 +284,11 @@ from wave_dojo.app.simulation import (
     simulation_inputs,
 )
 from wave_dojo.app.user_settings import UserSettings, default_user_folder
-from wave_dojo.app.wavelength_runs import WavelengthRun, wavelength_runs
+from wave_dojo.app.wavelength_runs import (
+    WavelengthRun,
+    has_several_wavelengths,
+    wavelength_runs,
+)
 from wave_dojo.app.worker import PrecomputeJob, SimulationWorker
 
 __all__ = [
@@ -457,6 +468,9 @@ __all__ = [
     "value_range_of",
     "views_are_linked",
     "wavelength_runs",
+    "has_several_wavelengths",
+    "is_coloured_light",
+    "colours_of_waves",
     "with_colormap",
     "with_design_wavelength",
     "with_wavelength",

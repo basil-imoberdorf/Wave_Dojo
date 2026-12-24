@@ -6,12 +6,19 @@ Intensity view while the views are not linked. The functions here hide that: the
 ``Quantity`` a view shows. The ``with_…`` functions return changed settings, so a control only
 has to put them into the document (``Document.set_display``). Colormaps are never linked.
 
+**Each view remembers two colormaps**, one for a single wavelength in use and one for several
+(``has_several_wavelengths``), which is *Colours of light* unless the user picks another one. So a
+prism shows its colours as soon as a Source gets the Spectrum, and a picture with one wavelength
+stays as it was. *Colours of light* begins at 0 in the Field view, too, where it shows crests only.
+
 **Gain** multiplies the wave's amplitude, so the Intensity view, which shows u², multiplies by its
 square. With A_max the largest Source amplitude:
 
 - fixed scale: ±A_max / Gain [u] and [0, (A_max / Gain)²] [u²],
 - auto scale: ±max|u| / Gain and [0, max I / Gain²], with the maxima of the image itself. Only the
-  solver knows them, so ``value_range_of`` returns an ``AutomaticRange`` for it to fill in.
+  solver knows them, so ``value_range_of`` returns an ``AutomaticRange`` for it to fill in,
+- *Colours of light*: from 0 to the same high end. A channel of the screen, red, green or blue, is
+  at its brightest there, and the auto scale takes the largest channel for the maximum.
 
 **While a Precompute shows the waves on their way** (SPEC §4.1), the auto scale keeps the maximum
 of the image before the edit (``held_range``). It would otherwise follow the first weak waves of the
@@ -50,10 +57,11 @@ def scale_mode_of(display: DisplaySettings, quantity: Quantity) -> ScaleMode:
     return display.intensity_scale_mode if _has_its_own(display, quantity) else display.scale_mode
 
 
-def colormap_of(display: DisplaySettings, quantity: Quantity) -> Colormap:
+def colormap_of(display: DisplaySettings, quantity: Quantity, several: bool = False) -> Colormap:
+    """The colormap of a view, for one wavelength in use or for several."""
     if quantity is Quantity.FIELD:
-        return display.field_colormap
-    return display.intensity_colormap
+        return display.field_colormap_several if several else display.field_colormap
+    return display.intensity_colormap_several if several else display.intensity_colormap
 
 
 def with_gain(display: DisplaySettings, quantity: Quantity, gain: float) -> DisplaySettings:
@@ -72,11 +80,13 @@ def with_scale_mode(
     return replace(display, scale_mode=scale_mode)
 
 
-def with_colormap(display: DisplaySettings, colormap: Colormap) -> DisplaySettings:
-    """Set the colormap of the view it is made for."""
-    if isinstance(colormap, FieldColormap):
-        return replace(display, field_colormap=colormap)
-    return replace(display, intensity_colormap=colormap)
+def with_colormap(
+    display: DisplaySettings, colormap: Colormap, several: bool = False
+) -> DisplaySettings:
+    """Set the colormap of the view it is made for, for one wavelength in use or for several. The
+    other choice stays."""
+    name = "field_colormap" if isinstance(colormap, FieldColormap) else "intensity_colormap"
+    return replace(display, **{f"{name}_several" if several else name: colormap})
 
 
 def with_linked_views(display: DisplaySettings, linked: bool) -> DisplaySettings:
@@ -119,10 +129,15 @@ def fixed_value_range(project: Project, quantity: Quantity, gain: float) -> tupl
     return (0.0, amplitude * amplitude)
 
 
-def value_range_of(project: Project, quantity: Quantity) -> ValueRange:
-    """The range of a view, from the Project's Display settings."""
+def value_range_of(
+    project: Project, quantity: Quantity, coloured_light: bool = False
+) -> ValueRange:
+    """The range of a view, from the Project's Display settings. With *Colours of light*
+    (``coloured_light``) it begins at 0."""
     gain = gain_of(project.display, quantity)  # [-]
     fixed = fixed_value_range(project, quantity, gain)
+    if coloured_light:
+        fixed = (0.0, fixed[1])
     if scale_mode_of(project.display, quantity) is ScaleMode.FIXED:
         return fixed
     divisor = gain if quantity is Quantity.FIELD else gain * gain  # [-]

@@ -12,10 +12,12 @@ from wave_dojo.solver import Medium, Quantity, SolverState
 from wave_dojo.solver.rendering import (
     MAXIMUM_SAMPLES_PER_PIXEL,
     AutomaticRange,
+    LightColours,
     RenderedImage,
     pack_colormap,
     render_geometry,
     render_reference,
+    srgb_encoded,
 )
 
 CELL_SIZE = 1e-6  # [m]
@@ -411,6 +413,125 @@ def test_the_automatic_range_is_that_of_the_sum_and_not_of_the_waves(make_solver
     assert image.value_range == (-0.25, 0.25)
     index = decode(image)
     assert (index[21, 21], index[5, 5]) == (256, 128)
+
+
+# ============================================
+# LIGHT OF SEVERAL COLOURS (WP4.6)
+# ============================================
+
+RED, GREEN, BLUE = (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)  # [-]
+ORANGE = (1.0, 0.35, 0.0)  # [-]
+
+
+@pytest.mark.parametrize("colours", [(RED, GREEN, BLUE), (ORANGE, GREEN, (0.4, 0.1, 1.0))])
+@pytest.mark.parametrize("interpolated", [True, False], ids=["interpolated", "raw"])
+@pytest.mark.parametrize("value_range", ["fixed", "automatic"])
+@pytest.mark.parametrize("quantity", list(Quantity))
+@pytest.mark.parametrize(("view_cells", "output_size"), VIEWS_AND_SIZES)
+def test_coloured_light_is_that_of_the_reference(
+    three_waves, view_cells, output_size, quantity, value_range, interpolated, colours
+):
+    fields, (solver, *others) = three_waves
+    view = tuple(value * CELL_SIZE for value in view_cells)
+    values = fields if quantity is Quantity.FIELD else [field**2 for field in fields]
+    scale = (0.0, 1.5)  # [u] or [u²]
+    if value_range == "automatic":
+        scale = AutomaticRange(fallback=scale, divisor=1.3)
+    arguments = (LightColours(colours), scale, interpolated)
+    image = solver.render(view, output_size, quantity, *arguments, others=others)
+    geometry = solver.render_geometry(view, output_size)
+    reference = render_reference(values[0], geometry, *arguments, others=values[1:])
+    assert image.value_range == pytest.approx(reference.value_range, rel=1.5e-5)
+    assert np.array_equal(image.pixels[..., 3], reference.pixels[..., 3])
+    difference = np.abs(image.pixels.astype(int) - reference.pixels.astype(int))
+    assert difference.max() <= 1
+    assert np.count_nonzero(difference) <= 0.002 * difference.size
+    inside = image.pixels[..., 3] == 255
+    assert np.all(image.pixels[~inside] == 0)
+    if value_range == "automatic":  # the brightest pixel is at the end
+        assert image.pixels[inside][:, :3].max() == 255
+
+
+@pytest.fixture(scope="module")
+def equal_waves(make_solver):
+    """Three solvers with the same wave: u rises from −1 to 1 along x, and I = u²."""
+    medium = open_medium((65, 20))
+    field = np.repeat(np.linspace(-1.0, 1.0, 65, dtype=np.float32)[:, None], 20, axis=1)  # [u]
+    return field[:, 0], [make_solver(medium, field, field**2) for _ in range(3)]
+
+
+def one_row(solver, quantity, colours, value_range=(0.0, 1.0), others=()) -> np.ndarray:
+    """The colours along x [column, channel], one pixel per cell."""
+    view = whole_view(solver.medium)
+    image = solver.render(
+        view, (65, 20), quantity, LightColours(colours), value_range, others=others
+    )
+    assert np.all(image.pixels == image.pixels[:1])
+    return image.pixels[0, :, :3].astype(int)
+
+
+@pytest.mark.parametrize("quantity", list(Quantity))
+def test_equal_waves_of_the_three_primaries_are_grey_to_white(equal_waves, quantity):
+    field, (solver, *others) = equal_waves
+    row = one_row(solver, quantity, (RED, GREEN, BLUE), others=others)
+    assert np.all(row == row[:, :1])
+    assert row[-1].tolist() == [255, 255, 255] and row[32].tolist() == [0, 0, 0]
+    if quantity is Quantity.FIELD:
+        assert not row[:33].any()  # troughs give no light
+        assert np.all(np.diff(row[32:, 0]) > 0)
+        assert row[48, 0] == 188  # half of the light, u = 0.5, in sRGB
+    else:
+        assert np.array_equal(row, row[::-1])
+
+
+def test_a_single_wave_has_only_its_own_colour(equal_waves):
+    _, (solver, *_) = equal_waves
+    row = one_row(solver, Quantity.FIELD, (GREEN,))
+    assert row[-1].tolist() == [0, 255, 0] and not row[:, [0, 2]].any()
+    row = one_row(solver, Quantity.FIELD, (ORANGE,))
+    assert row[-1].tolist() == [255, round(255 * float(srgb_encoded(0.35))), 0]
+
+
+def test_colours_that_add_up_to_more_than_the_screen_can_show_are_divided(equal_waves):
+    """Two red waves and one that is orange: all together they are at the end of the range, and
+    the picture still has the mixture's own colour."""
+    _, (solver, *others) = equal_waves
+    row = one_row(solver, Quantity.INTENSITY, (RED, RED, ORANGE), others=others)
+    assert row[-1].tolist() == [255, round(255 * float(srgb_encoded(0.35 / 3))), 0]
+    # below 1 nothing is divided
+    dark = (0.25, 0.0, 0.0)  # [-]
+    row = one_row(solver, Quantity.INTENSITY, (dark, dark, dark), others=others)
+    assert row[-1].tolist() == [round(255 * float(srgb_encoded(0.75))), 0, 0]
+
+
+def test_the_automatic_range_of_light_is_its_largest_channel(equal_waves):
+    _, (solver, *others) = equal_waves
+    view = whole_view(solver.medium)
+    automatic = AutomaticRange(fallback=(0.0, 7.0), divisor=2.0)
+    for colours, expected in (((RED, RED, GREEN), 0.5), (((0.2, 0.1, 0.0),) * 3, 0.3)):
+        image = solver.render(
+            view, (65, 20), Quantity.FIELD, LightColours(colours), automatic, others=others
+        )
+        assert image.value_range == (0.0, pytest.approx(expected, rel=1e-6))
+    # only troughs: there is no light, so it falls back to the fixed scale
+    left = (0.0, 0.0, 0.4 * view[2], view[3])
+    image = solver.render(left, (9, 9), Quantity.FIELD, LightColours((RED,)), automatic)
+    assert image.value_range == (0.0, 7.0) and not image.pixels[..., :3].any()
+
+
+def test_light_colours_that_dont_fit_are_rejected(equal_waves):
+    _, (solver, *others) = equal_waves
+    arguments = (whole_view(solver.medium), (8, 8), Quantity.FIELD)
+    with pytest.raises(ValueError, match="1 waves, but colours for 2"):
+        solver.render(*arguments, LightColours((RED, GREEN)), (0.0, 1.0))
+    with pytest.raises(ValueError, match="3 waves, but colours for 1"):
+        solver.render(*arguments, LightColours((RED,)), (0.0, 1.0), others=others)
+    for value_range in ((-1.0, 1.0), AutomaticRange(fallback=(-1.0, 1.0))):
+        with pytest.raises(ValueError, match="begin at 0"):
+            solver.render(*arguments, LightColours((RED,)), value_range)
+    for colours in ((), ((1.0, 0.0),), ((1.1, 0.0, 0.0),), ((-0.1, 0.0, 0.0),)):
+        with pytest.raises(ValueError, match="red, green and blue"):
+            LightColours(colours)
 
 
 def test_every_pixel_of_a_cell_has_the_colour_of_its_own_value(make_solver):

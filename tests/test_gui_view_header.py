@@ -21,7 +21,13 @@ from PySide6.QtCore import QPoint, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from wave_dojo.app import colormap_table  # noqa: E402
+from wave_dojo.app import (  # noqa: E402
+    Edit,
+    automatic_colour,
+    colormap_table,
+    linear_light,
+)
+from wave_dojo.app.precompute_controller import EDIT_DELAY  # noqa: E402
 from wave_dojo.gui.editor_window import EditorWindow  # noqa: E402
 from wave_dojo.gui.view_header import (  # noqa: E402
     COLOUR_BAR_HEIGHT,
@@ -29,6 +35,7 @@ from wave_dojo.gui.view_header import (  # noqa: E402
     format_number,
 )
 from wave_dojo.model import (  # noqa: E402
+    SPECTRUM,
     DisplaySettings,
     FieldColormap,
     IntensityColormap,
@@ -124,8 +131,8 @@ def test_the_colormap_dropdowns(window, application):
         for header in (field, intensity)
     ]
     assert names == [
-        ["Red-Black-Blue", "Red-White-Blue", "Icefire", "Managua", "Vanimo"],
-        ["Magma", "Jet", "Viridis", "Inferno", "Plasma"],
+        ["Red-Black-Blue", "Red-White-Blue", "Icefire", "Managua", "Vanimo", "Colours of light"],
+        ["Magma", "Jet", "Viridis", "Inferno", "Plasma", "Colours of light"],
     ]
     tooltip = field.colormap_box.toolTip()
     choose_colormap(field.colormap_box, 1)
@@ -144,6 +151,81 @@ def test_the_colormap_dropdowns(window, application):
     assert "black" in tooltip and "white" in field.colormap_box.toolTip()
     role = Qt.ItemDataRole.ToolTipRole
     assert all(field.colormap_box.itemData(index, role) for index in range(len(FieldColormap)))
+
+
+def with_spectrum(window, *colours) -> None:
+    """Let the Source emit the Spectrum, whose entries have these colours or automatic ones."""
+    project = window.document.project
+    scene = project.scene
+    (source,) = scene.sources
+    entries = tuple(
+        replace(entry, colour=colour)
+        for entry, colour in zip(scene.spectrum, colours or (None,) * 3, strict=True)
+    )
+    scene = replace(scene, sources=(replace(source, wavelength=SPECTRUM),), spectrum=entries)
+    project = replace(project, scene=scene)
+    window.document.apply(Edit(project=project, selection=None, label="Change the light"))
+
+
+def shown_requests(window, application):
+    """What the views ask for once the waves of the present Scene are there."""
+    if window.precomputes.current_run is None:
+        window.precomputes.precompute_now()  # without the delay after an edit
+        window.worker.finish()
+    settle(application)
+    window.player.tick()
+    settle(application)
+    return window.player.last_frame.request.views
+
+
+RED, GREEN, BLUE = (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)  # [-] light
+
+
+def test_several_wavelengths_have_their_own_choice_of_colormap(window, application):
+    field, intensity = headers(window)
+    assert all(request.light_colours is None for request in shown_requests(window, application))
+    with_spectrum(window)
+    assert field.colormap_box.currentText() == "Colours of light"
+    requests = shown_requests(window, application)
+    assert [request.colormap for request in requests] == [
+        FieldColormap.COLOURS_OF_LIGHT,
+        IntensityColormap.COLOURS_OF_LIGHT,
+    ]
+    # the longest wavelength first, as in the solver
+    assert all(request.light_colours.of_waves == (RED, GREEN, BLUE) for request in requests)
+    assert [request.value_range for request in requests] == [(0.0, 1.0), (0.0, 1.0)]
+    assert field.colour_bar.texts == ("0", "1")
+    choose_colormap(intensity.colormap_box, 1)
+    requests = shown_requests(window, application)
+    assert requests[1].colormap is IntensityColormap.JET and requests[1].light_colours is None
+    window.document.undo()  # back to one wavelength, and to what was chosen for it
+    assert field.colormap_box.currentText() == "Red-Black-Blue"
+    assert intensity.colormap_box.currentText() == "Magma"
+    window.document.redo()
+    assert intensity.colormap_box.currentText() == "Jet"
+
+
+def test_a_single_wavelength_can_be_shown_in_its_colour(window, application):
+    field, _ = headers(window)
+    choose_colormap(field.colormap_box, field.colormap_box.count() - 1)
+    display = display_of(window)
+    assert display.field_colormap is FieldColormap.COLOURS_OF_LIGHT
+    request, other = shown_requests(window, application)
+    wavelength = window.document.project.scene.design_wavelength  # [m]
+    assert request.light_colours.of_waves == (linear_light(automatic_colour(wavelength)),)
+    assert other.light_colours is None
+
+
+def test_a_new_colour_shows_without_a_precompute(window, application):
+    with_spectrum(window)
+    shown_requests(window, application)
+    run, jobs = window.player.run, len(window.worker.jobs)
+    with_spectrum(window, "#ffffff", None, None)
+    QTest.qWait(round(3000 * EDIT_DELAY))  # [ms]
+    field, _ = shown_requests(window, application)
+    assert len(window.worker.jobs) == jobs and window.player.run is run
+    assert field.light_colours.of_waves == ((1.0, 1.0, 1.0), GREEN, BLUE)
+    assert not window.views.field_view.frame_item.is_outdated
 
 
 def test_linked_controls_move_together_and_unlinked_ones_do_not(window):

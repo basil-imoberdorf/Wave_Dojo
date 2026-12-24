@@ -42,6 +42,7 @@ While the new waves are being computed, the old ones are shown in grey with stri
 - **Diffraction gratings** of mirrors, glass or absorbers. While one is selected, rays show where its orders go.
 - **The grid itself:** two buttons above each view show the cells that the waves are computed on, and the raw value of each cell instead of a smooth picture.
 - **Colormaps:** five for the field and five for the intensity. In all of those for the field, crests and troughs differ in colour, and zero is black or white.
+- **Colours of light:** with several wavelengths, both views show each in its own colour, added up as light.
 
 **All controls, what the picture can't show, and what the examples are about** are in the help: press F1, or [read it here](src/wave_dojo/gui/help.md).
 

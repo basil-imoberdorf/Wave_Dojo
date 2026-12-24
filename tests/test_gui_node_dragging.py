@@ -1140,14 +1140,15 @@ def test_a_ring_shows_where_two_axes_cross(window):
     start, crossing = pixel(view, 85, 20), pixel(view, 76.03, 5)
     press(view, start)
     move(view, start + QPointF(0, 20))
-    move(view, crossing + QPointF(3, -3))
+    near = crossing + QPointF(3, -2)  # nearer to the rail than to the other axis
+    move(view, near)
     settle()
     assert window.statusBar().currentMessage().endswith("at the crossing with Upright")
     _, beyond, picture = painted_beyond(window, view)
     assert not beyond
     for way in (QPointF(0, SNAP_RING_RADIUS), QPointF(0, -SNAP_RING_RADIUS)):
         assert is_green(picture, crossing + way)
-    release(view, crossing + QPointF(3, -3))
+    release(view, near)
     pose = pose_of(window, edit.selection)
     assert (pose.x, pose.y) == pytest.approx((76.03e-6, 5e-6), rel=0, abs=1e-12)
 
