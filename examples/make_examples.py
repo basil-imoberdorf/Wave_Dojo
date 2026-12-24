@@ -24,6 +24,10 @@ its numbers hold for them.
 ``newtonian_telescope`` is a third instrument of the same kind (WP3.20). Its numbers are explained
 where it is built.
 
+``white_light`` has a white beam on a prism and one on a Diffraction grating (WP4.8), with the setup
+that the user chose from the variants of ``studies/white_light.py`` (WP4.1). It has the resolution
+that a Spectrum asks for, 12 cells per 467 nm.
+
 An example gets its title in ``wave_dojo/app/examples.py`` and its text in
 ``wave_dojo/gui/help.md``.
 """
@@ -33,11 +37,20 @@ import math
 import sys
 from pathlib import Path
 
+from wave_dojo.app.conversions import (
+    CELLS_PER_WAVELENGTH_WITH_SPECTRUM,
+    damping_from_absorption_length,
+)
 from wave_dojo.model import (
+    DEFAULT_SPECTRUM,
+    SPECTRUM,
+    AbsorbingMaterial,
     AxisEntry,
     BasicShape,
     ContinuousWave,
     CurvedMirror,
+    CustomIndexMaterial,
+    DiffractionGrating,
     DisplaySettings,
     EdgeKind,
     Edges,
@@ -191,7 +204,8 @@ def double_slit() -> Project:
 # PRISM
 # An equilateral N-BK7 prism, apex up, with a Gaussian Beam at minimum deviation: the beam
 # crosses the prism parallel to its base and leaves symmetrically, deviated by
-# δ = 2 asin(n sin 30°) − 60° = 38.8°. One wavelength only until M4, so no rainbow yet.
+# δ = 2 asin(n sin 30°) − 60° = 38.8°. Its light has one wavelength, so nothing is split. The
+# example with white light is further down.
 # ============================================
 
 
@@ -458,6 +472,123 @@ def _part_of_a_star(name: str, angle: float, side: int, aim_x: float) -> Source:
     )
 
 
+# ============================================
+# WHITE LIGHT ON A PRISM AND A GRATING
+# Two white beams (630, 532 and 467 nm). The prism bends blue the most, the grating red. An
+# absorbing wall between them keeps the light of one half out of the other.
+# - The prism is equilateral. Green light crosses it parallel to its base, so it arrives at
+#   asin(n sin 30°) − 30° = 28.7° and leaves at −28.7°, red at −24.8° and blue at −33.2°.
+# - Its glass is a Custom n with an Abbe number of 10, which no real glass has. With N-SF11 (V = 26)
+#   the colours still touch, and the Scene would have to be twice as large (WP4.1).
+# - The grating sends its first orders to asin(λ / d) = ±52.0°, ±41.7° and ±35.7°. There is no
+#   second one, because 2 λ > d also for blue.
+# - Both beams are focused, because the colours of a collimated one would still overlap at the end
+#   of the Scene. Green light is narrowest 62 µm behind the prism and, in the first order, 46 µm
+#   behind the grating. The focus distances for that are longer, as light from w₀ = 8 µm spreads
+#   (``focus_distance_for`` in the study).
+# - 370 Periods: light that goes round in the prism once more arrives at about 350, and changes the
+#   colours of the beam that its front reflects upwards.
+# ============================================
+
+
+def white_light() -> Project:
+    width, height = 204e-6, 77e-6  # [m]
+    prism_x, prism_y = 50e-6, 51e-6  # [m] halfway up, in the middle of the green light
+    grating_x, grating_y = 152e-6, height / 2  # [m]
+    wall_x = 133e-6  # [m]
+    shortest, green, _ = sorted(line.wavelength for line in DEFAULT_SPECTRUM)  # [m] 467, 532 nm
+
+    side = 55e-6  # [m]
+    half_side, half_height = side / 2, round(side * math.sqrt(3) / 4, 8)  # [m] whole 10 nm
+    glass = CustomIndexMaterial(refractive_index=1.7, abbe_number=10.0)
+    green_index = glass.refractive_index_at(DESIGN_WAVELENGTH, green)  # [-]
+    # rounded to what one would type, 28.7°
+    arrival = math.radians(round(math.degrees(math.asin(green_index / 2)) - 30.0, 1))  # [rad]
+    prism = BasicShape(
+        name="Prism (exaggerated dispersion)",
+        pose=Pose(x=prism_x, y=prism_y),
+        geometry=Polygon(
+            vertices=((-half_side, -half_height), (half_side, -half_height), (0.0, half_height))
+        ),
+        material=glass,
+    )
+    spacing = 0.8e-6  # [m]
+    grating = BasicShape(
+        name="Grating",
+        pose=Pose(x=grating_x, y=grating_y),
+        geometry=DiffractionGrating(
+            spacing=spacing, slit_width=spacing / 2, slit_count=50, thickness=DESIGN_WAVELENGTH
+        ),
+        material=ReflectiveMaterial(),
+    )
+    wall = BasicShape(
+        name="Wall",
+        pose=Pose(x=wall_x, y=height / 2),
+        geometry=Rectangle(width=6e-6, height=height),
+        # twice the default length: a softer start reflects less
+        material=AbsorbingMaterial(
+            damping=damping_from_absorption_length(2 * DESIGN_WAVELENGTH, DESIGN_WAVELENGTH)
+        ),
+    )
+
+    def white_beam(name: str, x: float, y: float, angle: float, focus_distance: float) -> Source:
+        return Source(
+            name=name,
+            pose=Pose(x=round(x, 8), y=round(y, 8), angle=angle),  # [m] whole 10 nm
+            amplitude=1.0,
+            shape=GaussianBeam(waist=8e-6, focus_distance=focus_distance, one_sided=True),
+            time_signal=ContinuousWave.with_default_ramp(DESIGN_WAVELENGTH),
+            wavelength=SPECTRUM,
+        )
+
+    def probe_across(name: str, x: float, y: float, angle: float, length: float) -> Probe:
+        return Probe(name=name, pose=Pose(x=round(x, 7), y=round(y, 7), angle=angle), length=length)
+
+    to_the_prism = 30e-6  # [m] from the Source to the middle of the first face
+    beams = (
+        white_beam(
+            "White beam on the prism",
+            prism_x - side / 4 - to_the_prism * math.cos(arrival),
+            prism_y - to_the_prism * math.sin(arrival),
+            arrival,
+            105.4e-6,
+        ),
+        white_beam("White beam on the grating", grating_x - 12e-6, grating_y, 0.0, 101.3e-6),
+    )
+    first_order = math.radians(round(math.degrees(math.asin(green / spacing)), 1))  # [rad] 41.7°
+    behind_prism, behind_grating = 62e-6, 40e-6  # [m] along the green light
+    probes = (
+        probe_across(
+            "Behind the prism",
+            prism_x + side / 4 + behind_prism * math.cos(arrival),
+            prism_y - behind_prism * math.sin(arrival),
+            -arrival,
+            28e-6,
+        ),
+        probe_across(
+            "Behind the grating",
+            grating_x + behind_grating * math.cos(first_order),
+            grating_y + behind_grating * math.sin(first_order),
+            first_order,
+            24e-6,
+        ),
+    )
+    return Project(
+        scene=Scene(
+            width=width,
+            height=height,
+            cell_size=shortest / CELLS_PER_WAVELENGTH_WITH_SPECTRUM,
+            design_wavelength=DESIGN_WAVELENGTH,
+            edges=Edges.uniform(EdgeKind.ABSORBING),
+            optical_elements=(prism, grating, wall),
+            sources=beams,
+            probes=probes,
+        ),
+        simulation=SimulationSettings(duration=370 * period(DESIGN_WAVELENGTH)),
+        display=DisplaySettings(gain=1.4, playback_speed=10.0),
+    )
+
+
 EXAMPLES = {
     "plano_convex_lens": plano_convex_lens,
     "plano_convex_lens_2048": plano_convex_lens_2048,
@@ -467,6 +598,7 @@ EXAMPLES = {
     "cooke_triplet": cooke_triplet,
     "telescope": telescope,
     "newtonian_telescope": newtonian_telescope,
+    "white_light": white_light,
 }
 
 

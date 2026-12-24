@@ -37,9 +37,10 @@ While the new waves are being computed, the old ones are shown in grey with stri
 - **Optical design.** Put Lenses and mirrors on an *Optical Axis*: they stay lined up, and you move them along it. Select the axis to see where all its Lenses together focus. Touching Lenses can be cemented.
 - **Snapping.** What you drag jumps to the middle of the Scene, to the line of an axis, to focal points and to the place of other items. So a telescope can be focused by dragging alone.
 - **Before and after.** Switch any Lens, mirror or Source off and on again with the eye in the Project tree or with H.
-- **Probes.** Drag a *Probe* across a focus or let it snap into it, and a small window, the *Scope*, plots the wave along it while it moves.
+- **Probes.** Drag a *Probe* across a focus or let it snap into it, and a small window, the *Scope*, plots the wave along it while it moves, also with a curve for each wavelength.
 - **Surfaces that aren't circles:** a parabolic mirror and an aspheric Lens are in the Builder.
-- **Diffraction gratings** of mirrors, glass or absorbers. While one is selected, rays show where its orders go.
+- **White light.** A Source can emit several wavelengths at once, by default red, green and blue. Each has its own refractive index in glass, so prisms and gratings split the light. Three wavelengths make three beams, not a rainbow.
+- **Diffraction gratings** of mirrors, glass or absorbers. While one is selected, rays show where its orders go, in the colours of the light.
 - **The grid itself:** two buttons above each view show the cells that the waves are computed on, and the raw value of each cell instead of a smooth picture.
 - **Colormaps:** five for the field and five for the intensity. In all of those for the field, crests and troughs differ in colour, and zero is black or white.
 - **Colours of light:** with several wavelengths, both views show each in its own colour, added up as light.
@@ -48,7 +49,11 @@ While the new waves are being computed, the old ones are shown in grey with stri
 
 ## Examples
 
-*File → Examples* has eight. Three of them are real instruments, about a thousand times smaller:
+*File → Examples* has nine. In one of them, white light meets a prism and a Diffraction grating. Both split it into red, green and blue, but in opposite order: the prism bends blue the most, the grating red. The dispersion of the prism's glass is exaggerated (its Abbe number is 10, while real glasses have 20 to 95), because with a real one the colours would still overlap at the end of such a small Scene.
+
+![White light on a prism and on a Diffraction grating: both split it into red, green and blue beams, in opposite order. The Scope plots a peak for each colour](docs/images/white_light.png)
+
+Three others are real instruments, about a thousand times smaller:
 
 - **Cooke triplet:** three Lenses that make a flat image, and a single Lens to exchange them with.
 - **Telescope:** a cemented objective and an eyepiece of four Lenses. The light of a star that arrives at 2° leaves at about 8.6°, on the other side of the axis.

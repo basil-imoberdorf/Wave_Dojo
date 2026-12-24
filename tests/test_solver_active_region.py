@@ -1,6 +1,7 @@
 """The active region (WP1.12): stepping only the cells the wave can have reached gives the same
 bits as stepping the whole grid, and the estimates count the tiles that hold them (WP3.4)."""
 
+import hashlib
 import math
 from collections.abc import Sequence
 
@@ -259,9 +260,17 @@ def test_late_sources_and_periodic_axes_match_the_whole_grid(
 
 @pytest.fixture(scope="module")
 def simulation(solver_class):
-    shared = Simulation(solver_factory=solver_class, memory_limit=lambda held: 10**9)  # [byte]
+    shared = Simulation(solver_factory=solver_class, memory_limit=lambda held: 2 * 10**9)  # [byte]
     yield shared
     shared.close()
+
+
+def fingerprint(state: SolverState) -> tuple[int, bytes]:
+    """The step and a hash of all bits. Three waves at six moments would take 2.4 GB of RAM."""
+    bits = hashlib.blake2b()
+    for values in (state.field, state.previous_field, state.intensity):
+        bits.update(np.ascontiguousarray(values))
+    return state.step_number, bits.digest()
 
 
 @pytest.mark.parametrize("name", EXAMPLE_NAMES)
@@ -274,12 +283,14 @@ def test_example_precomputes_and_seeks_match_the_whole_grid(simulation, name):
     states = {}
     for target in reversed(targets):
         simulation.seek(target)
-        states[target] = simulation.waves.solvers[0].get_state()
-    (with_whole_grid,) = simulation.waves.solvers
-    with_whole_grid.reset()
-    for target in targets:
-        step_whole_grid(with_whole_grid, target - with_whole_grid.step_number)
-        assert with_whole_grid.get_state().is_identical_to(states[target]), f"step {target}"
+        states[target] = [fingerprint(solver.get_state()) for solver in simulation.waves.solvers]
+    for number, with_whole_grid in enumerate(simulation.waves.solvers):  # one per wavelength
+        with_whole_grid.reset()
+        for target in targets:
+            step_whole_grid(with_whole_grid, target - with_whole_grid.step_number)
+            assert fingerprint(with_whole_grid.get_state()) == states[target][number], (
+                f"step {target}"
+            )
 
 
 # ============================================

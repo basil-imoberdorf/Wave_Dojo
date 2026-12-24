@@ -110,7 +110,7 @@ waves from before in it, with *Scale positions*, to the limit, and above the GPU
 solver's state, together with the grid cells, inside and at the Edge of the Scene, every colormap of
 the Field view under the overlays, the narrowest window, and a Probe that snaps into the focus.
 
-``--readme`` takes the four pictures of the README as a user would see them. Run it again when the
+``--readme`` takes the five pictures of the README as a user would see them. Run it again when the
 window looks different.
 
 ``--snapping`` does the same for WP3.13: a beam expander of two Lenses from the Builder, whose radii
@@ -1894,7 +1894,7 @@ def try_display(user_folder: Path, pictures: Path | None) -> dict:
 
 
 def take_readme_pictures(user_folder: Path, pictures: Path) -> dict:
-    """The editor, a drag from the Builder, and both showcases, each with its waves."""
+    """The editor, a drag from the Builder, both showcases and white light, each with its waves."""
     from gui_mouse import SOURCE_PATH, carry_item, position
     from PySide6.QtCore import QPoint, Qt
     from PySide6.QtGui import QPainter
@@ -1957,6 +1957,11 @@ def take_readme_pictures(user_folder: Path, pictures: Path) -> dict:
         for name in ("cooke_triplet", "telescope"):
             show(load_project(ROOT / f"examples/{name}.json"), first_element, 0.98)
             save(name)
+        behind_the_prism = NodePath(NodeGroup.PROBES, 0)
+        show(load_project(ROOT / "examples/white_light.json"), behind_the_prism, 1.0)
+        window.scope.title_bar.wavelength_button.setChecked(True)
+        desk.wait(0.2)
+        save("white_light")
     finally:
         desk.close()
     return {"status": "ok"}

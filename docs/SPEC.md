@@ -2,7 +2,7 @@
 
 What Wave Dojo is and how it behaves. This document changes rarely. Work packages and progress live in `docs/PLAN.md`, and the packages of finished milestones, with the notes and measurements that references like "(WP1.12)" point to, in `docs/plan/`. Domain terms (capitalised) are defined in `GLOSSARY.md`, and the reasoning behind major decisions is in `docs/adr/`.
 
-**What isn't built yet is marked *(planned, WP4.n)*,** with the number of its work package. The mark covers the sentence, bullet or table row it stands in. The work package that builds it corrects the text to what was built and removes the mark.
+**What isn't built yet is marked *(planned, WPm.n)*,** with the number of its work package. The mark covers the sentence, bullet or table row it stands in. The work package that builds it corrects the text to what was built and removes the mark. Since the end of M4, nothing is marked.
 
 ## 1. Purpose and scope
 
@@ -15,12 +15,12 @@ Consequences the user must understand, stated in the help window (F1), in plaine
 - **One polarization.** The scalar field u corresponds to the out-of-plane electric field (TE polarization).
 - **Real lens errors hardly show.** They shrink with the setup, but the wavelength doesn't. At F/7 a single Lens focuses as well as the corrected objective of a telescope. Only large apertures and steep angles show what a correction is for. 2D also has no astigmatism, which is a difference between two planes, only a curved or flat field.
 - **Glass has no anti-reflection coating.** Every surface between glass and air reflects 4 to 6% of the light, which gives ghost images and fringes in setups of several Lenses.
+- **White light is three wavelengths.** A prism makes three beams of it, not a rainbow. In a Scene this small, those of a prism of real glass still overlap, so the example with white light (WP4.8) has a glass with an Abbe number of 10, and says so in its title.
 
 ### Non-goals
 
 - Changing the Scene while a simulation is running. Every Scene change triggers a new Precompute.
 - Quantitative lens design, vector electromagnetics, 3D, and nonlinear or time-varying materials.
-- Until M4 is built: dispersion (each wavelength with its own n) and colour rendering. Sources can have wavelengths of their own (WP2.5b), but glass has the n of the Design Wavelength for all of them, so prisms don't split colours.
 - Continuous spectra and pulses that spread in glass. Colour comes from a few single wavelengths, each with a run of its own (ADR 0008), so there is no rainbow without gaps.
 - Any issue tracker or pull-request workflow. This is a solo project.
 
@@ -41,7 +41,7 @@ $$u_{tt} = c(\mathbf{x})^2 \, \nabla^2 u \;-\; \sigma(\mathbf{x})\, u_t \;+\; f(
 |---|---|---|
 | u | scalar wave field | [u] (arbitrary, set by Source amplitude) |
 | c₀ | speed of light in vacuum, 299 792 458 | m/s |
-| n | refractive index at the Design Wavelength | – |
+| n | refractive index at the wavelength of the run (§3.2, *One n per wavelength*) | – |
 | σ | damping coefficient | 1/s |
 | f | Source term | [u]/s² |
 
@@ -617,7 +617,8 @@ These automated tests must pass before M1 is complete. Scenes are built in code,
 - **From an edit to the new waves** at the moment on screen (WP3.5), with that moment at 5% / 90% of the run: under 0.12 / 0.2 s at 1024² and under 0.17 / 0.65 s at 2048². Measured with the Lens, for edits in quick succession: 0.08 / 0.15 s and 0.12 / 0.55 s. **Not met after a pause of 10 s,** because of the GPU's clocks (§4.2): 0.11 / 0.40 s and 0.26 / 0.94 s.
 - **Playback:** 60 Frames per second at 2048² and default speed, with the Scene overlays shown. 4096² is the stretch goal. Measured (WP2.9) with the whole editor fullscreen on 2560 × 1440, both views, all panels and a selected Lens: 62 Frames/s with the fixed and the auto scale, 95% of the intervals below 17.3 ms, the longest 48 ms. While a Lens with its focal points is reshaped (WP2.11, offscreen window of 1800 × 1000): 62 Frames/s. The interface may stand still for at most 0.05 s during a Precompute at 2048² (0.1 s until WP3.5). Measured (WP3.5): 9 ms after opening a Project, and 25 ms from an edit until the Precompute has ended. Nothing compiles any more, also not on a new grid.
 - **Rasterization:** under 0.2 s at 2048² and under 1 s at 4096² for any Scene, warm (WP1.11). Measured with conic surfaces (WP3.14): at most 0.04 and 0.18 s. A Diffraction grating of 100 slits takes 0.03 and 0.13 s, and 0.16 and 0.39 s if it is tilted and as thick as the Scene (WP4.2). The first call in a process takes about 0.5 s more (importing Numba, loading its cached kernel), which the worker does when it starts. Three wavelengths at once keep the same limits: at most 0.04 s more than one at 2048², and 0.07 s at 4096² (WP4.4a).
-- **Several wavelengths:** three waves at 2048² are stepped and drawn within a Frame of 1/60 s, with both views and five Probes at the default speed. Measured (WP4.4a), without the interface: 10.0 to 10.3 ms, 95% of the Frames under 11.8 ms, and 7.3 to 7.4 ms with one wave. **In the whole editor** (WP4.4b, offscreen at 1800 × 1000, both views, while the Lens is dragged): 62.6 Frames/s, 95% of the intervals under 17.7 ms, the longest 20 ms. With both views in *Colours of light* (WP4.6): 62.7 Frames/s, 95% under 19.9 ms, the longest 27 ms. Drawing takes as long as with the other colormaps. **K wavelengths take K times as long to compute.** The Lens at 2048² in light of 1 / 2 / 3 wavelengths: 0.51 / 1.01 / 1.50 s, and the longest seek 0.04 s for one and 0.13 s for three. After an edit with three, the first new waves are on screen after 0.23 s, and the moment itself after 0.23 / 1.58 s if it lies at 5% / 90% of the run.
+- **Several wavelengths:** three waves at 2048² are stepped and drawn within a Frame of 1/60 s, with both views and five Probes at the default speed. Measured (WP4.4a), without the interface: 10.0 to 10.3 ms, 95% of the Frames under 11.8 ms, and 7.3 to 7.4 ms with one wave. **In the whole editor** (WP4.4b, offscreen at 1800 × 1000, both views, while the Lens is dragged): 62.6 Frames/s, 95% of the intervals under 17.7 ms, the longest 20 ms. With both views in *Colours of light* (WP4.6): 62.7 Frames/s, 95% under 19.9 ms, the longest 27 ms. Drawing takes as long as with the other colormaps. **K wavelengths take K times as long to compute.** The Lens at 2048² in light of 1 / 2 / 3 wavelengths: 0.51 / 1.01 / 1.50 s, and the longest seek 0.04 s for one and 0.13 s for three. After an edit with three, the first new waves are on screen after 0.23 s, and the moment itself after 0.23 / 1.58 s if it lies at 5% / 90% of the run. **Dragged in white light** (WP4.7, the same way): 62.6 to 62.8 Frames/s with a grating of 100 slits, 95% of the intervals under 17.2 ms, and 62.5 to 62.7 with a Lens and its crosshairs, under 18.1 ms.
+- **The example with white light** (WP4.8, 5242 × 1979 cells, 8,989 steps, three wavelengths) is Precomputed by itself, so its estimate must stay below 10 s. Measured: 6.9 s, estimated 7.1 s. The longest seek takes 0.45 s, or by the estimate 0.6 s with only 5 GB of GPU memory free. It plays at 62.4 Frames/s, 95% of the intervals under 17.6 ms (offscreen at 1800 × 1000).
 - **Scope:** playback stays at 60 Frames per second at 2048² with both views, the Scope and four Probes, also while a Probe is dragged. Measured (WP3.14) offscreen at 2560 × 1440 with five Probes, one along the whole beam and one across the whole Scene: 62.4 Frames/s, and 62.7 while one is dragged, 95% of the intervals under 18 and 19 ms. On the real screen only a shorter check in an 1800 × 1000 px window exists (WP3.10): 62.6 Frames/s in both cases.
 - **Drags on an Optical Axis:** 60 Frames per second, too. Measured (WP3.14, offscreen at 2560 × 1440) on the telescope of 8400 × 1091 cells, with Shift, so that all Lenses behind move along: 62.3 to 62.6 Frames/s, also on a tilted axis.
 - **Grid cells** have no target. Measured (WP3.14, the same way) at 8 px per cell in both views: 60.3 Frames/s.

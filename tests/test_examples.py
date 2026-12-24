@@ -18,8 +18,14 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from test_solver_validation import (
+    direction_behind_the_prism,
+    plane_waves_on_a_line,
+    steps_in_two_periods,
+)
 
 from wave_dojo.app import Simulation, curve_numbers, lens_system, probe_lines
+from wave_dojo.model import SPEED_OF_LIGHT
 from wave_dojo.model.project_json import load_project
 from wave_dojo.solver import Quantity, discrete_energy
 
@@ -58,6 +64,7 @@ def test_every_example_file_comes_from_the_generator():
         "cooke_triplet",
         "telescope",
         "newtonian_telescope",
+        "white_light",
     }
 
 
@@ -71,8 +78,8 @@ def test_example_file_matches_its_generator(name):
 @pytest.fixture(scope="module")
 def simulation(solver_class):
     """One Simulation for all examples. A fixed memory limit keeps the Checkpoint plan the same
-    whatever else is on the GPU."""
-    shared = Simulation(solver_factory=solver_class, memory_limit=lambda held: 10**9)
+    whatever else is on the GPU. It has room for three Checkpoints of the largest example."""
+    shared = Simulation(solver_factory=solver_class, memory_limit=lambda held: 2 * 10**9)
     yield shared
     shared.close()
 
@@ -86,25 +93,26 @@ def test_example_precomputes_and_passes_the_smoke_check(simulation, name):
     assert result.last_step == result.total_steps
     assert result.overlaps == ()
 
-    (solver,) = simulation.waves.solvers  # one wavelength
-    step_coefficient = solver.medium.step_coefficient()
+    solvers = simulation.waves.solvers  # one for each wavelength
+    step_coefficients = [solver.medium.step_coefficient() for solver in solvers]
     amplitude_max = max(abs(source.amplitude) for source in project.scene.sources)  # [u]
     # the last step at which a Source can still inject; None while a Continuous Wave runs
-    active_windows = [source.active_steps() for source in solver.sources]
+    active_windows = [source.active_steps() for solver in solvers for source in solver.sources]
     last_active_steps = [window[1] for window in active_windows if window is not None]
     assert last_active_steps, "no Source has a cell in the visible Scene"
     sources_end = None if None in last_active_steps else max(last_active_steps)  # [-]
 
     steps = np.linspace(0, result.total_steps, SMOKE_SAMPLES).round().astype(int)
-    energies = np.empty(SMOKE_SAMPLES)  # [u²]
-    field_maxima = np.empty(SMOKE_SAMPLES)  # [u]
+    energies = np.zeros(SMOKE_SAMPLES)  # [u²] of all waves together
+    field_maxima = np.zeros(SMOKE_SAMPLES)  # [u] of the wave that is highest
     for index, step in enumerate(steps):
         simulation.seek(int(step))
-        state = solver.get_state()
-        for values in (state.field, state.previous_field, state.intensity):
-            assert np.isfinite(values).all(), f"not finite at step {step}"
-        field_maxima[index] = np.abs(state.field).max()
-        energies[index] = discrete_energy(state.field, state.previous_field, step_coefficient)
+        for solver, step_coefficient in zip(solvers, step_coefficients, strict=True):
+            state = solver.get_state()
+            for values in (state.field, state.previous_field, state.intensity):
+                assert np.isfinite(values).all(), f"not finite at step {step}"
+            field_maxima[index] = max(field_maxima[index], np.abs(state.field).max())
+            energies[index] += discrete_energy(state.field, state.previous_field, step_coefficient)
     print(
         f"{name}: {result.total_steps} steps in {result.elapsed_time:.1f} s, max |u| "
         f"{field_maxima.max():.2f} A, energy at k/8 of the run: "
@@ -326,3 +334,126 @@ def test_the_waves_leave_the_newtonian_telescope_as_they_should(simulation):
         print(f"star at {on[0].name}: mean {mean:.2f}°, brightest {brightest:.2f}°")
         assert mean == pytest.approx(expected, abs=tolerance)
         assert brightest == pytest.approx(expected, abs=tolerance)
+
+
+# ============================================
+# WHITE LIGHT ON A PRISM AND A GRATING (WP4.8)
+# ============================================
+
+COLOURS = {"red": 630e-9, "green": 532e-9, "blue": 467e-9}  # [m] the default Spectrum
+
+
+def directions_of_the_colours(project) -> dict[str, dict[str, float]]:
+    """Where the colours should go [rad], from nothing but the numbers in the Project: by Snell's
+    law at both faces of the prism, and by sin θ = m λ/d for both first orders of the grating."""
+    prism, grating, _ = project.scene.optical_elements
+    lamp_of_prism, lamp_of_grating = project.scene.sources
+    assert prism.pose.angle == grating.pose.angle == lamp_of_grating.pose.angle == 0.0
+    corners = np.array(prism.geometry.vertices)  # [m]
+    sides = np.linalg.norm(corners - np.roll(corners, 1, axis=0), axis=1)  # [m]
+    # equilateral, as the formula for the prism assumes (the height is rounded to 10 nm)
+    assert sides == pytest.approx(55e-6, rel=2e-4)
+    design_wavelength = project.scene.design_wavelength  # [m]
+    behind_prism, above, below = {}, {}, {}
+    for colour, wavelength in COLOURS.items():
+        index = prism.material.refractive_index_at(design_wavelength, wavelength)  # [-]
+        behind_prism[colour] = direction_behind_the_prism(lamp_of_prism.pose.angle, index)
+        above[colour] = math.asin(wavelength / grating.geometry.spacing)
+        below[colour] = -above[colour]
+    return {"prism": behind_prism, "order +1": above, "order -1": below}
+
+
+def steady_waves_on(simulation, lines_x) -> dict[float, dict[str, tuple[np.ndarray, np.ndarray]]]:
+    """The plane waves of each colour at the end of the run, on upright lines through the Scene at
+    these x [m]: their directions [rad] and the power that each carries [arbitrary unit]."""
+    solvers = simulation.waves.solvers
+    cell_size = solvers[0].medium.cell_size  # [m]
+    count = round(solvers[0].medium.visible_size[1] / cell_size)  # [-]
+    phases = [solver.sources[0].phase_per_step for solver in solvers]  # [rad]
+    last = simulation.result.last_step
+    first = last - steps_in_two_periods(min(phases)) + 1  # [-]
+    samples = {x: [] for x in lines_x}  # [u] [step][colour][cell]
+    for step in range(first, last + 1):
+        simulation.seek(step)
+        for x, of_line in samples.items():
+            line_x = (math.floor(x / cell_size) + 0.5) * cell_size  # [m] centres of cells
+            line = ((line_x, 0.5 * cell_size), (line_x, (count - 0.5) * cell_size))  # [m]
+            of_line.append([solver.sample_line(*line, count) for solver in solvers])
+    return {
+        x: {
+            colour: plane_waves_on_a_line(
+                np.array(of_line)[: steps_in_two_periods(phase), number], phase, cell_size
+            )
+            for number, (colour, phase) in enumerate(zip(COLOURS, phases, strict=True))
+        }
+        for x, of_line in samples.items()
+    }
+
+
+def test_prism_and_grating_send_the_colours_the_opposite_way(simulation):
+    """The acceptance of M4: each colour leaves the prism within 0.5° of Snell's law and the grating
+    within 0.5° of its equation, and the prism bends blue the most, the grating red.
+
+    The beams are focused, so each holds many directions. The mean over them is compared, not the
+    brightest point of the focus, which coma moves by up to 1.4° (WP4.1)."""
+    project = GENERATOR.white_light()
+    expected = directions_of_the_colours(project)
+    result = simulation.precompute(project)
+    assert result.completed and result.overlaps == ()
+    light_per_step = SPEED_OF_LIGHT * simulation.waves.time_step  # [m]
+    wavelengths = [  # [m]
+        2 * math.pi * light_per_step / solver.sources[0].phase_per_step
+        for solver in simulation.waves.solvers
+    ]
+    assert wavelengths == pytest.approx(list(COLOURS.values()), rel=1e-6)
+    prism, grating, _ = project.scene.optical_elements
+    line_of = {"prism": prism.pose.x + 30e-6, "order +1": grating.pose.x + 2.5e-6}  # [m]
+    line_of["order -1"] = line_of["order +1"]
+    waves = steady_waves_on(simulation, set(line_of.values()))
+    measured = {arm: {} for arm in expected}  # [°]
+    for arm, colours in expected.items():
+        for colour, direction in colours.items():
+            directions, power = waves[line_of[arm]][colour]
+            near = np.abs(directions - direction) < math.radians(10)
+            strong = near & (power > 0.1 * power[near].max())
+            mean = math.degrees(np.average(directions[strong], weights=power[strong]))  # [°]
+            measured[arm][colour] = mean
+            print(f"{arm}, {colour}: {mean:.2f}° ({math.degrees(direction):.2f}°)")
+    for arm, colours in expected.items():
+        for colour, direction in colours.items():
+            assert measured[arm][colour] == pytest.approx(math.degrees(direction), abs=0.5)
+    arrival = math.degrees(project.scene.sources[0].pose.angle)  # [°]
+    bent_by_prism = {colour: abs(angle - arrival) for colour, angle in measured["prism"].items()}
+    assert bent_by_prism["red"] < bent_by_prism["green"] < bent_by_prism["blue"]
+    for order in ("order +1", "order -1"):
+        bent = {colour: abs(angle) for colour, angle in measured[order].items()}
+        assert bent["red"] > bent["green"] > bent["blue"]
+
+
+def test_each_probe_shows_three_peaks_in_the_opposite_order(simulation):
+    """What the Scope shows with *By wavelength*: on both Probes, one peak for each colour, further
+    apart than they are wide. From the lower end of the Probe on, the prism gives blue, green, red.
+    So does the grating, but its straight direction lies below its Probe, and that of the light that
+    arrives at the prism above it."""
+    project = GENERATOR.white_light()
+    if simulation.result is None or len(simulation.waves.solvers) != len(COLOURS):
+        simulation.precompute(project)
+    simulation.seek(simulation.result.last_step)
+    for probe in project.scene.probes:
+        (line,) = probe_lines({0: probe}, project.scene)
+        found = [
+            curve_numbers(
+                line.positions(),
+                solver.sample_line(line.start, line.end, line.sample_count, Quantity.INTENSITY),
+            )
+            for solver in simulation.waves.solvers
+        ]
+        for colour, numbers in zip(COLOURS, found, strict=True):
+            print(
+                f"{probe.name}, {colour}: {numbers.peak:.2f} at "
+                f"{numbers.peak_position * 1e6:.1f} µm, {numbers.width * 1e6:.2f} µm wide"
+            )
+        red, green, blue = found
+        for one, other in ((green, red), (blue, green)):
+            apart = other.peak_position - one.peak_position  # [m]
+            assert apart > (one.width + other.width) / 2

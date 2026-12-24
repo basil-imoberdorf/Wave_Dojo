@@ -1,0 +1,194 @@
+{
+  "format_version": 1,
+  "scene": {
+    "width": 0.000204,
+    "height": 7.7e-05,
+    "cell_size": 3.891666666666667e-08,
+    "design_wavelength": 5.5e-07,
+    "spectrum": [
+      {
+        "wavelength": 6.3e-07,
+        "enabled": true,
+        "colour": null
+      },
+      {
+        "wavelength": 5.32e-07,
+        "enabled": true,
+        "colour": null
+      },
+      {
+        "wavelength": 4.67e-07,
+        "enabled": true,
+        "colour": null
+      }
+    ],
+    "edges": {
+      "periodic_x": false,
+      "periodic_y": false,
+      "left": "absorbing",
+      "right": "absorbing",
+      "bottom": "absorbing",
+      "top": "absorbing"
+    },
+    "optical_elements": [
+      {
+        "type": "basic_shape",
+        "name": "Prism (exaggerated dispersion)",
+        "enabled": true,
+        "pose": {
+          "x": 5e-05,
+          "y": 5.1e-05,
+          "angle": 0.0
+        },
+        "geometry": {
+          "type": "polygon",
+          "vertices": [
+            [
+              -2.75e-05,
+              -2.382e-05
+            ],
+            [
+              2.75e-05,
+              -2.382e-05
+            ],
+            [
+              0.0,
+              2.382e-05
+            ]
+          ]
+        },
+        "material": {
+          "type": "custom_index",
+          "refractive_index": 1.7,
+          "abbe_number": 10.0
+        }
+      },
+      {
+        "type": "basic_shape",
+        "name": "Grating",
+        "enabled": true,
+        "pose": {
+          "x": 0.000152,
+          "y": 3.85e-05,
+          "angle": 0.0
+        },
+        "geometry": {
+          "type": "diffraction_grating",
+          "spacing": 8e-07,
+          "slit_width": 4e-07,
+          "slit_count": 50,
+          "thickness": 5.5e-07
+        },
+        "material": {
+          "type": "reflective"
+        }
+      },
+      {
+        "type": "basic_shape",
+        "name": "Wall",
+        "enabled": true,
+        "pose": {
+          "x": 0.000133,
+          "y": 3.85e-05,
+          "angle": 0.0
+        },
+        "geometry": {
+          "type": "rectangle",
+          "width": 6e-06,
+          "height": 7.7e-05
+        },
+        "material": {
+          "type": "absorbing",
+          "damping": 546800343514362.9
+        }
+      }
+    ],
+    "sources": [
+      {
+        "name": "White beam on the prism",
+        "enabled": true,
+        "pose": {
+          "x": 9.94e-06,
+          "y": 3.659e-05,
+          "angle": 0.5009094953223726
+        },
+        "amplitude": 1.0,
+        "shape": {
+          "type": "gaussian_beam",
+          "waist": 8e-06,
+          "focus_distance": 0.0001054,
+          "one_sided": true
+        },
+        "time_signal": {
+          "type": "continuous_wave",
+          "ramp_time": 5.5038075707695096e-15
+        },
+        "start_time": 0.0,
+        "wavelength": "spectrum",
+        "colour": null
+      },
+      {
+        "name": "White beam on the grating",
+        "enabled": true,
+        "pose": {
+          "x": 0.00014,
+          "y": 3.85e-05,
+          "angle": 0.0
+        },
+        "amplitude": 1.0,
+        "shape": {
+          "type": "gaussian_beam",
+          "waist": 8e-06,
+          "focus_distance": 0.0001013,
+          "one_sided": true
+        },
+        "time_signal": {
+          "type": "continuous_wave",
+          "ramp_time": 5.5038075707695096e-15
+        },
+        "start_time": 0.0,
+        "wavelength": "spectrum",
+        "colour": null
+      }
+    ],
+    "probes": [
+      {
+        "name": "Behind the prism",
+        "enabled": true,
+        "pose": {
+          "x": 0.0001181,
+          "y": 2.12e-05,
+          "angle": -0.5009094953223726
+        },
+        "length": 2.8e-05
+      },
+      {
+        "name": "Behind the grating",
+        "enabled": true,
+        "pose": {
+          "x": 0.0001819,
+          "y": 6.51e-05,
+          "angle": 0.7278022980816354
+        },
+        "length": 2.4e-05
+      }
+    ]
+  },
+  "simulation": {
+    "duration": 6.788029337282394e-13,
+    "auto_precompute": true
+  },
+  "display": {
+    "field_colormap": "red_black_blue",
+    "intensity_colormap": "magma",
+    "field_colormap_several": "colours_of_light",
+    "intensity_colormap_several": "colours_of_light",
+    "gain": 1.4,
+    "scale_mode": "fixed",
+    "intensity_gain": null,
+    "intensity_scale_mode": null,
+    "playback_speed": 10.0,
+    "field_view_visible": true,
+    "intensity_view_visible": true
+  }
+}

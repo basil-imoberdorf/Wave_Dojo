@@ -28,6 +28,9 @@ from wave_dojo.gui.help import HELP_FILE, help_text, section_text  # noqa: E402
 from wave_dojo.model.project_json import load_project  # noqa: E402
 
 ROOT = Path(__file__).parents[1]
+# [byte] what a GPU of 8 GB leaves to the program if only the desktop uses it, too (SPEC §4.1). With
+# less, the example with white light has a warning, because its seeks take longer than 0.5 s
+IDLE_GPU_MEMORY_LIMIT = 6_400_000_000
 
 
 @pytest.fixture(scope="module")
@@ -93,7 +96,8 @@ def test_an_example_opens_without_a_file(window, dialogs, tmp_path, example):
 
 @pytest.mark.parametrize("example", EXAMPLES, ids=lambda example: example.title)
 def test_an_example_starts_by_itself(example):
-    estimate = estimate_precompute(load_project(example.path), FAKE_CALIBRATION)
+    project = load_project(example.path)
+    estimate = estimate_precompute(project, FAKE_CALIBRATION, IDLE_GPU_MEMORY_LIMIT)
     assert estimate.precompute_time < AUTOMATIC_TIME_LIMIT and estimate.warnings == ()
 
 

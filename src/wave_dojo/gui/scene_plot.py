@@ -133,6 +133,9 @@ class ScenePlot(pg.PlotWidget):
 
     def __init__(self, overlays: SceneOverlays, dragging: NodeDragging) -> None:
         super().__init__(background=BACKGROUND)
+        # pyqtgraph lets Qt keep the ground once it is painted. But ``drawBackground`` leaves out
+        # what the waves cover. That changes with zoom and Scene, and an old hole would stay
+        self.setCacheMode(self.CacheModeFlag.CacheNone)
         self.viewport().setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         self.view_box: pg.ViewBox = self.getPlotItem().getViewBox()
         self._overlays = overlays

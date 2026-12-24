@@ -677,7 +677,7 @@ def test_seeking_takes_under_0_1_s_per_wavelength_at_2048(simulation_2048, wavel
     )
 
 
-SHOWCASES = ("cooke_triplet", "telescope")
+SHOWCASES = ("cooke_triplet", "telescope", "white_light")
 
 
 def example_project(name: str, visible_cells: int | None) -> Project:

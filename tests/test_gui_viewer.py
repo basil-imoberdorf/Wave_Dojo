@@ -26,6 +26,7 @@ from wave_dojo.app.number_text import MICROMETRE  # noqa: E402
 from wave_dojo.gui.main import main  # noqa: E402
 from wave_dojo.gui.node_dragging import NodeDragging  # noqa: E402
 from wave_dojo.gui.overlays import SceneOverlays  # noqa: E402
+from wave_dojo.gui.scene_plot import BACKGROUND  # noqa: E402
 from wave_dojo.gui.views import LinkedViews, WaveView  # noqa: E402
 from wave_dojo.model import (  # noqa: E402
     SPECTRUM,
@@ -87,6 +88,26 @@ def test_a_frame_is_drawn_with_row_zero_at_the_bottom(view, application):
 
     assert colour(lower) == (255, 0, 0)
     assert colour(upper) == (0, 0, 255)
+
+
+def test_the_ground_around_the_scene_stays_even_when_the_view_changes(view, application):
+    """The view doesn't paint the ground where the waves cover it. If Qt kept that ground, as
+    pyqtgraph asks it to, a hole would stay there after a resize followed by a zoom (WP4.8)."""
+    pixels = np.full((20, 40, 4), 255, dtype=np.uint8)
+    whole_scene = QRectF(0.0, 0.0, 40.0, 20.0)  # [µm]
+    view.frame_item.scene_rectangle = whole_scene
+    view.frame_item.set_frame(pixels, whole_scene)
+    application.processEvents()
+    view.resize(640, 420)
+    application.processEvents()
+    view.show_area((20.0, 10.0), 4 * view.scale())  # the Scene is a quarter as large now
+    application.processEvents()
+    picture = view.plot_widget.grab().toImage()
+    ratio = picture.devicePixelRatio()
+    for x, y in ((-10.0, 10.0), (50.0, 10.0), (20.0, 25.0), (20.0, -5.0)):  # [µm] beside the Scene
+        point = view.view_box.mapViewToScene(QPointF(x, y))
+        colour = picture.pixelColor(round(point.x() * ratio), round(point.y() * ratio))
+        assert colour.name() == BACKGROUND, (x, y)
 
 
 def test_the_view_request_covers_the_view_on_screen_in_device_pixels(view):
@@ -192,7 +213,7 @@ def test_the_application_starts_without_a_file_and_opens_and_plays_every_example
     report = run_scenario("--application")
     assert report["starts_with"] == ["Untitled", 0]  # its name and number of Sources
     names = {path.name for path in (ROOT / "examples").glob("*.json")}
-    assert set(report["examples"]) == names and len(names) == 8
+    assert set(report["examples"]) == names and len(names) == 9
     for name, example in report["examples"].items():
         assert example["steps_played"] > 0, name
         for click in example["clicks"]:
@@ -203,7 +224,7 @@ def test_the_application_starts_without_a_file_and_opens_and_plays_every_example
             else:  # the first new Frame shows the clicked moment, or just after it
                 assert 0 <= click["frame_step"] - click["clock_step"] <= click["steps_since"] + 1
     assert report["exit_code"] == 0
-    assert report["recovery_files"] == [] and len(report["recent_files"]) == 8
+    assert report["recovery_files"] == [] and len(report["recent_files"]) == 8  # the last ones
 
 
 def test_a_new_machine_is_measured_first_and_the_status_bar_says_so():

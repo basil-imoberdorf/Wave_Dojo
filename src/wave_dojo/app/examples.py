@@ -32,4 +32,5 @@ EXAMPLES = (
     Example("Cooke triplet", "cooke_triplet.json"),
     Example("Telescope", "telescope.json"),
     Example("Newtonian telescope", "newtonian_telescope.json"),
+    Example("White light: grating and prism (exaggerated)", "white_light.json"),
 )

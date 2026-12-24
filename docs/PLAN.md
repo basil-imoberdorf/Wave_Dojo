@@ -188,7 +188,7 @@ Goal: **a white beam, made of red, green and blue, hits a grating and a prism si
 | WP4.5 The Spectrum | done | The wavelengths of the Scene, their colours, the choice on the Source. The views don't show the colours yet |
 | WP4.6 Colours of light | done | Both views show each wavelength in its colour, preselected with several. 62 Frames/s with three at 2048² |
 | WP4.7 Marks and Scope per wavelength | done | Rays, angles, crosshairs and Scope curves for each wavelength, the chromatic shift. Dragging a grating is even again: 95% under 17 ms |
-| WP4.8 Examples and acceptance | not started | Example, help, README, trial by the user |
+| WP4.8 Examples and acceptance | built, trial by the user open | The example with white light, 6.9 s, help and README. All six directions within 0.35° |
 
 **Decided with the user**
 1. **Three colours, not a rainbow.** A Source emits the Design Wavelength, a wavelength of its own, or the **Spectrum**: a list of wavelengths that belongs to the Scene, so that all Sources share it. By default it has 630, 532 and 467 nm, the primaries of the screen standard Rec. 2020. Entries can be added, deleted and switched off. There is no fixed limit, only the warnings about time and memory that exist already. There is no colour mode of the program either: what a Source emits is physics and belongs in the Project.
@@ -583,7 +583,7 @@ Goal: **a white beam, made of red, green and blue, hits a grating and a prism si
     - **Agreed with the user for the next packages:** only the `performance` tests that a change can affect. All of them only if the solver or its kernels change, and at the end of the milestone (WP4.8).
 
 ### WP4.8: Examples and acceptance
-- [ ] **Status**: not started
+- [ ] **Status**: built 2026-12-24, the trial by the user is open
 - **Depends on:** all others
 - **Deliverables:**
   1. **The example of the goal:** a white beam on the grating and one on the prism, with the setup that the user chose in WP4.1 (its notes have all sizes and angles), Probes behind both, and made by `examples/make_examples.py`. If the glass is a Custom one, title and help say that its dispersion is exaggerated.
@@ -594,3 +594,18 @@ Goal: **a white beam, made of red, green and blue, hits a grating and a prism si
   - In the example, the order of the colours is opposite behind prism and grating, and all six directions are within 0.5° of the calculated ones.
   - It is Precomputed by itself: the estimate stays below 10 s.
   - **The user has built the setup by hand** and is happy with it.
+- **Notes:**
+  - **Built:** the example `white_light.json`, *White light: grating and prism (exaggerated)*, by `white_light()` in `examples/make_examples.py`. The help has a section *White light and colours* and one on the example, the README a paragraph and a picture. No *(planned)* mark is left, and SPEC §8 has the measured numbers.
+  - **Acceptance:**
+    - Directions from the mean over plane waves (measured / calculated). Prism: red −24.87° / −24.74°, green −28.84° / −28.64°, blue −33.50° / −33.16°. Grating, order +1: 51.74° / 51.95°, 41.56° / 41.68°, 35.58° / 35.71°, and order −1 the same within 0.04°. At most 0.34° off, in opposite order.
+    - It is Precomputed by itself: estimated 7.1 s, measured 6.9 s on an idle GPU. It plays at 62.4 Frames/s.
+    - The trial by the user: open.
+  - **Deviation from the setup of WP4.1:** 204 × 77 µm and 370 Periods (679 fs) instead of 208 × 80 µm and 741 fs. The finished program estimated the original at 10.6 s instead of 8.4 s, above the limit (with the wrong calibration described below; with the right one it would be about 8 s). All parts, angles and distances between them are the same. Light that goes round in the prism once more changes the colours of the upper beam until about 680 fs, so it can't be much shorter.
+  - **The peaks in the Scope aren't the directions.** Behind the prism they lie at 4.0, −0.7 and −6.0 µm for red, green and blue, behind the grating at 7.3, 0.2 and −4.1 µm. The beams are focused, so the trap of WP4.1 holds: a test checks only the order of the peaks.
+  - **Corrected on the way:**
+    - **A dark rectangle around the Scene** after a resize and a zoom, for example when another Project was opened. pyqtgraph lets Qt keep the background once it is painted, and ours leaves out what the waves cover (since WP2.6). `ScenePlot` no longer keeps it. Playback and drags are as fast as before.
+    - **"5 times as long"** in the help and the tooltip of *Light* was wrong. In a default Scene, white light takes about 8 times as long as 550 nm (estimated 7.7, calculated 8.5), because the grid gets finer, too.
+  - **Open, small:** a machine calibration measured on a busy GPU stays wrong for good. The one of this computer was from the night of WP4.4b and expected 0.78 s for the Lens at 2048² instead of 0.51 s. It was renewed with the user's consent (0.52 s now), by `SimulationWorker.calibrate()` in a script. The interface has no button for it, and the program doesn't notice.
+  - **Seeks:** the longest takes 0.45 s. The limit for the warning is 0.5 s, so it appears if other programs use much GPU memory: by the estimate not with 6.4 GB free (0.49 s), but with 5 GB (0.62 s).
+  - **Dimensional check:** half height of the prism: [m] · [–] = [m]. Arrival: asin([–]) = [rad]. First order: asin([m] / [m]) = [rad]. Duration: [–] · [s] = [s]. Damping of the wall, from an absorption length [m] and the Design Wavelength [m]: [1/s]. Wavelength of a Source in the tests: [–] · [m/s] · [s] / [–] = [m]. All values in SI units.
+  - **Tests:** all 4,000 pass. Those without `performance` ran in eight parallel groups (3:41 minutes), and the 650 of the interface once more after the fix of the background, with a new test for it. All 81 with `performance` ran on an idle GPU after that (8:15 minutes).

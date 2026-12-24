@@ -34,17 +34,33 @@ Every panel and either view can be closed. The View menu brings them back, and s
 
 **Weak waves** become visible with the *Gain* slider above a view, or with *Auto*, which always fits the colours to what is shown.
 
-**Every Source can have its own wavelength.** Without one it uses the Design Wavelength of the Scene. Glass bends each wavelength as it does in reality, so a prism splits them. Every further wavelength takes as much time and memory as the first.
-
-**A Source can also emit several wavelengths at once.** Choose *Spectrum* as its *Light*. The list of wavelengths is in the properties of the Scene, by default red, green and blue. The grid then gets at least 12 cells per wavelength, so a Precompute with three wavelengths may take 5 times as long as with one.
-
-**The views show several wavelengths in their colours.** Red, green and blue light together look white. That is the colormap *Colours of light*, which is chosen by itself as soon as there is more than one wavelength. The Intensity view shows how bright each colour is, and the Field view its crests. Troughs are black there. All other colormaps show the sum of the waves. Each view remembers what you choose for one wavelength and for several. A click on a colour in the properties of the Scene changes it, without computing the waves again.
-
 **Line Sources and Gaussian Beams are one-sided at first:** they send their wave only in the direction of the arrow. Switch *One-sided* off in the Properties panel, and they send it both ways.
 
 **An amber triangle** marks a place where two items overlap. Point at it to see which ones.
 
 **Conic constant:** the shape of a Lens or mirror surface away from its middle. 0 is a circle, −1 a parabola. The *Aspheric Lens* and the *Parabolic Mirror* in the Builder show what it is good for: they bring parallel light together in one point.
+
+## White light and colours
+
+At first, all light in a Scene has one wavelength, the Design Wavelength. A Source can also have its own, or emit several at once. Glass bends each wavelength as it does in reality, so a prism splits them, and so does a Diffraction grating.
+
+| To | do this |
+|---|---|
+| Make white light | select a Source and choose *Spectrum* as its *Light*. It then emits red, green and blue (630, 532 and 467 nm), which look white together |
+| Change these wavelengths, or their colours | select *Scene* in the Project tree. The Spectrum belongs to the Scene, so it is the same for all Sources that emit it. The eye switches a wavelength off |
+| Give one Source another wavelength | type its *Wavelength*. Sources of the same wavelength interfere, those of different ones don't |
+| Make a prism split light more | give its glass a small *Abbe number*. That needs the Material *Custom n*. Real glasses have 20 to 95 |
+| See where each colour goes | put a Probe across the light, and press *By wavelength* in the Scope |
+
+**What the views show.** With more than one wavelength, both views change to the colormap *Colours of light*. The Intensity view shows how bright each colour is, and the Field view its crests. Troughs are black there. All other colormaps show the sum of the waves. Each view remembers what you choose for one wavelength and for several.
+
+**What the colours mean, and what they don't:**
+
+- **Three wavelengths make no rainbow.** Behind a prism, sunlight makes a band with every colour in it. Here, there are three beams with nothing in between. Yellow or turquoise only appears where two of them overlap.
+- **A colour says which wavelength it is,** not how bright the eye would see it. Each gets the strongest colour that the screen has for it, although the eye sees green light much better than red or blue. Infrared is shown in red and ultraviolet in violet. If you pick another colour, the waves stay the same.
+- **Weak light looks brighter than with the other colormaps.** 1% of the light still has 10% of the brightness, as on every photo. So reflections show that you wouldn't see otherwise.
+
+**Every wavelength takes as much time and memory as the first.** With a Spectrum, the grid also gets finer: at least 12 cells for the shortest wavelength. So a Precompute with red, green and blue takes about 8 times as long as one with the Design Wavelength of 550 nm alone.
 
 ## Focal points
 
@@ -140,7 +156,7 @@ A plane wave passes two slits in a mirror. Behind them the waves overlap and mak
 
 ### Prism
 
-A Gaussian Beam crosses a prism of glass and leaves it 39° away from its old direction.
+A Gaussian Beam crosses a prism of glass and leaves it 39° away from its old direction. It has a single wavelength. The last example shows how a prism splits white light.
 
 ### Concave mirror
 
@@ -174,3 +190,15 @@ A parabolic main mirror collects the light, a flat mirror turns it out of the tu
 - **Focus it yourself:** drag the eyepiece away along its axis, and the beams behind it no longer run side by side. Drag it back until the green ring shows that both focal points meet.
 - **Select the flat mirror** and turn it or move it to see where the focal point goes. Hold Alt while you move it, because without Alt it attaches to an axis.
 - **The Field view is closed** for the same reason as in the telescope above.
+
+### White light: grating and prism (exaggerated)
+
+Two white beams of red, green and blue light. The left one meets a prism, the right one a Diffraction grating, and a wall between them absorbs what would get from one half to the other. Both split the light, **but in opposite order: the prism bends blue the most, the grating red.**
+
+- **Why opposite?** A grating bends light according to its wavelength, and red has the longest. A prism bends it according to the refractive index of its glass, and that is highest for blue.
+- **The glass of the prism doesn't exist.** Its Abbe number is 10, while real glasses have 20 to 95. A prism of real glass also splits white light, but the colours would need a longer way to separate than there is in this Scene. The grating isn't exaggerated.
+- **To measure it,** click a Probe and press *By wavelength* in the Scope. Each colour has a peak of its own.
+- **Select the grating** to see where its orders should go. Red leaves at 52°, green at 42° and blue at 36°. What goes straight on stays almost white, because that direction is the same for all colours.
+- **The other beams at the prism are real, too.** Its front reflects a part of the light upwards, and some of it leaves through the base.
+- **Try it:** switch a colour of the Spectrum off. Or choose N-SF11 as the Material of the prism, a real glass with strong dispersion (Abbe number 26): the three beams then run into each other.
+- **It is the largest example.** It takes about 7 s to compute. A jump on the time slider may take half a second, because three wavelengths need three times the memory. It takes longer if other programs use much of the GPU's memory.

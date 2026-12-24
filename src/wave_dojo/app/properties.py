@@ -1127,8 +1127,8 @@ FIELDS: dict[type, tuple[Entry, ...]] = {
                 "Own wavelength: a number that you type below.\n"
                 "Spectrum: all wavelengths in the list of the Scene at once, by default red,\n"
                 "green and blue, each with the full amplitude. Each is computed on its own, and\n"
-                "the grid gets at least 12 cells per wavelength. So a Precompute with three\n"
-                "wavelengths may take 5 times as long as with one."
+                "the grid gets at least 12 cells for the shortest one. So a Precompute with red,\n"
+                "green and blue takes about 8 times as long as with 550 nm alone."
             ),
         ),
         *_wavelength_and_frequency(
