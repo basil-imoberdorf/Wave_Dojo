@@ -64,6 +64,7 @@ from wave_dojo.app import (  # noqa: E402
     selected_order_rays,
 )
 from wave_dojo.gui import node_dragging  # noqa: E402
+from wave_dojo.gui import views as views_module  # noqa: E402
 from wave_dojo.gui.dialogs import SaveChoice  # noqa: E402
 from wave_dojo.gui.editor_window import EditorWindow  # noqa: E402
 from wave_dojo.gui.overlays import (  # noqa: E402
@@ -110,9 +111,12 @@ def no_exception_in_a_slot(monkeypatch):
 
 @pytest.fixture
 def window(application, tmp_path, monkeypatch):
-    """Shows a finished Precompute, paused, with the Lens selected."""
+    """Shows a finished Precompute, paused, with the Lens selected. Outdated images get no time in
+    colour: otherwise they turn grey 0.2 s after an edit, now and then between two pictures that a
+    test compares."""
     monkeypatch.setitem(pg.CONFIG_OPTIONS, "mouseRateLimit", 0)
     monkeypatch.setattr(node_dragging, "REPAINT_INTERVAL_MS", 0)
+    monkeypatch.setattr(views_module, "OUTDATED_DELAY", 0.0)
     dialogs = FakeDialogs()
     dialogs.save_choice = SaveChoice.DISCARD
     window = EditorWindow(FakeWorker(), tmp_path, project_with_nodes(), None, dialogs)

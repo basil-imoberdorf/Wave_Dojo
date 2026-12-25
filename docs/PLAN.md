@@ -218,11 +218,11 @@ The package in brackets has the details in `docs/plan/M4.md`.
 **Tests and measuring**
 - **The whole suite takes about 12 minutes** (WP4.8): eight parallel groups without `performance` (3:41), then `pytest -m performance` alone on an idle GPU (8:15). The groups: `test_examples`, `test_gui_viewer` | `test_solver_active_region`, `_group`, `_rendering` | `test_solver_validation`, `_reference`, `_focal_points` | `test_app_simulation`, `_worker`, `_precompute_controller` | one half of the other `test_gui_*` | their other half | the other `test_app_*` | everything else.
 - Agreed with the user: a package runs only the `performance` tests that it can affect. All of them only if the solver or its kernels change, and at the end of a milestone (WP4.7).
+- **A GUI test that waits for a timer of the application uses `wait_until`** (`tests/gui_mouse.py`), not a fixed time, which is too short now and then on a busy PC. And if it compares two pictures, no Outdated image may turn grey between them: set `OUTDATED_DELAY` to 0. Four tests were unreliable because of this and are corrected (2026-12-25).
 - A script that opens an `EditorWindow` must not wait with `QTest.qWait`, or the worker hardly gets on. A `QEventLoop` works (WP4.7).
 
 **Open, small**
 - **A machine calibration measured on a busy GPU stays wrong for good,** and all estimates with it, up to 50% in one case. Nothing in the interface renews it, and the program doesn't notice (WP4.8).
-- Two tests fail now and then on a busy computer, and pass alone: `test_a_drag_shows_whether_it_docks_and_leaves_no_trace` (a race, explained in WP4.3) and `test_the_cells_go_with_the_waves_they_belong_to` (WP4.6).
 - If the splitter makes the views differ in height by more than a few pixels, dragging a grating with many slits in white light may fall below 60 Frames/s. Not measured (WP4.7).
 - If only the grating is tilted and not the light, its rays point beside the real beams. The panel and the help say so (WP4.2).
 - A user who had 12 cells per wavelength before choosing the Spectrum gets 10 after leaving it. Undo gives 12 back (WP4.5).

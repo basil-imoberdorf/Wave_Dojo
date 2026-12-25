@@ -4,6 +4,8 @@ Properties panel (test_gui_properties, test_gui_scenario). Every event stays ins
 cursor never moves.
 """
 
+import time
+
 import numpy as np
 from PySide6.QtCore import QEvent, QPointF, Qt
 from PySide6.QtGui import QImage, QMouseEvent
@@ -34,6 +36,18 @@ NO_KEY = Qt.KeyboardModifier.NoModifier
 def settle():
     for _ in range(5):
         QApplication.processEvents()
+
+
+def wait_until(condition, timeout: float = 10.0) -> None:
+    """Let the event loop run until a condition holds. Fails if it doesn't within a time [s].
+
+    Use it for whatever a timer of the application does. A fixed wait is too short now and then,
+    because on a busy PC the timers are late."""
+    deadline = time.perf_counter() + timeout
+    while not condition():
+        assert time.perf_counter() < deadline, f"not reached within {timeout} s"
+        QApplication.processEvents()
+        time.sleep(0.005)
 
 
 def project_with_nodes():

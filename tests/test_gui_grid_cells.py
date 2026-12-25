@@ -17,9 +17,8 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from gui_fakes import FakeDialogs, FakeWorker  # noqa: E402
-from gui_mouse import settle  # noqa: E402
+from gui_mouse import settle, wait_until  # noqa: E402
 from PySide6.QtCore import QPointF  # noqa: E402
-from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from wave_dojo.app import (  # noqa: E402
@@ -276,8 +275,8 @@ def test_the_cells_go_with_the_waves_they_belong_to(window):
     view, document = window.views.field_view, window.document
     old = view.cells_item.cells
     document.apply(delete_node(document.project, CIRCLE_PATH))
-    QTest.qWait(400)  # [ms] the time in colour is over, and the new Precompute runs
-    assert view.frame_item.is_outdated and len(window.worker.jobs) == 2
+    # the time in colour is over, and the new Precompute runs
+    wait_until(lambda: view.frame_item.is_outdated and len(window.worker.jobs) == 2)
     assert notes(window) == ["Grid cells: they come with the new waves"] * 2
     grey = screen(view)[100:-60, 100:-10]
     assert np.ptp(grey, axis=2).max() == 0  # no violet

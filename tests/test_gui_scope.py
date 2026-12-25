@@ -36,6 +36,7 @@ from gui_mouse import (  # noqa: E402
     release,
     settle,
     show_views_on_screen,
+    wait_until,
 )
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt  # noqa: E402
 from PySide6.QtGui import QMouseEvent, QPainter  # noqa: E402
@@ -506,8 +507,7 @@ def test_curves_are_greyed_out_with_the_images_and_get_their_colours_back(window
 
     document.apply(replace_node(document.project, LENS_PATH, moved))
     assert not outdated()  # a quick Precompute replaces them without a flash of grey
-    QTest.qWait(260)
-    assert outdated()
+    wait_until(outdated)
     window.precomputes.precompute_now()
     settle()
     assert outdated()
