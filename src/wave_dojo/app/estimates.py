@@ -66,8 +66,8 @@ from wave_dojo.solver.tile_sources import tile_count, touched_tiles
 
 SEEK_TIME_LIMIT = 0.5  # [s] longest acceptable seek (SPEC §4.1, §8)
 # A Precompute that takes less than this share of its estimate, without the set-up, shows that the
-# calibration is too slow. Measured: at least 0.98 with a right one (21 Scenes, 100² to 4096² cells),
-# 0.68 to 0.80 with one from a busy GPU (five examples)
+# calibration is too slow. Measured: at least 0.98 with a right one (21 Scenes of 100² to 4096²
+# cells), 0.68 to 0.80 with one from a busy GPU (five examples)
 DISPROVING_SHARE = 0.85  # [-]
 SHORTEST_COMPARED_TIME = 0.07  # [s] estimates of shorter Precomputes were never compared
 MINIMUM_CELLS_PER_WAVELENGTH = 6.0  # [-] below this the Scene warns (SPEC §3.3, ADR 0005)
