@@ -481,6 +481,8 @@ class PrecomputeController:
         if self._worker.calibration is None:
             return PrecomputePhase.MEASURING
         precompute_time = self.estimate().precompute_time  # [s]
+        if precompute_time is None:  # the worker has dropped the calibration in between
+            return PrecomputePhase.MEASURING
         if self._requested:
             return PrecomputePhase.RUNNING
         return _automatic_phase(self._project, precompute_time)

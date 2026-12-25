@@ -12,6 +12,11 @@ they were submitted.
   anything else that needs the solver.
 - The machine calibration is loaded from its cache when the worker starts. If there is none, the
   first Precompute measures it (about 2 s) and caches it. ``calibrate()`` measures it again.
+- **A calibration from a busy GPU corrects itself.** All its times are too long, so sooner or later
+  a Precompute is clearly faster than estimated (``estimates.calibration_is_disproved``). Then the
+  calibration and its cache are dropped, as if there had never been one: the next Precompute, or
+  the next start, measures again. This happens only once per worker. If the GPU is busy now and
+  then, it would otherwise go on and on.
 - A Scene whose solver alone needs more GPU memory than it may have fails with
   ``NotEnoughGpuMemoryError`` before anything is touched: the old Checkpoints stay.
 - ``close()`` cancels, and frees the solver and the Checkpoints on the worker thread. It is also
@@ -24,6 +29,7 @@ starts, and ``ready`` waits for it.
 """
 
 import atexit
+import contextlib
 import queue
 import threading
 from collections.abc import Callable
@@ -38,7 +44,7 @@ from wave_dojo.app.calibration import (
     measure_machine,
     save_calibration,
 )
-from wave_dojo.app.estimates import gpu_memory_estimate
+from wave_dojo.app.estimates import calibration_is_disproved, gpu_memory_estimate
 from wave_dojo.app.gpu_memory import NotEnoughGpuMemoryError, gpu_memory_limit
 from wave_dojo.app.previews import Previews
 from wave_dojo.app.simulation import (
@@ -93,6 +99,7 @@ class SimulationWorker:
         self._solver_factory = solver_factory
         self._memory_limit = memory_limit
         self._backend = ""  # the GPU's name, which the calibration belongs to
+        self._has_dropped_calibration = False
         self._simulation: Simulation | None = None
         self._current_job: PrecomputeJob | None = None
         self._jobs: queue.SimpleQueue = queue.SimpleQueue()
@@ -160,7 +167,24 @@ class SimulationWorker:
         available = self.available_gpu_memory()  # [byte]
         if needed > available:
             raise NotEnoughGpuMemoryError(needed, available)
-        return self._require_simulation().precompute(project, cancel_event, progress, previews)
+        simulation = self._require_simulation()
+        result = simulation.precompute(project, cancel_event, progress, previews)
+        if (
+            result.completed
+            and not self._has_dropped_calibration
+            and calibration_is_disproved(
+                simulation.calibration, result.estimate, result.elapsed_time
+            )
+        ):
+            self._drop_calibration()
+        return result
+
+    def _drop_calibration(self) -> None:
+        self._has_dropped_calibration = True
+        self._require_simulation().calibration = None
+        if self._calibration_path is not None:
+            with contextlib.suppress(OSError):  # then the next start finds it out again
+                self._calibration_path.unlink(missing_ok=True)
 
     def _shut_down(self) -> None:
         if self._simulation is not None:
@@ -172,7 +196,8 @@ class SimulationWorker:
 
     @property
     def calibration(self) -> MachineCalibration | None:
-        """This machine's speeds, or None while they aren't measured yet (``calibrate``)."""
+        """This machine's speeds, or None while they aren't measured yet (``calibrate``). It can
+        become None again at the end of a Precompute, see the module docstring."""
         return None if self._simulation is None else self._simulation.calibration
 
     def available_gpu_memory(self) -> int:

@@ -641,6 +641,41 @@ def test_an_estimate_that_fails_is_a_failed_precompute():
     assert desk.phase is Phase.READY
 
 
+def test_a_calibration_that_the_worker_drops_is_measured_with_the_next_edit():
+    """The waves stay, and only the times of the estimate are unknown for a while."""
+    desk = Desk()
+    desk.finish()
+    desk.worker.calibration = None
+    assert desk.phase is Phase.READY and desk.controller.current_run is not None
+    assert desk.controller.estimate().precompute_time is None
+    desk.move_source()
+    desk.loop.advance(0.5)
+    assert desk.phase is Phase.MEASURING
+    desk.finish()
+    assert desk.phase is Phase.READY and desk.worker.calibration_count == 1
+    assert desk.controller.estimate().precompute_time > 0.0
+
+
+def test_the_worker_may_drop_the_calibration_during_an_evaluation(monkeypatch):
+    """It does so on its own thread, so the calibration can be there at one moment and gone at the
+    next."""
+    desk = Desk()
+    desk.finish()
+    desk.move_source()
+    real_estimate = desk.controller.estimate
+
+    def estimate_after_the_drop():
+        desk.worker.calibration = None
+        return real_estimate()
+
+    monkeypatch.setattr(desk.controller, "estimate", estimate_after_the_drop)
+    desk.loop.advance(0.5)
+    monkeypatch.undo()
+    assert desk.phase is Phase.MEASURING, desk.controller.failure
+    desk.finish()
+    assert desk.phase is Phase.READY
+
+
 def test_a_new_machine_is_measured_first():
     desk = Desk(calibrated=False)
     assert desk.phase is Phase.MEASURING and desk.worker.jobs == []

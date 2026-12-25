@@ -65,6 +65,11 @@ from wave_dojo.solver.sources import DIPOLE_REACH
 from wave_dojo.solver.tile_sources import tile_count, touched_tiles
 
 SEEK_TIME_LIMIT = 0.5  # [s] longest acceptable seek (SPEC §4.1, §8)
+# A Precompute that takes less than this share of its estimate, without the set-up, shows that the
+# calibration is too slow. Measured: at least 0.98 with a right one (21 Scenes, 100² to 4096² cells),
+# 0.68 to 0.80 with one from a busy GPU (five examples)
+DISPROVING_SHARE = 0.85  # [-]
+SHORTEST_COMPARED_TIME = 0.07  # [s] estimates of shorter Precomputes were never compared
 MINIMUM_CELLS_PER_WAVELENGTH = 6.0  # [-] below this the Scene warns (SPEC §3.3, ADR 0005)
 # The longest wave that the Sponge Layer absorbs within the limits of V4 (SPEC §3.4): 0.24% of the
 # amplitude comes back at 0°, and 4.1% at 45°
@@ -327,6 +332,28 @@ class PrecomputeEstimate:
         """GPU memory [byte] that the program takes during and after the Precompute, but for the
         images of the Frames."""
         return CUDA_CONTEXT_MEMORY + self.gpu_memory + self.checkpoint_memory
+
+
+def calibration_is_disproved(
+    calibration: MachineCalibration, estimate: PrecomputeEstimate, elapsed_time: float
+) -> bool:
+    """Whether a finished Precompute shows that the calibration was measured on a busy GPU: it was
+    clearly faster than estimated.
+
+    Args:
+        calibration: what the estimate was made with.
+        estimate: that of the Precompute.
+        elapsed_time: what the Precompute took [s].
+
+    Other programs, low clocks and Previews only make a Precompute longer, so a longer one shows
+    nothing. The set-up doesn't count: it is measured with a typical Scene, and an empty one takes
+    less time.
+    """
+    setup = calibration.scene_setup_time(estimate.cell_count, estimate.run_count)  # [s]
+    expected_time = estimate.precompute_time - setup  # [s] launches and Checkpoints
+    return (
+        expected_time >= SHORTEST_COMPARED_TIME and elapsed_time < DISPROVING_SHARE * expected_time
+    )
 
 
 def estimate_precompute(

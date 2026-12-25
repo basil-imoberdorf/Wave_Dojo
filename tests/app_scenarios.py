@@ -163,6 +163,9 @@ def worker() -> None:
     assert result.completed and result.last_step == 600, result
     assert result.checkpoint_count == 5, result
     assert threads == {"wave-dojo-solver"}, threads
+    # The solver is much faster than that calibration says, so it is dropped, but only once
+    assert worker.calibration is None
+    worker.submit(lambda simulation: setattr(simulation, "calibration", calibration)).result()
 
     # seek on the worker, compared with a straight run on the worker
     def straight_state(simulation, step_number):

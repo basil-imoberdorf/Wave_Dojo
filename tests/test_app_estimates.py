@@ -22,6 +22,7 @@ from wave_dojo.app import (
     total_steps,
 )
 from wave_dojo.app.calibration import CALIBRATION_VERSION, current_machine, fixed_and_growing
+from wave_dojo.app.estimates import calibration_is_disproved
 from wave_dojo.app.gpu_memory import CUDA_CONTEXT_MEMORY
 from wave_dojo.model import (
     MATERIAL_LIBRARY_NAMES,
@@ -326,6 +327,25 @@ def test_little_memory_on_a_long_run_warns_about_slow_seeking():
     assert estimate.checkpoint_plan.checkpoint_count == 2
     assert estimate.longest_seek_time > 0.5
     assert any("Seeking" in warning for warning in estimate.warnings)
+
+
+def test_only_a_run_that_is_clearly_too_fast_disproves_the_calibration():
+    """A busy GPU, low clocks and Previews only make a Precompute longer, so a longer one says
+    nothing about the calibration. Nor does a quick set-up, as that of an empty Scene."""
+    estimate = estimate_precompute(project(duration_periods=200.0), CALIBRATION)
+    setup = CALIBRATION.scene_setup_time(estimate.cell_count)  # [s]
+    waves = estimate.precompute_time - setup  # [s] launches and Checkpoints
+    assert waves > 5 * setup > 0.0
+
+    def disproved(elapsed_time, tested=estimate):
+        return calibration_is_disproved(CALIBRATION, tested, elapsed_time)
+
+    assert disproved(0.5 * waves) and disproved(0.84 * waves)
+    assert not disproved(0.86 * waves)  # the set-up may have taken no time at all
+    assert not disproved(estimate.precompute_time) and not disproved(10 * estimate.precompute_time)
+    short = estimate_precompute(project(duration_periods=1.0), CALIBRATION)
+    assert short.precompute_time < 0.07
+    assert not disproved(0.001, short)  # estimates of such short ones were never compared
 
 
 def test_the_calibration_cache_round_trips_and_ignores_other_machines(tmp_path):
